@@ -1,13 +1,19 @@
 from datetime import UTC, datetime, timedelta
+from zoneinfo import ZoneInfo
 
 import pytest
 from afsdk_fake import set_environment
-from afsdk_fake.exceptions import ArgumentOutOfRangeException, FakeNotSupportedError
+from afsdk_fake.exceptions import (
+    ArgumentException,
+    ArgumentNullException,
+    ArgumentOutOfRangeException,
+    FakeNotSupportedError,
+)
 from afsdk_fake.server import FakeEvent, FakePoint, register_server
 from OSIsoft.AF.Asset import AFEnumerationValue, AFValues, AFValueStatus
 from OSIsoft.AF.Data import AFBoundaryType
 from OSIsoft.AF.PI import PIException, PIPoint, PIPointType, PIServer, PIServers
-from OSIsoft.AF.Time import AFTime, AFTimeRange
+from OSIsoft.AF.Time import AFTime, AFTimeRange, AFTimeSpan
 
 NOW = datetime(2026, 1, 2, tzinfo=UTC)
 
@@ -243,3 +249,157 @@ class TestRecordedValues:
             )
         assert values.PIPoint == point
         assert all(value.PIPoint == point for value in values)
+
+
+class TestInterpolatedValue:
+    @pytest.mark.parametrize(
+        ("name", "time", "expected_value", "expected_status"),
+        [
+            ("Plant.Flow", t(1, 30), 15.0, GOOD),
+            ("Plant.Flow", t(2), 20.0, GOOD),
+            ("Plant.Flow", t(5), 40.0, GOOD),  # 最後の記録値より後は最新値
+            ("Plant.Flow", t(0), NO_DATA, BAD),  # 最初の記録値より前
+            ("Plant.Valve", t(3), 1, GOOD),
+            ("Line.State", t(3), "RUN", GOOD),
+        ],
+    )
+    def test_value_at_requested_time(
+        self,
+        server: PIServer,
+        name: str,
+        time: datetime,
+        expected_value: object,
+        expected_status: AFValueStatus,
+    ) -> None:
+        point = find(server, name)
+        value = point.InterpolatedValue(AFTime(time))
+        assert value.Timestamp == AFTime(time)
+        assert (value.Value, value.Status) == (expected_value, expected_status)
+        assert value.PIPoint == point
+
+
+class TestInterpolatedValues:
+    def interpolated(
+        self, server: PIServer, start: datetime, end: datetime, interval: str
+    ) -> list[tuple[datetime, object, AFValueStatus]]:
+        values = find(server, "Plant.Flow").InterpolatedValues(
+            time_range(start, end), AFTimeSpan.Parse(interval), None, False
+        )
+        return snapshot(values)
+
+    def test_values(self, server: PIServer) -> None:
+        assert self.interpolated(server, t(0), t(3), "1h") == [
+            (t(0), NO_DATA, BAD),
+            (t(1), 10.0, GOOD),
+            (t(2), 20.0, GOOD),
+            (t(3), 30.0, GOOD),
+        ]
+
+    @pytest.mark.parametrize(
+        ("start", "end", "interval", "expected_times"),
+        [
+            # リファレンスの表（Y〜T を 5h 間隔）と同じ組み合わせを 1 時間単位で縮小したもの
+            (t(0), t(4, 30), "1h", [t(0), t(1), t(2), t(3), t(4)]),
+            (t(4, 30), t(0), "1h", [t(4), t(3), t(2), t(1), t(0)]),
+            (t(0), t(4, 30), "-1h", [t(0, 30), t(1, 30), t(2, 30), t(3, 30), t(4, 30)]),
+            (t(4, 30), t(0), "-1h", [t(4, 30), t(3, 30), t(2, 30), t(1, 30), t(0, 30)]),
+            (t(1), t(1), "1h", [t(1)]),
+        ],
+    )
+    def test_timestamps_and_order(
+        self,
+        server: PIServer,
+        start: datetime,
+        end: datetime,
+        interval: str,
+        expected_times: list[datetime],
+    ) -> None:
+        result = self.interpolated(server, start, end, interval)
+        assert [row[0] for row in result] == expected_times
+
+    def test_day_interval_follows_local_calendar(self) -> None:
+        new_york = ZoneInfo("America/New_York")
+        register_server("S", (FakePoint("Tag", events=(FakeEvent(t(0), 1.0),)),))
+        point = find(PIServer("S"), "Tag")
+        # 2026-03-08 に夏時間が始まる。1d は現地時刻の 0 時、24h は UTC で等間隔
+        start = datetime(2026, 3, 7, tzinfo=new_york)
+        end = datetime(2026, 3, 9, tzinfo=new_york)
+        with set_environment(now=NOW, timezone=new_york):
+            by_day = point.InterpolatedValues(
+                time_range(start, end), AFTimeSpan.Parse("1d"), None, False
+            )
+            by_hours = point.InterpolatedValues(
+                time_range(start, end), AFTimeSpan.Parse("24h"), None, False
+            )
+            day_times = [v.Timestamp.LocalTime for v in by_day if v.Timestamp is not None]
+            hour_times = [v.Timestamp.LocalTime for v in by_hours if v.Timestamp is not None]
+        assert [(x.day, x.hour) for x in day_times] == [(7, 0), (8, 0), (9, 0)]
+        assert [(x.day, x.hour) for x in hour_times] == [(7, 0), (8, 0)]  # 3/9 1 時は範囲外
+
+    def test_month_interval_from_month_end(self) -> None:
+        register_server("S", (FakePoint("Tag", events=(FakeEvent(t(0), 1.0),)),))
+        start = datetime(2026, 1, 31, tzinfo=UTC)
+        end = datetime(2026, 4, 30, tzinfo=UTC)
+        values = find(PIServer("S"), "Tag").InterpolatedValues(
+            time_range(start, end), AFTimeSpan.Parse("1mo"), None, False
+        )
+        assert [row[0].date().isoformat() for row in snapshot(values)] == [
+            "2026-01-31",
+            "2026-02-28",
+            "2026-03-28",
+            "2026-04-28",
+        ]
+
+    @pytest.mark.parametrize("interval", ["0s", "1h-60m"])
+    def test_interval_that_does_not_advance(self, server: PIServer, interval: str) -> None:
+        with pytest.raises(ArgumentException):
+            self.interpolated(server, t(0), t(3), interval)
+
+    def test_filter_expression_is_not_supported(self, server: PIServer) -> None:
+        with pytest.raises(FakeNotSupportedError):
+            find(server, "Plant.Flow").InterpolatedValues(
+                time_range(t(0), t(3)), AFTimeSpan.Parse("1h"), "'Plant.Flow' > 0", False
+            )
+
+    def test_values_are_linked_to_point(self, server: PIServer) -> None:
+        point = find(server, "Plant.Flow")
+        values = point.InterpolatedValues(time_range(t(0), t(3)), AFTimeSpan.Parse("1h"), "", False)
+        assert values.PIPoint == point
+        assert all(value.PIPoint == point for value in values)
+
+
+class TestInterpolatedValuesAtTimes:
+    def at_times(
+        self, server: PIServer, times: list[datetime]
+    ) -> list[tuple[datetime, object, AFValueStatus]]:
+        values = find(server, "Plant.Flow").InterpolatedValuesAtTimes(
+            [AFTime(time) for time in times], None, False
+        )
+        return snapshot(values)
+
+    @pytest.mark.parametrize(
+        "times",
+        [
+            [t(0), t(1, 30), t(3)],
+            [t(3), t(1, 30), t(0)],
+            [t(1, 30), t(1, 30)],
+            [t(2)],
+            [],
+        ],
+    )
+    def test_values_in_given_order(self, server: PIServer, times: list[datetime]) -> None:
+        expected = {t(0): (NO_DATA, BAD), t(1, 30): (15.0, GOOD), t(2): (20.0, GOOD)}
+        expected[t(3)] = (30.0, GOOD)
+        assert self.at_times(server, times) == [(time, *expected[time]) for time in times]
+
+    def test_not_monotonic(self, server: PIServer) -> None:
+        with pytest.raises(ArgumentException):
+            self.at_times(server, [t(1), t(3), t(2)])
+
+    def test_none(self, server: PIServer) -> None:
+        with pytest.raises(ArgumentNullException):
+            find(server, "Plant.Flow").InterpolatedValuesAtTimes(None, None, False)
+
+    def test_filter_expression_is_not_supported(self, server: PIServer) -> None:
+        with pytest.raises(FakeNotSupportedError):
+            find(server, "Plant.Flow").InterpolatedValuesAtTimes([AFTime(t(1))], "x", False)
