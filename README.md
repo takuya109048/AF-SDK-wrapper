@@ -61,3 +61,4 @@ AF SDK (.NET) ── pythonnet ── adapters/（Python：接続・データ取
 開発ルール（コマンド、コーディング規約、テスト方針、Git 運用）は [AGENTS.md](AGENTS.md) / [CLAUDE.md](CLAUDE.md) を参照。
 
 - CI: GitHub Actions（[.github/workflows/ci.yml](.github/workflows/ci.yml)）が、PR と `main` への push で Python（3.12 / 3.13: maturin ビルド・`pytest`・`ruff check`・`ruff format --check`・`mypy`）および Rust（`cargo test`・`cargo clippy`・`cargo fmt --check`）を実行する。疑似 AF SDK で検証するため、Linux のみで実行する
+- リリース: [.github/workflows/release.yml](.github/workflows/release.yml) を `main` で手動実行（Actions の「Release」→「Run workflow」）すると、`pyproject.toml` のバージョン `vX.Y.Z` のタグと GitHub Release を作成する。本文は事前に [docs/releases/](docs/releases/) に `vX.Y.Z.md` として PR で追加しておく（同じタグがある場合・本文がない場合は失敗する）
