@@ -34,7 +34,12 @@ AF SDK に依存しない、ラッパーのデータ型と純粋関数。Rust �
 
 | 関数 | 内容 |
 | --- | --- |
-| `quality_from_status(status: int) -> StatusFlags` | `AFValueStatus` のビット値から `Quality` と `substituted` / `annotated` を求める（ビットの意味は [fakes/afsdk/README.md](../../../fakes/afsdk/README.md) の「値・品質」） |
-| `order_results(requested, results)` | 一括取得の結果（順序の保証なし、重複なし）を、要求したタグ名の順に並べる。タグ名は大文字・小文字を区別せずに照合する。要求に重複があれば同じ結果をそれぞれの位置に置く。結果がないタグ名は `PointError(kind=NOT_FOUND)` にする |
+| `quality_from_status(status: int) -> StatusFlags` | `AFValueStatus` のビット値（0 以上の整数）から `Quality` と `substituted` / `annotated` を求める（ビットの意味は [fakes/afsdk/README.md](../../../fakes/afsdk/README.md) の「値・品質」）。品質ビット（`192` でマスク）が `0` なら `BAD`、`64` なら `QUESTIONABLE`、それ以外（`192` と未定義の `128`）は `GOOD`。負の値は `InvalidArgumentError` |
+| `order_results(requested, results)` | 一括取得の結果（順序の保証なし、重複なし）を、要求したタグ名の順に並べる。タグ名は ASCII の大文字・小文字を区別せずに照合する（Rust の `eq_ignore_ascii_case` と同じ。ASCII 以外の文字は完全一致）。要求に重複があれば同じ結果をそれぞれの位置に置く。結果がないタグ名は、要求したタグ名を `point_name` に持つ `PointError(kind=NOT_FOUND)` にする。同じ名前の結果が複数あれば最初のものを使い、要求にない結果は捨てる |
 
-- 入出力の例は `tests/fixtures/` に言語非依存のデータ（JSON）として置き、Python と Rust の両方の実装で同じテストを通す
+- 入出力の例は `tests/fixtures/core/` に言語非依存のデータ（JSON）として置き、Python と Rust の両方の実装で同じテストを通す（形式は [tests/fixtures/README.md](../../../tests/fixtures/README.md)）
+
+## 例外
+
+- 基底クラス `AfsdkWrapperError` と、引数の不正を表す `InvalidArgumentError` を core に定義する。adapters の例外はこれらを継承する（[adapters の README](../adapters/README.md) の「例外」）
+- core のデータ型は生成時に値を検証し、不正なら `InvalidArgumentError` を送出する（`PIValue.timestamp` がタイムゾーン付きの UTC でない場合など）

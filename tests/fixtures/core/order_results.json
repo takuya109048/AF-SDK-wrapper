@@ -1,0 +1,82 @@
+{
+  "cases": [
+    {
+      "name": "results are reordered to the requested order",
+      "input": {
+        "requested": ["B", "A", "C"],
+        "results": [
+          {"point_name": "A", "result": "values"},
+          {"point_name": "C", "result": "data_error"},
+          {"point_name": "B", "result": "values"}
+        ]
+      },
+      "expected": [
+        {"point_name": "B", "result": "values"},
+        {"point_name": "A", "result": "values"},
+        {"point_name": "C", "result": "data_error"}
+      ]
+    },
+    {
+      "name": "missing names become not_found with the requested name",
+      "input": {
+        "requested": ["A", "Missing"],
+        "results": [{"point_name": "A", "result": "values"}]
+      },
+      "expected": [
+        {"point_name": "A", "result": "values"},
+        {"point_name": "Missing", "result": "not_found"}
+      ]
+    },
+    {
+      "name": "names match ignoring ASCII case and keep the result's name",
+      "input": {
+        "requested": ["plant.flow"],
+        "results": [{"point_name": "Plant.Flow", "result": "values"}]
+      },
+      "expected": [{"point_name": "Plant.Flow", "result": "values"}]
+    },
+    {
+      "name": "non-ASCII letters must match exactly",
+      "input": {
+        "requested": ["ÄBC", "äbc"],
+        "results": [{"point_name": "Äbc", "result": "values"}]
+      },
+      "expected": [
+        {"point_name": "Äbc", "result": "values"},
+        {"point_name": "äbc", "result": "not_found"}
+      ]
+    },
+    {
+      "name": "duplicated requests repeat the same result",
+      "input": {
+        "requested": ["A", "B", "a"],
+        "results": [
+          {"point_name": "B", "result": "values"},
+          {"point_name": "A", "result": "values"}
+        ]
+      },
+      "expected": [
+        {"point_name": "A", "result": "values"},
+        {"point_name": "B", "result": "values"},
+        {"point_name": "A", "result": "values"}
+      ]
+    },
+    {
+      "name": "first result wins and unrequested results are dropped",
+      "input": {
+        "requested": ["A"],
+        "results": [
+          {"point_name": "a", "result": "data_error"},
+          {"point_name": "A", "result": "values"},
+          {"point_name": "Z", "result": "values"}
+        ]
+      },
+      "expected": [{"point_name": "a", "result": "data_error"}]
+    },
+    {
+      "name": "empty request",
+      "input": {"requested": [], "results": [{"point_name": "A", "result": "values"}]},
+      "expected": []
+    }
+  ]
+}
