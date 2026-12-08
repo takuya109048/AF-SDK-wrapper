@@ -11,7 +11,12 @@ from enum import IntEnum
 from typing import TYPE_CHECKING
 
 from OSIsoft.AF.Asset import AFValue, AFValues
-from OSIsoft.AF.Data import AFBoundaryType
+from OSIsoft.AF.Data import (
+    AFBoundaryType,
+    AFCalculationBasis,
+    AFSummaryTypes,
+    AFTimestampCalculation,
+)
 from OSIsoft.AF.Time import AFTime, AFTimeRange, AFTimeSpan
 
 if TYPE_CHECKING:
@@ -215,10 +220,7 @@ class PIPoint:
         """指定時刻の内挿値。タイムスタンプは指定した時刻。"""
         from afsdk_fake.archive import Archive
 
-        event = Archive(self._definition).interpolate(time.UtcTime)
-        value = AFValue(event.value, AFTime(event.timestamp), None, event.status)
-        value.PIPoint = self
-        return value
+        return self._to_value(Archive(self._definition).interpolate(time.UtcTime))
 
     def InterpolatedValues(
         self,
@@ -235,7 +237,9 @@ class PIPoint:
         from afsdk_fake.archive import Archive
 
         _check_filter(filterExpression)
-        times = _interval_times(timeRange, interval)
+        times = _step_times(timeRange, interval)
+        if timeRange.StartTime > timeRange.EndTime:
+            times.reverse()
         archive = Archive(self._definition)
         return self._to_values(archive.interpolate(time) for time in times)
 
@@ -259,13 +263,82 @@ class PIPoint:
         archive = Archive(self._definition)
         return self._to_values(archive.interpolate(time) for time in utc_times)
 
+    def Summary(
+        self,
+        timeRange: AFTimeRange,
+        summaryType: AFSummaryTypes,
+        calcBasis: AFCalculationBasis,
+        timeType: AFTimestampCalculation,
+    ) -> dict[AFSummaryTypes, AFValue]:
+        """期間全体のサマリー。計算できなかった種別は Bad 値を返す。"""
+        from afsdk_fake.archive import Archive
+        from afsdk_fake.summary import Interval, requested_types, summarize
+
+        types = requested_types(summaryType)
+        start, end = timeRange.StartTime.UtcTime, timeRange.EndTime.UtcTime
+        events = summarize(
+            Archive(self._definition),
+            Interval(min(start, end), max(start, end)),
+            types,
+            calcBasis,
+            timeType,
+            single_interval=True,
+            descending=start > end,
+        )
+        return {summary_type: self._to_value(event) for summary_type, event in events.items()}
+
+    def Summaries(
+        self,
+        timeRange: AFTimeRange,
+        summaryDuration: AFTimeSpan,
+        summaryType: AFSummaryTypes,
+        calcBasis: AFCalculationBasis,
+        timeType: AFTimestampCalculation,
+    ) -> dict[AFSummaryTypes, AFValues]:
+        """一定間隔の区間ごとのサマリー。
+
+        正の間隔は早い方の端から、負の間隔は遅い方の端から区切り、範囲に収まらない端数の区間は
+        返さない。返す順序は timeRange の向きに従う。
+        """
+        from afsdk_fake.archive import Archive
+        from afsdk_fake.summary import Interval, requested_types, summarize
+
+        types = requested_types(summaryType)
+        times = _step_times(timeRange, summaryDuration)
+        intervals = [
+            Interval(begin, finish) for begin, finish in zip(times, times[1:], strict=False)
+        ]
+        descending = timeRange.StartTime > timeRange.EndTime
+        if descending:
+            intervals.reverse()
+        archive = Archive(self._definition)
+        per_interval = [
+            summarize(
+                archive,
+                interval,
+                types,
+                calcBasis,
+                timeType,
+                single_interval=len(intervals) == 1,
+                descending=descending,
+            )
+            for interval in intervals
+        ]
+        return {
+            summary_type: self._to_values(events[summary_type] for events in per_interval)
+            for summary_type in types
+        }
+
+    def _to_value(self, event: "FakeEvent") -> AFValue:
+        value = AFValue(event.value, AFTime(event.timestamp), None, event.status)
+        value.PIPoint = self
+        return value
+
     def _to_values(self, events: "Iterable[FakeEvent]") -> AFValues:
         values = AFValues()
         values.PIPoint = self
         for event in events:
-            value = AFValue(event.value, AFTime(event.timestamp), None, event.status)
-            value.PIPoint = self
-            values.Add(value)
+            values.Add(self._to_value(event))
         return values
 
     def __eq__(self, other: object) -> bool:
@@ -289,10 +362,12 @@ def _check_filter(filterExpression: str | None) -> None:
         raise FakeNotSupportedError("filterExpression is not supported by the fake AF SDK")
 
 
-def _interval_times(timeRange: AFTimeRange, interval: AFTimeSpan) -> list[datetime]:
-    """InterpolatedValues の時刻の列（timeRange の向きの順）。
+def _step_times(timeRange: AFTimeRange, interval: AFTimeSpan) -> list[datetime]:
+    """範囲内で間隔を刻んだ時刻の列（昇順）。
 
-    直前の時刻に間隔を繰り返し加える。時刻が進まない間隔は ArgumentException（暫定仕様）。
+    正の間隔は早い方の端から、負の間隔は遅い方の端から、直前の時刻に間隔を繰り返し加える。
+    InterpolatedValues の時刻と Summaries の区間の境界に使う。
+    時刻が進まない間隔は ArgumentException（暫定仕様）。
     """
     from afsdk_fake.exceptions import ArgumentException
 
@@ -308,8 +383,6 @@ def _interval_times(timeRange: AFTimeRange, interval: AFTimeSpan) -> list[dateti
             raise ArgumentException("interval must move time forward or backward")
         current = following
     times.sort()
-    if start > end:
-        times.reverse()
     return times
 
 

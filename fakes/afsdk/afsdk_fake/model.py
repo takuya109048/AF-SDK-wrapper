@@ -9,6 +9,7 @@ from OSIsoft.AF.PI import PIPointType
 SYSTEM_STATES: dict[str, int] = {
     "I/O Timeout": 246,
     "No Data": 248,
+    "Calc Failed": 249,
     "Pt Created": 253,
     "Shutdown": 254,
     "Bad Input": 255,
