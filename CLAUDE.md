@@ -84,4 +84,5 @@ python -m mypy src/ fakes/afsdk/
 ## 注意点（Gotchas）
 - グローバルの Python 環境には `pip install` しないこと（必ず `.venv` 内で実行）
 - 依存関係を追加したら `pyproject.toml` も同時に更新すること
+- `CLAUDE.md` を更新する際は `AGENTS.md` も同様に更新すること（逆も同様。ツール固有の記述を除き内容を同期させる）
 - Python 固有の表現に依存し Rust 化が困難になる設計に気づいた場合は、実装前に指摘・提案すること
