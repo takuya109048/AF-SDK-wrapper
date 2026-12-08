@@ -1,9 +1,18 @@
-"""疑似 AF SDK の OSIsoft.AF 名前空間（AFListResults）。"""
+"""疑似 OSIsoft.AF 名前空間（AFListResults, PISystems, PISystem, AFDatabases, AFDatabase）。
+
+OSIsoft.AF.Asset と afsdk_fake.assets は本モジュールに依存しうるため、関数内で import する。
+"""
 
 from collections.abc import Iterator
+from typing import TYPE_CHECKING
 
 from afsdk_fake.exceptions import NetException
 from afsdk_fake.net import Dictionary, List
+
+if TYPE_CHECKING:
+    from afsdk_fake.assets import FakeDatabase, FakePISystem
+
+    from OSIsoft.AF.Asset import AFElements
 
 
 class AFListResults[TKey, TResult]:
@@ -52,4 +61,161 @@ class AFListResults[TKey, TResult]:
         return len(self._results)
 
 
-__all__ = ["AFListResults"]
+class PISystems:
+    """クライアントに登録された PI System（AF サーバー）の一覧。"""
+
+    __slots__ = ("_systems", "_default")
+
+    def __init__(self) -> None:
+        from afsdk_fake import assets
+
+        self._systems: list[PISystem] = [
+            PISystem(registered) for registered in assets.registered_pi_systems()
+        ]
+        default_name = assets.default_pi_system_name()
+        self._default = None if default_name is None else self[default_name]
+
+    @property
+    def DefaultPISystem(self) -> "PISystem | None":
+        return self._default
+
+    @property
+    def Count(self) -> int:
+        return len(self._systems)
+
+    def __getitem__(self, key: str | int) -> "PISystem | None":
+        """名前で検索し、見つからなければ None。int は位置。"""
+        if isinstance(key, int):
+            return _at(self._systems, key)
+        folded = key.lower()
+        return next((system for system in self._systems if system.Name.lower() == folded), None)
+
+    def __iter__(self) -> "Iterator[PISystem]":
+        return iter(self._systems)
+
+    def __len__(self) -> int:
+        return len(self._systems)
+
+
+class PISystem:
+    """PI System（AF サーバー）。"""
+
+    __slots__ = ("_definition",)
+
+    def __init__(self, definition: "FakePISystem") -> None:
+        self._definition = definition
+
+    @property
+    def Name(self) -> str:
+        return self._definition.name
+
+    @property
+    def Databases(self) -> "AFDatabases":
+        return AFDatabases(self, self._definition.databases)
+
+    def Connect(self, *args: object) -> None:
+        """疑似では接続処理は不要のため何もしない。"""
+
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, PISystem) and self.Name.lower() == other.Name.lower()
+
+    def __hash__(self) -> int:
+        return hash(self.Name.lower())
+
+    def __repr__(self) -> str:
+        return f"PISystem({self.Name!r})"
+
+
+class AFDatabases:
+    """PI System の AF データベースの一覧。"""
+
+    __slots__ = ("_system", "_databases", "_default")
+
+    def __init__(self, system: PISystem, definitions: "tuple[FakeDatabase, ...]") -> None:
+        self._system = system
+        self._databases = [AFDatabase(system, definition) for definition in definitions]
+        defaults = [
+            db
+            for db, definition in zip(self._databases, definitions, strict=True)
+            if definition.default
+        ]
+        self._default = (
+            defaults[0] if defaults else (self._databases[0] if self._databases else None)
+        )
+
+    @property
+    def PISystem(self) -> PISystem:
+        return self._system
+
+    @property
+    def DefaultDatabase(self) -> "AFDatabase | None":
+        return self._default
+
+    @property
+    def Count(self) -> int:
+        return len(self._databases)
+
+    def __getitem__(self, key: str | int) -> "AFDatabase | None":
+        """名前で検索し、見つからなければ None。int は位置。"""
+        if isinstance(key, int):
+            return _at(self._databases, key)
+        folded = key.lower()
+        return next((db for db in self._databases if db.Name.lower() == folded), None)
+
+    def __iter__(self) -> "Iterator[AFDatabase]":
+        return iter(self._databases)
+
+    def __len__(self) -> int:
+        return len(self._databases)
+
+
+class AFDatabase:
+    """AF データベース。"""
+
+    __slots__ = ("_system", "_definition")
+
+    def __init__(self, system: PISystem, definition: "FakeDatabase") -> None:
+        self._system = system
+        self._definition = definition
+
+    @property
+    def Name(self) -> str:
+        return self._definition.name
+
+    @property
+    def Description(self) -> str:
+        return self._definition.description
+
+    @property
+    def PISystem(self) -> PISystem:
+        return self._system
+
+    @property
+    def Elements(self) -> "AFElements":
+        from OSIsoft.AF.Asset import AFElement, AFElements
+
+        return AFElements([AFElement(self, None, child) for child in self._definition.elements])
+
+    def GetPath(self) -> str:
+        """パス（先頭に \\\\、PI System とデータベースの名前を \\ で区切る）。"""
+        return f"\\\\{self._system.Name}\\{self.Name}"
+
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, AFDatabase) and self.GetPath().lower() == other.GetPath().lower()
+
+    def __hash__(self) -> int:
+        return hash(self.GetPath().lower())
+
+    def __repr__(self) -> str:
+        return f"AFDatabase({self.GetPath()!r})"
+
+
+def _at[T: (PISystem, AFDatabase)](items: list[T], index: int) -> T:
+    from afsdk_fake.exceptions import ArgumentOutOfRangeException
+
+    if not 0 <= index < len(items):
+        raise ArgumentOutOfRangeException(f"index out of range: {index}")
+    return items[index]
+
+
+__all__ = ["AFDatabase", "AFDatabases", "AFListResults", "PISystem", "PISystems"]

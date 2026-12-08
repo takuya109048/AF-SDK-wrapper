@@ -55,27 +55,33 @@
 - SYSTEM デジタルステートの記録値は `FakeEvent.system_state(時刻, "No Data")` で作成し、状態は `Bad` とする
 - PI Point 単位のエラーを再現する場合は `FakePoint` の `error` にメッセージを指定する。その PI Point のデータ取得は `PIException` を送出する（一括取得では、その PI Point の結果がエラーを包んだ Bad 値になる）
 - `afsdk_fake.server.reset_servers()` で登録をすべて消す。テストごとに実行環境とあわせて初期化する
+- AF の階層は `afsdk_fake.assets.register_pi_system(name, databases, default=False)` で登録する。`PISystems().DefaultPISystem` は `default=True` で登録した PI System（なければ最初に登録した PI System）、`DefaultDatabase` は `default=True` の AF データベース（なければ最初の AF データベース）。AF データベースは `FakeDatabase`（名前、要素の列、説明、`default`）、要素は `FakeElement`（名前、属性の列、子要素の列、説明）、属性は `FakeAttribute`（名前、静的な値または PI Point 参照、子属性の列、説明）で定義する。名前は空にできず、パスの区切り（`\` と `|`）を含められない。同じコレクションの中で名前は大文字・小文字を区別せず一意にする
+- PI Point データ参照の属性は `FakeAttribute(name, pi_point=PIPointReference(サーバー名, タグ名))` で定義し、PI Point は `register_server` で登録した疑似 PI Server から解決する。`afsdk_fake.assets.reset_pi_systems()` で登録をすべて消す
 - 範囲外の引数（`filterExpression` に空文字以外を指定するなど）は `afsdk_fake.exceptions.FakeNotSupportedError` を送出する
 
 ## 対象範囲
 
-- 対象: PI Data Archive（PI Server・PI Point・時系列データ）の読み取り
-- 対象外: AF の要素・属性の階層（`AFDatabase` / `AFElement` / `AFAttribute`）、データの書き込み、非同期版メソッド（`*Async`）
+- 対象: PI Data Archive（PI Server・PI Point・時系列データ）の読み取り、AF の階層（PI System・AF データベース・要素・属性）の読み取りと属性の現在値
+- 対象外: データの書き込み、非同期版メソッド（`*Async`）、要素テンプレート・カテゴリ・イベントフレーム、属性の時系列データ（`AFAttribute.Data`）、PI Point 以外のデータ参照（数式・テーブル参照など）
 
 ### 名前空間と主なクラス
 
 | 名前空間 | クラス・列挙型 |
 | --- | --- |
-| `OSIsoft.AF` | `AFListResults` |
+| `OSIsoft.AF` | `AFListResults`, `PISystems`, `PISystem`, `AFDatabases`, `AFDatabase` |
 | `OSIsoft.AF.PI` | `PIServers`, `PIServer`, `PIPoint`, `PIPointList`, `PIPointType`, `PIPagingConfiguration`, `PIPageType`, `PIException` |
 | `OSIsoft.AF.Data` | `AFSummaryTypes`, `AFCalculationBasis`, `AFTimestampCalculation`, `AFBoundaryType`, `AFRetrievalMode` |
-| `OSIsoft.AF.Asset` | `AFValue`, `AFValues`, `AFValueStatus`, `AFEnumerationValue` |
+| `OSIsoft.AF.Asset` | `AFValue`, `AFValues`, `AFValueStatus`, `AFEnumerationValue`, `AFElements`, `AFElement`, `AFAttributes`, `AFAttribute` |
 | `OSIsoft.AF.Time` | `AFTime`, `AFTimeRange`, `AFTimeSpan` |
 
 ### 機能と再現する API
 
 | 機能 | API | リファレンス |
 | --- | --- | --- |
+| PI System 取得 | `PISystems().DefaultPISystem`、`PISystems()[name]`、`PISystem.Connect()` | [PISystems](https://docs.aveva.com/bundle/af-sdk/page/html/T_OSIsoft_AF_PISystems.htm) |
+| AF データベース取得 | `PISystem.Databases` → `AFDatabases`（`DefaultDatabase`、`[name]`） | [AFDatabases](https://docs.aveva.com/bundle/af-sdk/page/html/T_OSIsoft_AF_AFDatabases.htm) |
+| 要素の階層 | `AFDatabase.Elements` / `AFElement.Elements` → `AFElements`（`[name]`、`[相対パス]`）。`AFElement` の `Name`、`Description`、`Elements`、`Attributes`、`Parent`、`Database`、`HasChildren`、`GetPath()` | [AFElement](https://docs.aveva.com/bundle/af-sdk/page/html/T_OSIsoft_AF_Asset_AFElement.htm) |
+| 属性 | `AFElement.Attributes` / `AFAttribute.Attributes` → `AFAttributes`（`[name]`、`[相対パス]`）。`AFAttribute` の `Name`、`Description`、`Element`、`Parent`、`Attributes`、`HasChildren`、`PIPoint`、`GetPath()`、`GetValue()` | [AFAttribute](https://docs.aveva.com/bundle/af-sdk/page/html/T_OSIsoft_AF_Asset_AFAttribute.htm) |
 | サーバー取得 | `PIServers().DefaultPIServer`、`PIServers()[name]` | [PIServers](https://docs.aveva.com/bundle/af-sdk/page/html/T_OSIsoft_AF_PI_PIServers.htm) |
 | PI タグ検索（フィルター） | `PIPoint.FindPIPoints(piServer, nameFilter, sourceFilter=None, attributeNames=None)` → `IEnumerable<PIPoint>`。`*` と `?` のワイルドカードに対応 | [FindPIPoints](https://docs.aveva.com/bundle/af-sdk/page/html/M_OSIsoft_AF_PI_PIPoint_FindPIPoints_5.htm) |
 | PI タグ検索（名前リスト） | `PIPoint.FindPIPoints(piServer, names, attributeNames=None)` → `IList<PIPoint>` | [FindPIPoints](https://docs.aveva.com/bundle/af-sdk/page/html/M_OSIsoft_AF_PI_PIPoint_FindPIPoints_2.htm) |
@@ -181,6 +187,15 @@
 - `TotalWithUOM`: 単位（UOM）は対象外のため `Total` と同じ値を返す（リファレンスの「入力に単位がない場合は Total と同じ」）
 - 戻り値のタイムスタンプは `AFTimestampCalculation` に従う（`Auto` は Minimum / Maximum ではその値の時刻、それ以外は区間の開始時刻。`EarliestTime` は区間の開始時刻、`MostRecentTime` は区間の終了時刻）
 
+## AF の階層
+
+- 階層は PI System → AF データベース → 要素（入れ子）→ 属性（入れ子）。パスは `GetPath()` で `\\PI System\データベース\要素\子要素|属性|子属性` の形にする（要素は `\`、属性は `|` で区切る。[Path Syntax Overview](https://docs.aveva.com/bundle/af-sdk/page/html/path-syntax-overview.htm)）
+- コレクションの `[name]` は、見つからない場合に例外ではなく `None`（.NET の `null`）を返す（[PISystems.Item(String)](https://docs.aveva.com/bundle/af-sdk/page/html/P_OSIsoft_AF_PISystems_Item_2.htm) の「returns the default value」）
+- `AFElements` / `AFAttributes` の `[文字列]` は名前に加えてパスも受け付ける（AFElements の Remarks）。疑似では、そのコレクションの親からの相対パス（`子\孫`、属性は `子|孫`）に対応し、`..\` や `\\` で始まるパスは `FakeNotSupportedError` とする
+- `AFElement.Parent` は親要素。AF データベース直下の要素では `None`（AFElement.Parent のリファレンス）
+- `AFAttribute.PIPoint` は PI Point データ参照の PI Point。PI Point が設定されていない属性では `None`（AFAttribute.PIPoint のリファレンス）
+- `AFAttribute.GetValue()`: PI Point データ参照ではその PI Point のスナップショット（`PIPoint.CurrentValue()`、AFAttribute.GetValue のリファレンス）、データ参照のない属性では設定された静的な値を返す
+
 ## 未確定の事項
 
 公式の文書で確認できなかったため、以下は疑似 AF SDK の独自仕様として実装している。本物の AF SDK で確認する手段はないため、公式の文書を読み直して確定できたものから仕様に反映する。ラッパー（adapters / core）は、これらの挙動に依存しないように作る。
@@ -205,6 +220,9 @@
 - `InterpolatedValues` で `1mo` などの暦の間隔を月末から刻む場合の日付（暫定: 直前の時刻に間隔を繰り返し加える。1/31 から `1mo` なら 2/28, 3/28, …）
 - `InterpolatedValuesAtTimes` の「単調」に同じ時刻の重複を含めるか（暫定: 重複を許し、指定どおりの件数を返す）
 - 一括取得でエラーを包んだ `AFValue` のタイムスタンプ（暫定: `None`）
+- 静的な属性の `GetValue()` のタイムスタンプ（暫定: `AFTime.MinValue` と同じ 1970-01-01 UTC）と状態（暫定: `Good`）
+- AF の階層のコレクションの `[name]` で大文字・小文字を区別するか（暫定: 区別しない）。コレクションの順序（暫定: 登録順）
+- `AFAttribute.PIPoint` の PI Point を解決できない場合の「error is generated」の具体的な例外（暫定: `PIException`）
 - `PIPagingConfiguration` の `PageSize` に 0 以下を指定した場合（暫定: 検証しない）
 - 一括取得の戻り値の `IEnumerable` が遅延評価か、引数の不正による例外がいつ送出されるか（暫定: 呼び出し時にすべて計算して `list` で返し、例外も呼び出し時に送出する）
 - `RecordedValuesByCount` の `Outside` / `Interpolated` 境界値を含めたときの件数上限（暫定: 境界値を含めて最大 `count` 件とする。`startTime` に記録値がなく `Outside` の場合は、`forward=True` なら直前、`forward=False` なら直後の記録値を先頭に加える）
