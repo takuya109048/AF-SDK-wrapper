@@ -1,0 +1,14 @@
+{
+  "cases": [
+    {"name": "good", "input": {"status": 192}, "expected": {"quality": "good", "substituted": false, "annotated": false}},
+    {"name": "bad", "input": {"status": 0}, "expected": {"quality": "bad", "substituted": false, "annotated": false}},
+    {"name": "questionable", "input": {"status": 64}, "expected": {"quality": "questionable", "substituted": false, "annotated": false}},
+    {"name": "undefined quality bits are good", "input": {"status": 128}, "expected": {"quality": "good", "substituted": false, "annotated": false}},
+    {"name": "good substituted", "input": {"status": 216}, "expected": {"quality": "good", "substituted": true, "annotated": false}},
+    {"name": "bad substitute value", "input": {"status": 60}, "expected": {"quality": "bad", "substituted": true, "annotated": false}},
+    {"name": "uncertain substitute value", "input": {"status": 72}, "expected": {"quality": "questionable", "substituted": true, "annotated": false}},
+    {"name": "constant bits only", "input": {"status": 195}, "expected": {"quality": "good", "substituted": false, "annotated": false}},
+    {"name": "annotated good", "input": {"status": 32960}, "expected": {"quality": "good", "substituted": false, "annotated": true}},
+    {"name": "annotated bad", "input": {"status": 32768}, "expected": {"quality": "bad", "substituted": false, "annotated": true}}
+  ]
+}
