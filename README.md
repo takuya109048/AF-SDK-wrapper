@@ -43,6 +43,7 @@ AF SDK (.NET) ── pythonnet ── adapters/（Python：接続・データ取
 
 | 対象 | 内容 | ドキュメント |
 | --- | --- | --- |
+| 使い方 | インストール、接続、値・サマリーの取得、一括取得の結果とエラーの扱い（例は疑似 AF SDK で実行して検証） | [docs/usage.md](docs/usage.md) |
 | core | データ型・純粋関数の仕様、Rust 移行方針 | [src/afsdk_wrapper/core/README.md](src/afsdk_wrapper/core/README.md) |
 | core（Rust） | Rust クレート `afsdk-core` の構成・型対応・検証コマンド | [crates/afsdk-core/README.md](crates/afsdk-core/README.md) |
 | PyO3 バインディング | `afsdk-python` の構成・内部 API・ビルド方法 | [crates/afsdk-python/README.md](crates/afsdk-python/README.md) |
