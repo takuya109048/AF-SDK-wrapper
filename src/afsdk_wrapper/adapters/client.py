@@ -127,6 +127,9 @@ class PIClient:
         end: TimeInput,
         boundary: BoundaryType = ...,
         max_count: int = ...,
+        *,
+        filter_expression: str | None = ...,
+        include_filtered: bool = ...,
     ) -> PointValues: ...
     @overload
     def recorded_values(
@@ -136,6 +139,9 @@ class PIClient:
         end: TimeInput,
         boundary: BoundaryType = ...,
         max_count: int = ...,
+        *,
+        filter_expression: str | None = ...,
+        include_filtered: bool = ...,
     ) -> tuple[ValuesResult, ...]: ...
     def recorded_values(
         self,
@@ -144,15 +150,25 @@ class PIClient:
         end: TimeInput,
         boundary: BoundaryType = BoundaryType.INSIDE,
         max_count: int = 0,
+        *,
+        filter_expression: str | None = None,
+        include_filtered: bool = False,
     ) -> PointValues | tuple[ValuesResult, ...]:
         """期間内の記録値。"""
         time_range = convert.to_af_time_range(start, end)
         af_boundary = convert.to_af_boundary_type(boundary)
         return self._values(
             tags,
-            lambda point: point.RecordedValues(time_range, af_boundary, None, False, max_count),
+            lambda point: point.RecordedValues(
+                time_range, af_boundary, filter_expression, include_filtered, max_count
+            ),
             lambda points: points.RecordedValues(
-                time_range, af_boundary, None, False, self._paging, max_count
+                time_range,
+                af_boundary,
+                filter_expression,
+                include_filtered,
+                self._paging,
+                max_count,
             ),
         )
 
@@ -164,6 +180,9 @@ class PIClient:
         count: int,
         forward: bool = ...,
         boundary: BoundaryType = ...,
+        *,
+        filter_expression: str | None = ...,
+        include_filtered: bool = ...,
     ) -> PointValues: ...
     @overload
     def recorded_values_by_count(
@@ -173,6 +192,9 @@ class PIClient:
         count: int,
         forward: bool = ...,
         boundary: BoundaryType = ...,
+        *,
+        filter_expression: str | None = ...,
+        include_filtered: bool = ...,
     ) -> tuple[ValuesResult, ...]: ...
     def recorded_values_by_count(
         self,
@@ -181,6 +203,9 @@ class PIClient:
         count: int,
         forward: bool = True,
         boundary: BoundaryType = BoundaryType.INSIDE,
+        *,
+        filter_expression: str | None = None,
+        include_filtered: bool = False,
     ) -> PointValues | tuple[ValuesResult, ...]:
         """開始時刻から指定件数の記録値。"""
         if count <= 0:
@@ -190,10 +215,16 @@ class PIClient:
         return self._values(
             tags,
             lambda point: point.RecordedValuesByCount(
-                af_start, count, forward, af_boundary, None, False
+                af_start, count, forward, af_boundary, filter_expression, include_filtered
             ),
             lambda points: points.RecordedValuesByCount(
-                af_start, count, forward, af_boundary, None, False, self._paging
+                af_start,
+                count,
+                forward,
+                af_boundary,
+                filter_expression,
+                include_filtered,
+                self._paging,
             ),
         )
 
@@ -214,34 +245,80 @@ class PIClient:
 
     @overload
     def interpolated_values(
-        self, tags: str, start: TimeInput, end: TimeInput, interval: IntervalInput
+        self,
+        tags: str,
+        start: TimeInput,
+        end: TimeInput,
+        interval: IntervalInput,
+        *,
+        filter_expression: str | None = ...,
+        include_filtered: bool = ...,
     ) -> PointValues: ...
     @overload
     def interpolated_values(
-        self, tags: Tags, start: TimeInput, end: TimeInput, interval: IntervalInput
+        self,
+        tags: Tags,
+        start: TimeInput,
+        end: TimeInput,
+        interval: IntervalInput,
+        *,
+        filter_expression: str | None = ...,
+        include_filtered: bool = ...,
     ) -> tuple[ValuesResult, ...]: ...
     def interpolated_values(
-        self, tags: str | Tags, start: TimeInput, end: TimeInput, interval: IntervalInput
+        self,
+        tags: str | Tags,
+        start: TimeInput,
+        end: TimeInput,
+        interval: IntervalInput,
+        *,
+        filter_expression: str | None = None,
+        include_filtered: bool = False,
     ) -> PointValues | tuple[ValuesResult, ...]:
         """期間内を一定間隔で内挿した値。"""
         time_range = convert.to_af_time_range(start, end)
         span = convert.to_af_time_span(interval)
         return self._values(
             tags,
-            lambda point: point.InterpolatedValues(time_range, span, None, False),
-            lambda points: points.InterpolatedValues(time_range, span, None, False, self._paging),
+            lambda point: point.InterpolatedValues(
+                time_range, span, filter_expression, include_filtered
+            ),
+            lambda points: points.InterpolatedValues(
+                time_range, span, filter_expression, include_filtered, self._paging
+            ),
         )
 
     @overload
     def interpolated_values_by_count(
-        self, tags: str, start: TimeInput, end: TimeInput, count: int
+        self,
+        tags: str,
+        start: TimeInput,
+        end: TimeInput,
+        count: int,
+        *,
+        filter_expression: str | None = ...,
+        include_filtered: bool = ...,
     ) -> PointValues: ...
     @overload
     def interpolated_values_by_count(
-        self, tags: Tags, start: TimeInput, end: TimeInput, count: int
+        self,
+        tags: Tags,
+        start: TimeInput,
+        end: TimeInput,
+        count: int,
+        *,
+        filter_expression: str | None = ...,
+        include_filtered: bool = ...,
     ) -> tuple[ValuesResult, ...]: ...
     def interpolated_values_by_count(
-        self, tags: str | Tags, start: TimeInput, end: TimeInput, count: int
+        self,
+        tags: str | Tags,
+        start: TimeInput,
+        end: TimeInput,
+        count: int,
+        *,
+        filter_expression: str | None = None,
+        include_filtered: bool = False,
     ) -> PointValues | tuple[ValuesResult, ...]:
         """期間内を等間隔に指定件数で内挿した値。"""
         if count <= 0:
@@ -249,29 +326,50 @@ class PIClient:
         time_range = convert.to_af_time_range(start, end)
         return self._values(
             tags,
-            lambda point: point.InterpolatedValuesByCount(time_range, count, None, False),
+            lambda point: point.InterpolatedValuesByCount(
+                time_range, count, filter_expression, include_filtered
+            ),
             lambda points: points.InterpolatedValuesByCount(
-                time_range, count, None, False, self._paging
+                time_range, count, filter_expression, include_filtered, self._paging
             ),
         )
 
     @overload
     def interpolated_values_at_times(
-        self, tags: str, times: Sequence[TimeInput]
+        self,
+        tags: str,
+        times: Sequence[TimeInput],
+        *,
+        filter_expression: str | None = ...,
+        include_filtered: bool = ...,
     ) -> PointValues: ...
     @overload
     def interpolated_values_at_times(
-        self, tags: Tags, times: Sequence[TimeInput]
+        self,
+        tags: Tags,
+        times: Sequence[TimeInput],
+        *,
+        filter_expression: str | None = ...,
+        include_filtered: bool = ...,
     ) -> tuple[ValuesResult, ...]: ...
     def interpolated_values_at_times(
-        self, tags: str | Tags, times: Sequence[TimeInput]
+        self,
+        tags: str | Tags,
+        times: Sequence[TimeInput],
+        *,
+        filter_expression: str | None = None,
+        include_filtered: bool = False,
     ) -> PointValues | tuple[ValuesResult, ...]:
         """指定した各時刻の内挿値。"""
         af_times = convert.to_af_time_list(times)
         return self._values(
             tags,
-            lambda point: point.InterpolatedValuesAtTimes(af_times, None, False),
-            lambda points: points.InterpolatedValuesAtTimes(af_times, None, False, self._paging),
+            lambda point: point.InterpolatedValuesAtTimes(
+                af_times, filter_expression, include_filtered
+            ),
+            lambda points: points.InterpolatedValuesAtTimes(
+                af_times, filter_expression, include_filtered, self._paging
+            ),
         )
 
     @overload
