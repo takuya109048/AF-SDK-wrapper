@@ -228,7 +228,6 @@ class PIPoint:
         from afsdk_fake.environment import current_environment
         from afsdk_fake.exceptions import ArgumentOutOfRangeException
 
-        _check_filter(filterExpression)
         if maxCount < 0:
             # 引数の不正は PI Point 単位のエラーより先に検出する（一括取得で包まないため）
             raise ArgumentOutOfRangeException("maxCount cannot be less than zero")
@@ -236,10 +235,11 @@ class PIPoint:
             timeRange.StartTime.UtcTime,
             timeRange.EndTime.UtcTime,
             boundaryType,
-            maxCount,
+            0,
             current_environment().now,
         )
-        return self._to_values(events)
+        filtered = self._filtered(events, filterExpression, includeFilteredValues)
+        return self._to_values(filtered[:maxCount] if maxCount > 0 else filtered)
 
     def RecordedValuesByCount(
         self,
@@ -253,11 +253,15 @@ class PIPoint:
         """開始時刻から指定件数の記録値。"""
         from afsdk_fake.exceptions import ArgumentException
 
-        _check_filter(filterExpression)
         if count <= 0:
             raise ArgumentException("count must be greater than zero")
-        events = self._archive().recorded_by_count(startTime.UtcTime, count, forward, boundaryType)
-        return self._to_values(events)
+        archive = self._archive()
+        # フィルターを適用した後の件数で数えるため、開始時刻から先の記録値をすべて取り出す
+        events = archive.recorded_by_count(
+            startTime.UtcTime, len(archive.events) + 1, forward, boundaryType
+        )
+        filtered = self._filtered(events, filterExpression, includeFilteredValues)
+        return self._to_values(filtered[:count])
 
     def InterpolatedValue(self, time: AFTime) -> AFValue:
         """指定時刻の内挿値。タイムスタンプは指定した時刻。"""
@@ -277,12 +281,12 @@ class PIPoint:
         返す順序は timeRange の向きに従う。
         """
 
-        _check_filter(filterExpression)
         times = _step_times(timeRange, interval)
         if timeRange.StartTime > timeRange.EndTime:
             times.reverse()
         archive = self._archive()
-        return self._to_values(archive.interpolate(time) for time in times)
+        events = [archive.interpolate(time) for time in times]
+        return self._to_values(self._filtered(events, filterExpression, includeFilteredValues))
 
     def InterpolatedValuesByCount(
         self,
@@ -292,10 +296,10 @@ class PIPoint:
         includeFilteredValues: bool,
     ) -> AFValues:
         """期間内を等間隔に指定件数で内挿した値。"""
-        _check_filter(filterExpression)
         times = _count_times(timeRange, numberOfValues)
         archive = self._archive()
-        return self._to_values(archive.interpolate(time) for time in times)
+        events = [archive.interpolate(time) for time in times]
+        return self._to_values(self._filtered(events, filterExpression, includeFilteredValues))
 
     def InterpolatedValuesAtTimes(
         self,
@@ -308,13 +312,13 @@ class PIPoint:
 
         if times is None:
             raise ArgumentNullException("times")
-        _check_filter(filterExpression)
         utc_times = [time.UtcTime for time in require_net_enumerable(times, "times")]
         pairs = list(zip(utc_times, utc_times[1:], strict=False))
         if not (all(a <= b for a, b in pairs) or all(a >= b for a, b in pairs)):
             raise ArgumentException("The times list must be monotonic.")
         archive = self._archive()
-        return self._to_values(archive.interpolate(time) for time in utc_times)
+        events = [archive.interpolate(time) for time in utc_times]
+        return self._to_values(self._filtered(events, filterExpression, includeFilteredValues))
 
     def Summary(
         self,
@@ -397,6 +401,17 @@ class PIPoint:
         value = AFValue(event.value, AFTime(event.timestamp), None, event.status)
         value.PIPoint = self
         return value
+
+    def _filtered(
+        self, events: "list[FakeEvent]", expression: str | None, include_filtered: bool
+    ) -> "list[FakeEvent]":
+        """フィルター式を適用する（README の「フィルター式」）。構文の誤りは PIException。"""
+        from afsdk_fake import filter as fake_filter
+
+        try:
+            return fake_filter.apply(events, expression, self.Name, include_filtered)
+        except fake_filter.FilterSyntaxError as error:
+            raise PIException(str(error)) from error
 
     def _to_values(self, events: "Iterable[FakeEvent]") -> AFValues:
         values = AFValues()
@@ -555,7 +570,6 @@ class PIPointList:
         from afsdk_fake.exceptions import ArgumentException
 
         unique = self._unique_points(pagingConfig)
-        _check_filter(filterExpression)
         if count <= 0:
             raise ArgumentException("count must be greater than zero")
         return List(
@@ -597,7 +611,6 @@ class PIPointList:
     ) -> List[AFValues]:
         """各 PI Point の件数指定の内挿値。"""
         unique = self._unique_points(pagingConfig)
-        _check_filter(filterExpression)
         _count_times(timeRange, numberOfValues)
         return List(
             _values_or_error(
@@ -686,14 +699,6 @@ def _error_values(point: PIPoint, error: PIException) -> AFValues:
     values = AFValues([_error_value(point, error)])
     values.PIPoint = point
     return values
-
-
-def _check_filter(filterExpression: str | None) -> None:
-    """filterExpression は None と空文字のみ受け付ける。"""
-    from afsdk_fake.exceptions import FakeNotSupportedError
-
-    if filterExpression not in (None, ""):
-        raise FakeNotSupportedError("filterExpression is not supported by the fake AF SDK")
 
 
 def _step_times(timeRange: AFTimeRange, interval: AFTimeSpan) -> list[datetime]:

@@ -207,10 +207,10 @@ class TestRecordedValues:
         with pytest.raises(ArgumentOutOfRangeException):
             self.recorded(server, t(0), t(5), max_count=-1)
 
-    def test_filter_expression_is_not_supported(self, server: PIServer) -> None:
+    def test_unsupported_filter_syntax(self, server: PIServer) -> None:
         with pytest.raises(FakeNotSupportedError):
             find(server, "Plant.Flow").RecordedValues(
-                time_range(t(0), t(5)), AFBoundaryType.Inside, "'Plant.Flow' > 0", False
+                time_range(t(0), t(5)), AFBoundaryType.Inside, "TagVal('Plant.Flow') > 0", False
             )
 
     def test_no_data_after_current_time(self, server: PIServer) -> None:
@@ -365,10 +365,10 @@ class TestInterpolatedValues:
         with pytest.raises(ArgumentException):
             self.interpolated(server, t(0), t(3), interval)
 
-    def test_filter_expression_is_not_supported(self, server: PIServer) -> None:
+    def test_unsupported_filter_syntax(self, server: PIServer) -> None:
         with pytest.raises(FakeNotSupportedError):
             find(server, "Plant.Flow").InterpolatedValues(
-                time_range(t(0), t(3)), AFTimeSpan.Parse("1h"), "'Plant.Flow' > 0", False
+                time_range(t(0), t(3)), AFTimeSpan.Parse("1h"), "TagVal('Plant.Flow') > 0", False
             )
 
     def test_values_are_linked_to_point(self, server: PIServer) -> None:
@@ -410,7 +410,7 @@ class TestInterpolatedValuesAtTimes:
         with pytest.raises(ArgumentNullException):
             find(server, "Plant.Flow").InterpolatedValuesAtTimes(None, None, False)
 
-    def test_filter_expression_is_not_supported(self, server: PIServer) -> None:
+    def test_unsupported_filter_syntax(self, server: PIServer) -> None:
         with pytest.raises(FakeNotSupportedError):
             find(server, "Plant.Flow").InterpolatedValuesAtTimes(List([AFTime(t(1))]), "x", False)
 
@@ -473,10 +473,10 @@ class TestRecordedValuesByCount:
         with pytest.raises(ArgumentException):
             self.by_count(server, t(1), count)
 
-    def test_filter_expression_is_not_supported(self, server: PIServer) -> None:
+    def test_unsupported_filter_syntax(self, server: PIServer) -> None:
         with pytest.raises(FakeNotSupportedError):
             find(server, "Plant.Flow").RecordedValuesByCount(
-                AFTime(t(1)), 2, True, AFBoundaryType.Inside, "'Plant.Flow' > 0", False
+                AFTime(t(1)), 2, True, AFBoundaryType.Inside, "TagVal('Plant.Flow') > 0", False
             )
 
     def test_values_are_linked_to_point(self, server: PIServer) -> None:
@@ -524,10 +524,10 @@ class TestInterpolatedValuesByCount:
         with pytest.raises(ArgumentException):
             self.by_count(server, t(1), t(4), count)
 
-    def test_filter_expression_is_not_supported(self, server: PIServer) -> None:
+    def test_unsupported_filter_syntax(self, server: PIServer) -> None:
         with pytest.raises(FakeNotSupportedError):
             find(server, "Plant.Flow").InterpolatedValuesByCount(
-                time_range(t(1), t(4)), 3, "'Plant.Flow' > 0", False
+                time_range(t(1), t(4)), 3, "TagVal('Plant.Flow') > 0", False
             )
 
     def test_values_are_linked_to_point(self, server: PIServer) -> None:

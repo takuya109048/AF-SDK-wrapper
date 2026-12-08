@@ -7,6 +7,7 @@ from OSIsoft.AF.Asset import AFEnumerationValue, AFValueStatus
 from OSIsoft.AF.PI import PIPointType
 
 SYSTEM_STATES: dict[str, int] = {
+    "Filtered": 244,
     "I/O Timeout": 246,
     "No Data": 248,
     "Calc Failed": 249,
