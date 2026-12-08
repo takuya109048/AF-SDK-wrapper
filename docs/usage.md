@@ -12,7 +12,7 @@
 
 ## インストール
 
-配布パッケージは公開していないため、ソースから仮想環境にインストールする。`afsdk` の extras で pythonnet が入る。
+PyPI には公開していない。[GitHub Releases](https://github.com/takuya109048/AF-SDK-wrapper/releases) の `afsdk-wrapper-vX.Y.Z-win_amd64.zip`（Windows x64 用の wheel・本ガイド・リリースノート）を展開し、wheel を仮想環境にインストールする。`afsdk` の extras で pythonnet が入る（wheel は Python 3.12 以上で共通）。
 
 ```bash
 python -m venv .venv
@@ -23,8 +23,10 @@ python -m venv .venv
 ```
 
 ```bash
-python -m pip install ".[afsdk]"
+python -m pip install "afsdk_wrapper-0.1.0-cp312-abi3-win_amd64.whl[afsdk]"
 ```
+
+wheel のファイル名はバージョンに合わせて読み替える。ソースからインストールする場合は、リポジトリで `python -m pip install ".[afsdk]"` を実行する（Rust ツールチェーンが必要）。
 
 AF SDK のアセンブリ（`OSIsoft.AFSDK.dll`）が .NET の既定の場所（GAC）で見つからない場合は、環境変数 `AFSDK_ASSEMBLY_DIR` にフォルダーを指定する。
 
