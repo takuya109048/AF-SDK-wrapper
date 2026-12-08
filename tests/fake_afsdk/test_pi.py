@@ -14,6 +14,7 @@ from OSIsoft.AF.Asset import AFEnumerationValue, AFValues, AFValueStatus
 from OSIsoft.AF.Data import AFBoundaryType
 from OSIsoft.AF.PI import PIException, PIPoint, PIPointType, PIServer, PIServers
 from OSIsoft.AF.Time import AFTime, AFTimeRange, AFTimeSpan
+from System.Collections.Generic import List
 
 NOW = datetime(2026, 1, 2, tzinfo=UTC)
 
@@ -58,7 +59,7 @@ def server() -> PIServer:
 
 
 def find(server: PIServer, name: str) -> PIPoint:
-    (point,) = PIPoint.FindPIPoints(server, [name])
+    (point,) = PIPoint.FindPIPoints(server, List([name]))
     return point
 
 
@@ -102,7 +103,7 @@ class TestFindPIPoints:
         assert PIPoint.FindPIPoints(server, "Plant.Flo[w]") == []
 
     def test_names_keep_order_and_skip_missing(self, server: PIServer) -> None:
-        points = PIPoint.FindPIPoints(server, ["line.state", "missing", "Plant.Flow"])
+        points = PIPoint.FindPIPoints(server, List(["line.state", "missing", "Plant.Flow"]))
         assert [p.Name for p in points] == ["Line.State", "Plant.Flow"]
 
     def test_point_properties(self, server: PIServer) -> None:
@@ -373,7 +374,7 @@ class TestInterpolatedValuesAtTimes:
         self, server: PIServer, times: list[datetime]
     ) -> list[tuple[datetime, object, AFValueStatus]]:
         values = find(server, "Plant.Flow").InterpolatedValuesAtTimes(
-            [AFTime(time) for time in times], None, False
+            List(AFTime(time) for time in times), None, False
         )
         return snapshot(values)
 
@@ -402,4 +403,4 @@ class TestInterpolatedValuesAtTimes:
 
     def test_filter_expression_is_not_supported(self, server: PIServer) -> None:
         with pytest.raises(FakeNotSupportedError):
-            find(server, "Plant.Flow").InterpolatedValuesAtTimes([AFTime(t(1))], "x", False)
+            find(server, "Plant.Flow").InterpolatedValuesAtTimes(List([AFTime(t(1))]), "x", False)

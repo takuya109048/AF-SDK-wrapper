@@ -4,11 +4,19 @@
 """
 
 
-class FormatException(ValueError):
+class NetException(Exception):
+    """System.Exception に相当する（.NET の例外の基底クラス）。
+
+    Python の組み込みの Exception と名前が重なるため別名で定義し、疑似の System 名前空間では
+    Exception として公開する。
+    """
+
+
+class FormatException(NetException):
     """System.FormatException に相当する。"""
 
 
-class ArgumentException(ValueError):
+class ArgumentException(NetException):
     """System.ArgumentException に相当する。"""
 
 
@@ -18,6 +26,10 @@ class ArgumentOutOfRangeException(ArgumentException):
 
 class ArgumentNullException(ArgumentException):
     """System.ArgumentNullException に相当する。"""
+
+
+class KeyNotFoundException(NetException):
+    """System.Collections.Generic.KeyNotFoundException に相当する。"""
 
 
 class FakeNotSupportedError(NotImplementedError):

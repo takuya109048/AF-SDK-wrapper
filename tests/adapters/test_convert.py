@@ -4,7 +4,9 @@ import pytest
 from afsdk_fake import set_environment
 from OSIsoft.AF.Asset import AFEnumerationValue, AFValue, AFValues, AFValueStatus
 from OSIsoft.AF.Data import AFSummaryTypes
+from OSIsoft.AF.PI import PIException, PIPointType
 from OSIsoft.AF.Time import AFTime
+from System.Collections.Generic import List
 
 from afsdk_wrapper.adapters import convert
 from afsdk_wrapper.core import DigitalState, InvalidArgumentError, PIValue, Quality, SummaryType
@@ -71,9 +73,23 @@ def test_pi_value() -> None:
 
 
 def test_wrapped_error() -> None:
-    error_value = AFValue(RuntimeError("boom"), None, None, AFValueStatus.Bad)
+    error_value = AFValue(PIException("boom"), None, None, AFValueStatus.Bad)
     wrapped = AFValues([error_value])
     error = convert.wrapped_error(wrapped)
     assert error is not None and error.message == "boom"
     good = AFValues([AFValue(1.0, AFTime(datetime(2026, 1, 1, tzinfo=UTC)))])
     assert convert.wrapped_error(good) is None
+
+
+def test_net_lists_are_dotnet_collections() -> None:
+    names = convert.to_string_list(name for name in ["A", "B"])
+    assert isinstance(names, List) and list(names) == ["A", "B"]
+    time = datetime(2026, 1, 1, tzinfo=UTC)
+    times = convert.to_af_time_list([time, "2026-01-02T00:00:00Z"])
+    assert isinstance(times, List)
+    assert [convert.to_datetime(t) for t in times] == [time, datetime(2026, 1, 2, tzinfo=UTC)]
+
+
+def test_enum_value() -> None:
+    assert convert.enum_value(PIPointType.Float32) == 12
+    assert convert.enum_value(AFValueStatus.Good | AFValueStatus.Annotated) == 32960

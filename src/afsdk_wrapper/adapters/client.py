@@ -16,6 +16,7 @@ from OSIsoft.AF.PI import (
     PIServer,
     PIServers,
 )
+from System.Collections.Generic import Dictionary
 
 from afsdk_wrapper.adapters import convert
 from afsdk_wrapper.adapters.convert import IntervalInput, TimeInput
@@ -151,7 +152,7 @@ class PIClient:
         self, tags: str | Tags, times: Sequence[TimeInput]
     ) -> PointValues | tuple[ValuesResult, ...]:
         """指定した各時刻の内挿値。"""
-        af_times = convert.to_net_list(convert.to_af_time(time) for time in times)
+        af_times = convert.to_af_time_list(times)
         return self._values(
             tags,
             lambda point: point.InterpolatedValuesAtTimes(af_times, None, False),
@@ -205,7 +206,7 @@ class PIClient:
         results: list[SummariesResult] = []
         if found:
             with translate_errors():
-                bulk = PIPointList(found).Summaries(
+                bulk = _point_list(found).Summaries(
                     time_range, span, af_types, af_basis, af_timestamp, self._paging
                 )
                 results = [_bulk_summaries(result) for result in bulk]
@@ -275,7 +276,7 @@ class PIClient:
 
     def _find_many(self, tags: Iterable[str]) -> list[PIPoint]:
         with translate_errors():
-            return PIPoint.FindPIPoints(self._server, convert.to_net_list(tags), None)
+            return list(PIPoint.FindPIPoints(self._server, convert.to_string_list(tags), None))
 
     def _values(
         self,
@@ -292,8 +293,16 @@ class PIClient:
         results: list[ValuesResult] = []
         if found:
             with translate_errors():
-                results = [_bulk_values(values) for values in bulk(PIPointList(found))]
+                results = [_bulk_values(values) for values in bulk(_point_list(found))]
         return order_results(tags, results)
+
+
+def _point_list(points: Iterable[PIPoint]) -> PIPointList:
+    """PIPointList を作る（Python の list を渡さず、1 件ずつ追加する）。"""
+    point_list = PIPointList()
+    for point in points:
+        point_list.Add(point)
+    return point_list
 
 
 def _bulk_values(values: AFValues) -> ValuesResult:
@@ -303,26 +312,24 @@ def _bulk_values(values: AFValues) -> ValuesResult:
     return PointValues(convert.point_name(values), convert.to_pi_values(values))
 
 
-def _to_summaries(name: str, result: dict[AFSummaryTypes, AFValues]) -> PointSummaries:
+def _to_summaries(name: str, result: Dictionary[AFSummaryTypes, AFValues]) -> PointSummaries:
+    # IDictionary の反復は .NET と同じく KeyValuePair（pythonnet は .NET のコレクションを
+    # Python の dict に変換しない）
     return PointSummaries(
         name,
-        {
-            convert.to_summary_type(af_type): convert.to_pi_values(values)
-            for af_type, values in result.items()
-        },
+        {convert.to_summary_type(pair.Key): convert.to_pi_values(pair.Value) for pair in result},
     )
 
 
-def _to_summary(name: str, result: dict[AFSummaryTypes, AFValue]) -> PointSummaries:
+def _to_summary(name: str, result: Dictionary[AFSummaryTypes, AFValue]) -> PointSummaries:
     summaries: dict[SummaryType, tuple[PIValue, ...]] = {
-        convert.to_summary_type(af_type): (convert.to_pi_value(value),)
-        for af_type, value in result.items()
+        convert.to_summary_type(pair.Key): (convert.to_pi_value(pair.Value),) for pair in result
     }
     return PointSummaries(name, summaries)
 
 
-def _bulk_summaries(result: dict[AFSummaryTypes, AFValues]) -> SummariesResult:
-    groups = list(result.values())
+def _bulk_summaries(result: Dictionary[AFSummaryTypes, AFValues]) -> SummariesResult:
+    groups = [pair.Value for pair in result]
     if not groups:
         raise InvalidArgumentError("empty summaries result")
     error = convert.wrapped_error(groups[0])
