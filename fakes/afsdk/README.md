@@ -43,6 +43,14 @@
 - 本物では `*` や `Today` はクライアントの時計とタイムゾーンで解釈される。疑似ではこれを `afsdk_fake` の実行環境として注入する
 - 実行環境はプロセス全体で共有する（本物のシステム時計に相当するため）。テストごとに設定し、終了時に既定値（現在時刻は固定値、タイムゾーンは UTC）へ戻す
 
+### データ投入
+
+- `afsdk_fake.server.register_server(name, points, default=False)` で疑似 PI Server を登録する。`PIServers()` は登録済みのサーバーを返し、`DefaultPIServer` は `default=True` で登録したサーバー（なければ最初に登録したサーバー）
+- PI Point は `afsdk_fake.server.FakePoint`（名前、`PIPointType`、Step、Point Source、記録値の列）で定義する。記録値は `afsdk_fake.server.FakeEvent`（時刻、値、`AFValueStatus`）で、時刻順に並べる必要はない
+- SYSTEM デジタルステートの記録値は `FakeEvent.system_state(時刻, "No Data")` で作成し、状態は `Bad` とする
+- `afsdk_fake.server.reset_servers()` で登録をすべて消す。テストごとに実行環境とあわせて初期化する
+- 範囲外の引数（`filterExpression` に空文字以外を指定するなど）は `afsdk_fake.exceptions.FakeNotSupportedError` を送出する
+
 ## 対象範囲
 
 - 対象: PI Data Archive（PI Server・PI Point・時系列データ）の読み取り
@@ -52,7 +60,7 @@
 
 | 名前空間 | クラス・列挙型 |
 | --- | --- |
-| `OSIsoft.AF.PI` | `PIServers`, `PIServer`, `PIPoint`, `PIPointList`, `PIPointType`, `PIPagingConfiguration`, `PIPageType` |
+| `OSIsoft.AF.PI` | `PIServers`, `PIServer`, `PIPoint`, `PIPointList`, `PIPointType`, `PIPagingConfiguration`, `PIPageType`, `PIException` |
 | `OSIsoft.AF.Data` | `AFSummaryTypes`, `AFCalculationBasis`, `AFTimestampCalculation`, `AFBoundaryType` |
 | `OSIsoft.AF.Asset` | `AFValue`, `AFValues`, `AFValueStatus`, `AFEnumerationValue` |
 | `OSIsoft.AF.Time` | `AFTime`, `AFTimeRange`, `AFTimeSpan` |
@@ -150,3 +158,10 @@
 - 時間重み付け標準偏差の具体的な計算式（暫定: 有効時間を重みとした重み付き分散の平方根。時間重み付けでの `StdDev`（標本）と `PopulationStdDev`（母集団）の違いの扱いも要検証）
 - 時間重み付けサマリーで、区間の開始時刻より前に記録値がない場合の扱い
 - `AFValue` の `IsGood` / `Questionable` / `Substituted` と `Status` の対応（特に `Questionable` の値を `IsGood` とみなすか）
+- PI Point 名の検索で大文字・小文字を区別するか（暫定: 区別しない）。ワイルドカード検索の結果の順序（暫定: 登録順）
+- 名前リストによる `FindPIPoints` で、存在しない名前を指定した場合（暫定: 結果から除外し、例外にしない）
+- `PIServers()[name]` で存在しない名前を指定した場合（暫定: `None` を返す）
+- `RecordedValues` の境界: `Outside` は範囲の端にちょうど記録値がない場合に限り外側の記録値を加える。`Interpolated` は範囲の端にちょうど記録値がない場合に限り内挿値を加える（いずれも暫定）
+- `RecordedValues` の範囲が現在時刻を含む場合: `Interpolated` では現在時刻より後の端の内挿値を返さず、`No Data` を現在時刻の 1 秒後に加える（暫定）
+- 整数型（`Int16` / `Int32`）の PI Point を線形補間した値の型（暫定: `float`）
+- 最初の記録値より前の時刻の内挿値（暫定: `No Data`）

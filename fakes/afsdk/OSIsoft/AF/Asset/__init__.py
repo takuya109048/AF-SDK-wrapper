@@ -2,8 +2,12 @@
 
 from collections.abc import Iterable, Iterator
 from enum import IntFlag
+from typing import TYPE_CHECKING
 
 from OSIsoft.AF.Time import AFTime
+
+if TYPE_CHECKING:
+    from OSIsoft.AF.PI import PIPoint
 
 
 class AFValueStatus(IntFlag):
@@ -66,7 +70,7 @@ class AFValue:
     UOM（単位）は対象外のため常に None。
     """
 
-    __slots__ = ("_value", "_timestamp", "_status")
+    __slots__ = ("_value", "_timestamp", "_status", "_pi_point")
 
     def __init__(
         self,
@@ -78,6 +82,7 @@ class AFValue:
         self._value = value
         self._timestamp = timestamp
         self._status = status
+        self._pi_point: PIPoint | None = None
 
     @property
     def Value(self) -> _AFValueData:
@@ -90,6 +95,14 @@ class AFValue:
     @property
     def UOM(self) -> None:
         return None
+
+    @property
+    def PIPoint(self) -> "PIPoint | None":
+        return self._pi_point
+
+    @PIPoint.setter
+    def PIPoint(self, value: "PIPoint | None") -> None:
+        self._pi_point = value
 
     @property
     def Status(self) -> AFValueStatus:
@@ -118,10 +131,19 @@ class AFValue:
 class AFValues:
     """AFValue のリスト。"""
 
-    __slots__ = ("_items",)
+    __slots__ = ("_items", "_pi_point")
 
     def __init__(self, values: Iterable[AFValue] = ()) -> None:
         self._items: list[AFValue] = list(values)
+        self._pi_point: PIPoint | None = None
+
+    @property
+    def PIPoint(self) -> "PIPoint | None":
+        return self._pi_point
+
+    @PIPoint.setter
+    def PIPoint(self, value: "PIPoint | None") -> None:
+        self._pi_point = value
 
     @property
     def Count(self) -> int:
