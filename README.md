@@ -27,7 +27,8 @@ AF SDK (.NET) ── pythonnet ── adapters/（Python：接続・データ取
 
 | パス | 内容 |
 | --- | --- |
-| `src/afsdk_wrapper/core/` | 計算処理（純粋なドメインロジック、Rust 移行対象） |
+| `src/afsdk_wrapper/core/` | 計算処理（純粋なドメインロジック、Python 参照実装） |
+| `crates/afsdk-core/` | 計算処理の Rust 実装（純粋なドメインロジック） |
 | `src/afsdk_wrapper/adapters/` | AF SDK との連携（I/O 層） |
 | `fakes/afsdk/` | 疑似 AF SDK（開発・テスト用） |
 | `tests/` | 仕様テスト、`tests/fixtures/` に言語非依存のテストデータ |
@@ -42,6 +43,7 @@ AF SDK (.NET) ── pythonnet ── adapters/（Python：接続・データ取
 | 対象 | 内容 | ドキュメント |
 | --- | --- | --- |
 | core | データ型・純粋関数の仕様、Rust 移行方針 | [src/afsdk_wrapper/core/README.md](src/afsdk_wrapper/core/README.md) |
+| core（Rust） | Rust クレート `afsdk-core` の構成・型対応・検証コマンド | [crates/afsdk-core/README.md](crates/afsdk-core/README.md) |
 | adapters | AF SDK との連携方針、公開 API（`PIClient`）、例外 | [src/afsdk_wrapper/adapters/README.md](src/afsdk_wrapper/adapters/README.md) |
 | 疑似 AF SDK | 再現範囲、リファレンスとの対応 | [fakes/afsdk/README.md](fakes/afsdk/README.md) |
 | テストデータ | 言語非依存の入出力データ形式 | [tests/fixtures/README.md](tests/fixtures/README.md) |
@@ -55,4 +57,4 @@ AF SDK (.NET) ── pythonnet ── adapters/（Python：接続・データ取
 
 開発ルール（コマンド、コーディング規約、テスト方針、Git 運用）は [AGENTS.md](AGENTS.md) / [CLAUDE.md](CLAUDE.md) を参照。
 
-- CI: GitHub Actions（[.github/workflows/ci.yml](.github/workflows/ci.yml)）が、PR と `main` への push で `pytest`・`ruff check`・`ruff format --check`・`mypy` を Python 3.12 / 3.13 で実行する。疑似 AF SDK で検証するため、Linux のみで実行する
+- CI: GitHub Actions（[.github/workflows/ci.yml](.github/workflows/ci.yml)）が、PR と `main` への push で Python（3.12 / 3.13: `pytest`・`ruff check`・`ruff format --check`・`mypy`）および Rust（`cargo test`・`cargo clippy`・`cargo fmt --check`）を実行する。疑似 AF SDK で検証するため、Linux のみで実行する

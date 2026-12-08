@@ -43,3 +43,8 @@ AF SDK に依存しない、ラッパーのデータ型と純粋関数。Rust �
 
 - 基底クラス `AfsdkWrapperError` と、引数の不正を表す `InvalidArgumentError` を core に定義する。adapters の例外はこれらを継承する（[adapters の README](../adapters/README.md) の「例外」）
 - core のデータ型は生成時に値を検証し、不正なら `InvalidArgumentError` を送出する（`PIValue.timestamp` がタイムゾーン付きの UTC でない場合など）
+
+## Rust 移行
+
+- 本ディレクトリ（Python 版）を仕様・参照実装とし、純粋な Rust 実装を [crates/afsdk-core/](../../../crates/afsdk-core/README.md) に段階的に構築する
+- 移行は 2 段階で進める: (1) `afsdk-core` にデータ型と純粋関数を実装し、`tests/fixtures/core/` で Python 版との等価性を検証する → (2) 別クレートの PyO3 バインディング経由で Python から呼び出す
