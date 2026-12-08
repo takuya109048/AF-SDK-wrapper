@@ -25,6 +25,7 @@ afsdk_wrapper = ["py.typed"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["fakes/afsdk"]
 addopts = ["--strict-markers", "--strict-config"]
 
 [tool.ruff]
@@ -50,4 +51,5 @@ select = [
 [tool.mypy]
 python_version = "3.12"
 strict = true
+mypy_path = "fakes/afsdk"
 disallow_any_explicit = true

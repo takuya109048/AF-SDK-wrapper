@@ -12,6 +12,37 @@
 - 疑似 PI Server のデータ（PI Point・記録値・現在時刻）はテスト側から投入する。結果を決定的にするため、サーバーの現在時刻も固定値で注入できるようにする
 - データ投入用の API は本物に存在しないため、`OSIsoft` 名前空間とは別のパッケージに置き、本物の名前空間を汚さない
 
+## 構成
+
+| パス | 内容 |
+| --- | --- |
+| `OSIsoft/AF/{Time,Data,Asset,PI}/` | 本物と同じ名前空間の疑似クラス。公開名は本物に存在するものだけにする |
+| `afsdk_fake/` | 疑似専用の API（実行環境の設定、データ投入、例外クラス）と内部実装 |
+
+- テストでは `pyproject.toml` の pytest 設定で本ディレクトリを import パスに追加する
+
+### 本物との差異（adapters で吸収する）
+
+- .NET の基本型は Python の型で返す。adapters に、.NET 型と Python 型の両方を受け付ける変換関数を設け、差異をそこに閉じ込める
+
+| .NET の型 | 疑似での型 |
+| --- | --- |
+| `System.DateTime` | タイムゾーン付きの `datetime` |
+| `System.TimeSpan` | `timedelta` |
+| `System.Double` / `Int32` / `String` / `Boolean` | `float` / `int` / `str` / `bool` |
+| `IList<T>` / `IEnumerable<T>` | `list` / イテラブル |
+| `IDictionary<K, V>` | `dict` |
+
+- `System` 名前空間の例外は、.NET の例外名と同じ名前のクラスを `afsdk_fake.exceptions` に定義して送出する（`FormatException`、`ArgumentOutOfRangeException`、`ArgumentNullException` など）。AF SDK 自身の例外（`PIException` など）は本物と同じ名前空間に置く
+- .NET のオーバーロードは、1 つのメソッドで引数の型により分岐して再現する。型だけでは区別できないもの（`AFTime(Int64 ticks)` と `AFTime(Double seconds)` など）は、範囲外として明示的にエラーにする
+- 時刻の精度はマイクロ秒（.NET は 100 ナノ秒）
+- 列挙型のメンバー名が Python の予約語と重なる場合（`AFSummaryTypes.None`）は、本物の pythonnet と同様に `getattr(AFSummaryTypes, "None")` で参照する
+
+### 実行環境（現在時刻・タイムゾーン）
+
+- 本物では `*` や `Today` はクライアントの時計とタイムゾーンで解釈される。疑似ではこれを `afsdk_fake` の実行環境として注入する
+- 実行環境はプロセス全体で共有する（本物のシステム時計に相当するため）。テストごとに設定し、終了時に既定値（現在時刻は固定値、タイムゾーンは UTC）へ戻す
+
 ## 対象範囲
 
 - 対象: PI Data Archive（PI Server・PI Point・時系列データ）の読み取り
@@ -23,7 +54,7 @@
 | --- | --- |
 | `OSIsoft.AF.PI` | `PIServers`, `PIServer`, `PIPoint`, `PIPointList`, `PIPointType`, `PIPagingConfiguration`, `PIPageType` |
 | `OSIsoft.AF.Data` | `AFSummaryTypes`, `AFCalculationBasis`, `AFTimestampCalculation`, `AFBoundaryType` |
-| `OSIsoft.AF.Asset` | `AFValue`, `AFValues` |
+| `OSIsoft.AF.Asset` | `AFValue`, `AFValues`, `AFValueStatus`, `AFEnumerationValue` |
 | `OSIsoft.AF.Time` | `AFTime`, `AFTimeRange`, `AFTimeSpan` |
 
 ### 機能と再現する API
@@ -69,18 +100,24 @@
 
 リファレンス（[AFTime.Parse](https://docs.aveva.com/bundle/af-sdk/page/html/M_OSIsoft_AF_Time_AFTime_Parse.htm)）の構文のうち、以下のサブセットに対応する。範囲外の文字列は明示的にエラーにする。
 
-- 日時部: `*`（現在時刻）、`Today` / `T`、`Yesterday` / `Y`（現地時刻の 0 時）、タイムゾーン付き ISO 8601 の絶対時刻
-- 間隔部: `[+|-]<数値><単位>` の繰り返し。単位は `ms` / `s` / `m` / `h`（小数可）、`d` / `w` / `mo` / `y`（整数のみ）。単位は短縮名・単数形・複数形のいずれも可
+- 日時部: `*`（現在時刻）、`Today` / `T`、`Yesterday` / `Y`（現地時刻の 0 時）、ISO 8601 の絶対時刻（タイムゾーン指定がなければ現地時刻として解釈）。空文字と `None` は `*` と同じ
+- 間隔部: `[+|-]<数値><単位>` の繰り返し。単位は `ms` / `s` / `m` / `h`（小数可）、`d` / `w` / `mo` / `y`（整数のみ）。単位は短縮名・単数形・複数形のいずれも可。符号を省略した要素は `+`（`5h10m` は `5h+10m`）
+- 日時部と間隔部の組み合わせ: `*` / `T` / `Y` の後に間隔部を続けられる。ISO 8601 の絶対時刻に間隔部を続ける場合は、絶対時刻を引用符で囲む（`'2026-01-01T00:00:00Z'+1h`）
+- 日時部を省略する場合は先頭の符号を必須とし、現在時刻からの相対時刻とする（`-1h`）
+- `AFTimeRange` の文字列指定は、リファレンスの相対指定の規則に従う。開始時刻が `*` なしで `+` / `-` から始まる場合は終了時刻からの相対、終了時刻が `*` なしで `+` / `-` から始まり開始時刻がそうでない場合は開始時刻からの相対
+- `AFTimeSpan.Parse` は間隔部のみを受け付ける。空文字と `None` は 0
 - 例: `*`、`*-1d`、`T+8h`、`Y`、`-1h`、`2026-01-01T00:00:00Z`
-- 現在時刻とタイムゾーンは疑似 PI Server に注入し、結果を決定的にする（既定は UTC）
+- 現在時刻とタイムゾーンは `afsdk_fake` の実行環境に注入し、結果を決定的にする（既定は UTC）
 - `ms` / `s` / `m` / `h` の間隔は UTC で等間隔、`d` 以上の間隔は現地時刻の暦で数える（リファレンスの Summaries / InterpolatedValues の記載どおり）
-- 非対応: 曜日名・月名・日（1〜31）・年（4 桁）だけの指定、カルチャー依存の日付書式、`hh:mm:ss` 形式の間隔
+- 非対応: 曜日名・月名・日（1〜31）・年（4 桁）だけの指定、カルチャー依存の日付書式、`hh:mm:ss` 形式や数値だけの間隔、`wd` / `yd` の間隔
 
 ## 値・品質
 
 - `AFValueStatus`（[リファレンス](https://docs.aveva.com/bundle/af-sdk/page/html/T_OSIsoft_AF_Asset_AFValueStatus.htm)）: `Bad=0`, `Questionable=64`, `Good=192`, `QualityMask=192`, `SubstatusMask=60`, `BadSubstituteValue=60`, `UncertainSubstituteValue=8`, `Substituted=24`, `Constant=3`, `Annotated=32768`
 - `PIPointType`（[リファレンス](https://docs.aveva.com/bundle/af-sdk/page/html/T_OSIsoft_AF_PI_PIPointType.htm)）: `Null=0`, `Int16=6`, `Int32=8`, `Float16=11`, `Float32=12`, `Float64=13`, `Digital=101`, `Timestamp=104`, `String=105`, `Blob=102`
 - 疑似 PI Server に投入する記録値は、既定で `Good` とする
+- デジタルステート（SYSTEM デジタルステートを含む）の値は `AFEnumerationValue`（`Name`, `Value`）で表す
+- `AFValue` の `IsGood` / `Questionable` / `Substituted` / `Annotated` は `Status` から導出する。`IsGood` は品質ビットが `Bad` 以外、`Questionable` は品質ビットが `Questionable`、`Substituted` はサブステータスビットのいずれかが立っている、`Annotated` は `Annotated` ビットが立っている場合に真とする
 - SYSTEM デジタルステート（`No Data`=248、`Pt Created`=253、`I/O Timeout`=246、`Shutdown`=254、`Bad Input`=255 など）は Bad 値として扱う（[PI Server: SYSTEM digital state set](https://docs.aveva.com/bundle/pi-server-s-da-admin/page/1022870.html)）
 - 一括取得で一部の PI Point だけが失敗した場合は、例外ではなく、`Status=Bad` でエラーを `Value` に持つ `AFValue` を、その PI Point の結果として返す（[Data Call Error Handling](https://docs.aveva.com/bundle/af-sdk/page/html/data-call-error-handling.htm)）
 
@@ -112,3 +149,4 @@
 - 内挿する時刻の前後どちらかの記録値が Bad の場合の結果（暫定: 直前の記録値が Bad ならその Bad 値、直後の記録値だけが Bad なら直前の値を保持）
 - 時間重み付け標準偏差の具体的な計算式（暫定: 有効時間を重みとした重み付き分散の平方根。時間重み付けでの `StdDev`（標本）と `PopulationStdDev`（母集団）の違いの扱いも要検証）
 - 時間重み付けサマリーで、区間の開始時刻より前に記録値がない場合の扱い
+- `AFValue` の `IsGood` / `Questionable` / `Substituted` と `Status` の対応（特に `Questionable` の値を `IsGood` とみなすか）
