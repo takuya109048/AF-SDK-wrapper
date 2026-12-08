@@ -31,7 +31,7 @@ AF SDK (.NET) ── pythonnet ── adapters/（Python：接続・データ取
 | --- | --- | --- |
 | core | 計算処理の仕様、Rust 移行方針 | 作成予定 |
 | adapters | AF SDK との連携方針 | 作成予定 |
-| 疑似 AF SDK | 再現範囲、リファレンスとの対応 | 作成予定 |
+| 疑似 AF SDK | 再現範囲、リファレンスとの対応 | [fakes/afsdk/README.md](fakes/afsdk/README.md) |
 | テストデータ | 言語非依存の入出力データ形式 | 作成予定 |
 
 ## リファレンス
