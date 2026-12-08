@@ -1,16 +1,17 @@
-"""疑似 OSIsoft.AF.PI 名前空間（PIServers, PIServer, PIPoint, PIPointType, PIException）。
+"""疑似 OSIsoft.AF.PI 名前空間（PIServers, PIServer, PIPoint, PIPointList, PIPointType,
+PIPagingConfiguration, PIPageType, PIException）。
 
 疑似 PI Server のデータは afsdk_fake.server で登録する。
 afsdk_fake の各モジュールは本モジュールを import するため、循環を避けて関数内で import する。
 """
 
 import re
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from datetime import datetime
 from enum import IntEnum
 from typing import TYPE_CHECKING
 
-from OSIsoft.AF.Asset import AFValue, AFValues
+from OSIsoft.AF.Asset import AFValue, AFValues, AFValueStatus
 from OSIsoft.AF.Data import (
     AFBoundaryType,
     AFCalculationBasis,
@@ -20,6 +21,7 @@ from OSIsoft.AF.Data import (
 from OSIsoft.AF.Time import AFTime, AFTimeRange, AFTimeSpan
 
 if TYPE_CHECKING:
+    from afsdk_fake.archive import Archive
     from afsdk_fake.model import FakeEvent, FakePoint
 
 
@@ -203,11 +205,14 @@ class PIPoint:
         maxCount: int = 0,
     ) -> AFValues:
         """期間内の記録値。"""
-        from afsdk_fake.archive import Archive
         from afsdk_fake.environment import current_environment
+        from afsdk_fake.exceptions import ArgumentOutOfRangeException
 
         _check_filter(filterExpression)
-        events = Archive(self._definition).recorded(
+        if maxCount < 0:
+            # 引数の不正は PI Point 単位のエラーより先に検出する（一括取得で包まないため）
+            raise ArgumentOutOfRangeException("maxCount cannot be less than zero")
+        events = self._archive().recorded(
             timeRange.StartTime.UtcTime,
             timeRange.EndTime.UtcTime,
             boundaryType,
@@ -218,9 +223,8 @@ class PIPoint:
 
     def InterpolatedValue(self, time: AFTime) -> AFValue:
         """指定時刻の内挿値。タイムスタンプは指定した時刻。"""
-        from afsdk_fake.archive import Archive
 
-        return self._to_value(Archive(self._definition).interpolate(time.UtcTime))
+        return self._to_value(self._archive().interpolate(time.UtcTime))
 
     def InterpolatedValues(
         self,
@@ -234,13 +238,12 @@ class PIPoint:
         正の間隔は早い方の端から、負の間隔は遅い方の端から刻み、
         返す順序は timeRange の向きに従う。
         """
-        from afsdk_fake.archive import Archive
 
         _check_filter(filterExpression)
         times = _step_times(timeRange, interval)
         if timeRange.StartTime > timeRange.EndTime:
             times.reverse()
-        archive = Archive(self._definition)
+        archive = self._archive()
         return self._to_values(archive.interpolate(time) for time in times)
 
     def InterpolatedValuesAtTimes(
@@ -250,7 +253,6 @@ class PIPoint:
         includeFilteredValues: bool,
     ) -> AFValues:
         """指定した各時刻の内挿値。times の順に返す。"""
-        from afsdk_fake.archive import Archive
         from afsdk_fake.exceptions import ArgumentException, ArgumentNullException
 
         if times is None:
@@ -260,7 +262,7 @@ class PIPoint:
         pairs = list(zip(utc_times, utc_times[1:], strict=False))
         if not (all(a <= b for a, b in pairs) or all(a >= b for a, b in pairs)):
             raise ArgumentException("The times list must be monotonic.")
-        archive = Archive(self._definition)
+        archive = self._archive()
         return self._to_values(archive.interpolate(time) for time in utc_times)
 
     def Summary(
@@ -271,13 +273,12 @@ class PIPoint:
         timeType: AFTimestampCalculation,
     ) -> dict[AFSummaryTypes, AFValue]:
         """期間全体のサマリー。計算できなかった種別は Bad 値を返す。"""
-        from afsdk_fake.archive import Archive
         from afsdk_fake.summary import Interval, requested_types, summarize
 
         types = requested_types(summaryType)
         start, end = timeRange.StartTime.UtcTime, timeRange.EndTime.UtcTime
         events = summarize(
-            Archive(self._definition),
+            self._archive(),
             Interval(min(start, end), max(start, end)),
             types,
             calcBasis,
@@ -300,7 +301,6 @@ class PIPoint:
         正の間隔は早い方の端から、負の間隔は遅い方の端から区切り、範囲に収まらない端数の区間は
         返さない。返す順序は timeRange の向きに従う。
         """
-        from afsdk_fake.archive import Archive
         from afsdk_fake.summary import Interval, requested_types, summarize
 
         types = requested_types(summaryType)
@@ -311,7 +311,7 @@ class PIPoint:
         descending = timeRange.StartTime > timeRange.EndTime
         if descending:
             intervals.reverse()
-        archive = Archive(self._definition)
+        archive = self._archive()
         per_interval = [
             summarize(
                 archive,
@@ -328,6 +328,14 @@ class PIPoint:
             summary_type: self._to_values(events[summary_type] for events in per_interval)
             for summary_type in types
         }
+
+    def _archive(self) -> "Archive":
+        """記録値の読み取り。PI Point 単位のエラーが設定されていれば PIException。"""
+        from afsdk_fake.archive import Archive
+
+        if self._definition.error is not None:
+            raise PIException(self._definition.error)
+        return Archive(self._definition)
 
     def _to_value(self, event: "FakeEvent") -> AFValue:
         value = AFValue(event.value, AFTime(event.timestamp), None, event.status)
@@ -352,6 +360,190 @@ class PIPoint:
 
     def __repr__(self) -> str:
         return f"PIPoint({self._server.Name!r}, {self.Name!r})"
+
+
+class PIPageType(IntEnum):
+    """一括取得のページング方法。値はリファレンスに記載の値と同じ。"""
+
+    TagCount = 0
+    EventCount = 2
+
+
+class PIPagingConfiguration:
+    """一括取得のページング設定。
+
+    リファレンスの PIPagingConfiguration(PIPageType, Int32) に対応する。
+    性能のための設定であり、疑似では結果に影響しない。
+    """
+
+    __slots__ = ("_page_type", "_page_size")
+
+    def __init__(self, pageType: PIPageType, pageSize: int) -> None:
+        self._page_type = pageType
+        self._page_size = pageSize
+
+    @property
+    def PageType(self) -> PIPageType:
+        return self._page_type
+
+    @property
+    def PageSize(self) -> int:
+        return self._page_size
+
+
+class PIPointList:
+    """PI Point のリスト。一括取得のメソッドを持つ。
+
+    一括取得の結果は PIPointList で最初に現れた順で、重複した PI Point は 1 回分だけ返す。
+    PI Point 単位のエラー（PIException）は、その PI Point の結果として Bad 値に包む。
+    """
+
+    __slots__ = ("_points",)
+
+    def __init__(self, points: Iterable[PIPoint] = ()) -> None:
+        self._points: list[PIPoint] = list(points)
+
+    @property
+    def Count(self) -> int:
+        return len(self._points)
+
+    def Add(self, item: PIPoint) -> int:
+        """PI Point を追加し、追加した位置を返す。"""
+        self._points.append(item)
+        return len(self._points) - 1
+
+    def AddRange(self, items: Iterable[PIPoint]) -> None:
+        self._points.extend(items)
+
+    def Clear(self) -> None:
+        self._points.clear()
+
+    def Contains(self, item: PIPoint) -> bool:
+        return item in self._points
+
+    def __getitem__(self, index: int) -> PIPoint:
+        return self._points[index]
+
+    def __setitem__(self, index: int, item: PIPoint) -> None:
+        self._points[index] = item
+
+    def __iter__(self) -> Iterator[PIPoint]:
+        return iter(self._points)
+
+    def __len__(self) -> int:
+        return len(self._points)
+
+    def RecordedValues(
+        self,
+        timeRange: AFTimeRange,
+        boundaryType: AFBoundaryType,
+        filterExpression: str | None,
+        includeFilteredValues: bool,
+        pagingConfig: PIPagingConfiguration | None,
+        maxCount: int = 0,
+    ) -> list[AFValues]:
+        """各 PI Point の記録値。"""
+        return [
+            _values_or_error(
+                point,
+                lambda p: p.RecordedValues(
+                    timeRange, boundaryType, filterExpression, includeFilteredValues, maxCount
+                ),
+            )
+            for point in self._unique_points(pagingConfig)
+        ]
+
+    def InterpolatedValues(
+        self,
+        timeRange: AFTimeRange,
+        interval: AFTimeSpan,
+        filterExpression: str | None,
+        includeFilteredValues: bool,
+        pagingConfig: PIPagingConfiguration | None,
+    ) -> list[AFValues]:
+        """各 PI Point の一定間隔の内挿値。"""
+        return [
+            _values_or_error(
+                point,
+                lambda p: p.InterpolatedValues(
+                    timeRange, interval, filterExpression, includeFilteredValues
+                ),
+            )
+            for point in self._unique_points(pagingConfig)
+        ]
+
+    def InterpolatedValuesAtTimes(
+        self,
+        times: Iterable[AFTime] | None,
+        filterExpression: str | None,
+        includeFilteredValues: bool,
+        pagingConfig: PIPagingConfiguration | None,
+    ) -> list[AFValues]:
+        """各 PI Point の指定時刻の内挿値。"""
+        time_list = None if times is None else list(times)
+        return [
+            _values_or_error(
+                point,
+                lambda p: p.InterpolatedValuesAtTimes(
+                    time_list, filterExpression, includeFilteredValues
+                ),
+            )
+            for point in self._unique_points(pagingConfig)
+        ]
+
+    def Summaries(
+        self,
+        timeRange: AFTimeRange,
+        summaryDuration: AFTimeSpan,
+        summaryTypes: AFSummaryTypes,
+        calculationBasis: AFCalculationBasis,
+        timeType: AFTimestampCalculation,
+        pagingConfig: PIPagingConfiguration | None,
+    ) -> list[dict[AFSummaryTypes, AFValues]]:
+        """各 PI Point の一定間隔のサマリー。"""
+        from afsdk_fake.summary import requested_types
+
+        types = requested_types(summaryTypes)
+        results: list[dict[AFSummaryTypes, AFValues]] = []
+        for point in self._unique_points(pagingConfig):
+            try:
+                results.append(
+                    point.Summaries(
+                        timeRange, summaryDuration, summaryTypes, calculationBasis, timeType
+                    )
+                )
+            except PIException as error:
+                results.append(
+                    {summary_type: _error_values(point, error) for summary_type in types}
+                )
+        return results
+
+    def _unique_points(self, pagingConfig: PIPagingConfiguration | None) -> list[PIPoint]:
+        """一括取得の対象（最初に現れた順、重複なし）。"""
+        from afsdk_fake.exceptions import ArgumentNullException, FakeNotSupportedError
+
+        if pagingConfig is None:
+            raise ArgumentNullException("pagingConfig")
+        unique = list(dict.fromkeys(self._points))
+        if len({point.Server for point in unique}) > 1:
+            raise FakeNotSupportedError("bulk calls across multiple PI Servers are not supported")
+        return unique
+
+
+def _values_or_error(point: PIPoint, call: Callable[[PIPoint], AFValues]) -> AFValues:
+    """PI Point 単位のエラーを、エラーの値 1 件だけの AFValues に包む。"""
+    try:
+        return call(point)
+    except PIException as error:
+        return _error_values(point, error)
+
+
+def _error_values(point: PIPoint, error: PIException) -> AFValues:
+    value = AFValue(error, None, None, AFValueStatus.Bad)
+    value.PIPoint = point
+    values = AFValues([value])
+    values.PIPoint = point
+    return values
 
 
 def _check_filter(filterExpression: str | None) -> None:
@@ -386,4 +578,13 @@ def _step_times(timeRange: AFTimeRange, interval: AFTimeSpan) -> list[datetime]:
     return times
 
 
-__all__ = ["PIException", "PIPoint", "PIPointType", "PIServer", "PIServers"]
+__all__ = [
+    "PIException",
+    "PIPageType",
+    "PIPagingConfiguration",
+    "PIPoint",
+    "PIPointList",
+    "PIPointType",
+    "PIServer",
+    "PIServers",
+]

@@ -48,6 +48,7 @@
 - `afsdk_fake.server.register_server(name, points, default=False)` で疑似 PI Server を登録する。`PIServers()` は登録済みのサーバーを返し、`DefaultPIServer` は `default=True` で登録したサーバー（なければ最初に登録したサーバー）
 - PI Point は `afsdk_fake.server.FakePoint`（名前、`PIPointType`、Step、Point Source、記録値の列）で定義する。記録値は `afsdk_fake.server.FakeEvent`（時刻、値、`AFValueStatus`）で、時刻順に並べる必要はない
 - SYSTEM デジタルステートの記録値は `FakeEvent.system_state(時刻, "No Data")` で作成し、状態は `Bad` とする
+- PI Point 単位のエラーを再現する場合は `FakePoint` の `error` にメッセージを指定する。その PI Point のデータ取得は `PIException` を送出する（一括取得では、その PI Point の結果がエラーを包んだ Bad 値になる）
 - `afsdk_fake.server.reset_servers()` で登録をすべて消す。テストごとに実行環境とあわせて初期化する
 - 範囲外の引数（`filterExpression` に空文字以外を指定するなど）は `afsdk_fake.exceptions.FakeNotSupportedError` を送出する
 
@@ -99,6 +100,10 @@
 - **サマリー**: `summaryType` が `None` の場合は `ArgumentOutOfRangeException`。計算できなかったサマリー種別は、例外ではなく、`Status=Bad` の `AFValue` をその種別の結果として返す（[Data Call Error Handling](https://docs.aveva.com/bundle/af-sdk/page/html/data-call-error-handling.htm) の Summary / Summaries の規則）
 - **サマリーの区間**: 正の間隔は早い方の端から、負の間隔は遅い方の端から刻み、範囲に収まらない端数の区間は返さない。返す順序は `timeRange` の向きに従う（Summaries のリファレンスの表: `Y`〜`T` を `5h` 間隔なら `Y`〜`Y+5h`, …, `Y+15h`〜`Y+20h`）。`h` 以下は UTC で等間隔、`d` 以上は現地時刻の暦
 - **一括取得**: 結果の順序は `PIPointList` の順序と一致する保証がなく、重複した PI Point は1回分しか返さない。各結果の `PIPoint` プロパティで対応づける。`pagingConfig` が `None` の場合は `ArgumentNullException`
+  - 結果の順序は、`PIPointList` で最初に現れた順とする（リファレンスの Remarks の例では PI Data Archive ごとにまとめた順で、その中はリストで最初に現れた順。複数 PI Server にまたがる一括取得は当面の非対応のため `FakeNotSupportedError`）
+  - 引数の不正（間隔が 0、`times` が単調でないなど）は呼び出し全体の例外にする。PI Point 単位のエラー（`PIException`）だけを、その PI Point の結果として Bad 値に包む（Data Call Error Handling の「Invalid request: Affects the entire method call」）
+  - 包み方は Data Call Error Handling の規則に従う: `RecordedValues` / `InterpolatedValues` / `InterpolatedValuesAtTimes` はエラーの値 1 件だけの `AFValues`、`Summaries` は要求した各サマリー種別にエラーの値 1 件だけの `AFValues`
+  - `PIPagingConfiguration`（`PageType`, `PageSize`）は性能のための設定であり、疑似では結果に影響しない
 
 ## 当面の非対応
 
@@ -130,7 +135,7 @@
 - デジタルステート（SYSTEM デジタルステートを含む）の値は `AFEnumerationValue`（`Name`, `Value`）で表す
 - `AFValue` の `IsGood` / `Questionable` / `Substituted` / `Annotated` は `Status` から導出する。`IsGood` は品質ビットが `Bad` 以外、`Questionable` は品質ビットが `Questionable`、`Substituted` はサブステータスビットのいずれかが立っている、`Annotated` は `Annotated` ビットが立っている場合に真とする
 - SYSTEM デジタルステート（`No Data`=248、`Pt Created`=253、`I/O Timeout`=246、`Shutdown`=254、`Calc Failed`=249、`Bad Input`=255 など）は Bad 値として扱う（[PI Server: SYSTEM digital state set](https://docs.aveva.com/bundle/pi-server-s-da-admin/page/1022870.html)）
-- 一括取得で一部の PI Point だけが失敗した場合は、例外ではなく、`Status=Bad` でエラーを `Value` に持つ `AFValue` を、その PI Point の結果として返す（[Data Call Error Handling](https://docs.aveva.com/bundle/af-sdk/page/html/data-call-error-handling.htm)）
+- 一括取得で一部の PI Point だけが失敗した場合は（「リファレンスに基づく再現すべき挙動」の一括取得を参照）、例外ではなく、`Status=Bad` でエラーを `Value` に持つ `AFValue` を、その PI Point の結果として返す（[Data Call Error Handling](https://docs.aveva.com/bundle/af-sdk/page/html/data-call-error-handling.htm)）
 
 ## 内挿
 
@@ -182,3 +187,6 @@
 - `InterpolatedValues` の間隔が 0（または暦の要素と固定長の要素が打ち消し合って時刻が進まない）の場合（暫定: `ArgumentException`）
 - `InterpolatedValues` で `1mo` などの暦の間隔を月末から刻む場合の日付（暫定: 直前の時刻に間隔を繰り返し加える。1/31 から `1mo` なら 2/28, 3/28, …）
 - `InterpolatedValuesAtTimes` の「単調」に同じ時刻の重複を含めるか（暫定: 重複を許し、指定どおりの件数を返す）
+- 一括取得でエラーを包んだ `AFValue` のタイムスタンプ（暫定: `None`）
+- `PIPagingConfiguration` の `PageSize` に 0 以下を指定した場合（暫定: 検証しない）
+- 一括取得の戻り値の `IEnumerable` が遅延評価か、引数の不正による例外がいつ送出されるか（暫定: 呼び出し時にすべて計算して `list` で返し、例外も呼び出し時に送出する）
