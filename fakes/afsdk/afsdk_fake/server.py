@@ -13,6 +13,9 @@ class FakeServer:
     points: tuple[FakePoint, ...]
 
 
+_FORBIDDEN_NAME_CHARACTERS = frozenset("*?;{}[]|\\`'\"")
+"""PI Point 名に使えない文字（PI Server の Case sensitivity の記載）。"""
+
 _servers: list[FakeServer] = []
 _default_name: str | None = None
 
@@ -20,6 +23,9 @@ _default_name: str | None = None
 def register_server(name: str, points: tuple[FakePoint, ...] = (), default: bool = False) -> None:
     """疑似 PI Server を登録する。同名のサーバーは置き換える。"""
     global _default_name
+    for point in points:
+        if _FORBIDDEN_NAME_CHARACTERS.intersection(point.name):
+            raise ValueError(f"point name contains a character not allowed in PI: {point.name!r}")
     names = [point.name.lower() for point in points]
     if len(names) != len(set(names)):
         raise ValueError("point names must be unique (case-insensitive)")

@@ -96,6 +96,8 @@
 
 ## リファレンスに基づく再現すべき挙動
 
+- **PI Point の検索**: 名前の検索は大文字・小文字を区別しない（[PI Server: Case sensitivity](https://docs.aveva.com/bundle/pi-server-s-da-admin/page/1019282.html)）。名前リストの `FindPIPoints` は名前が完全一致した PI Point だけを返し、存在しない名前とワイルドカード（`*` / `?`）を含む名前は例外にせず結果から除く（[FindPIPoints(PIServer, IEnumerable<String>, IEnumerable<String>)](https://docs.aveva.com/bundle/af-sdk/page/html/M_OSIsoft_AF_PI_PIPoint_FindPIPoints_2.htm)）。PI Point 名に使えない文字（`` * ? ; { } [ ] | \ ` ' " ``）を含む `FakePoint` は登録できない（`ValueError`）
+- **サーバー取得**: `PIServers()[name]` で存在しない名前を指定した場合は、例外ではなく `None`（.NET の `null`）を返す（[PIServers.Item(String)](https://docs.aveva.com/bundle/af-sdk/page/html/P_OSIsoft_AF_PI_PIServers_Item_2.htm)）
 - **時間の向き**: `timeRange` の開始時刻が終了時刻より後の場合、結果は時刻の降順で返す（RecordedValues / InterpolatedValues）
 - **maxCount**: `0` は全件を返す。上限を超えた場合、昇順なら古い方から、降順なら新しい方から返す。負の値は `ArgumentOutOfRangeException`
 - **該当なし**: RecordedValues で該当する値がない場合は、例外ではなく空の `AFValues` を返す
@@ -138,7 +140,7 @@
 - `PIPointType`（[リファレンス](https://docs.aveva.com/bundle/af-sdk/page/html/T_OSIsoft_AF_PI_PIPointType.htm)）: `Null=0`, `Int16=6`, `Int32=8`, `Float16=11`, `Float32=12`, `Float64=13`, `Digital=101`, `Timestamp=104`, `String=105`, `Blob=102`
 - 疑似 PI Server に投入する記録値は、既定で `Good` とする
 - デジタルステート（SYSTEM デジタルステートを含む）の値は `AFEnumerationValue`（`Name`, `Value`）で表す
-- `AFValue` の `IsGood` / `Questionable` / `Substituted` / `Annotated` は `Status` から導出する。`IsGood` は品質ビットが `Bad` 以外、`Questionable` は品質ビットが `Questionable`、`Substituted` はサブステータスビットのいずれかが立っている、`Annotated` は `Annotated` ビットが立っている場合に真とする
+- `AFValue` の `IsGood` / `Questionable` / `Substituted` / `Annotated` は `Status` から導出する。`IsGood` は品質ビットが `Bad` 以外（`Questionable` の値も真）、`Questionable` は品質ビットが `Questionable`（[IsGood](https://docs.aveva.com/bundle/af-sdk/page/html/P_OSIsoft_AF_Asset_AFValue_IsGood.htm) / [Questionable](https://docs.aveva.com/bundle/af-sdk/page/html/P_OSIsoft_AF_Asset_AFValue_Questionable.htm) の Remarks の式）、`Substituted` はサブステータスビット（`SubstatusMask`。定義されたサブステータスは置き換えのみで、ビット値は品質により異なる）のいずれかが立っている、`Annotated` は `Annotated` ビットが立っている場合に真とする
 - SYSTEM デジタルステート（`No Data`=248、`Pt Created`=253、`I/O Timeout`=246、`Shutdown`=254、`Calc Failed`=249、`Bad Input`=255 など）は Bad 値として扱う（[PI Server: SYSTEM digital state set](https://docs.aveva.com/bundle/pi-server-s-da-admin/page/1022870.html)）
 - 一括取得で一部の PI Point だけが失敗した場合は（「リファレンスに基づく再現すべき挙動」の一括取得を参照）、例外ではなく、`Status=Bad` でエラーを `Value` に持つ `AFValue` を、その PI Point の結果として返す（[Data Call Error Handling](https://docs.aveva.com/bundle/af-sdk/page/html/data-call-error-handling.htm)）
 
@@ -175,20 +177,18 @@
 - 時間重み付け標準偏差の具体的な計算式（暫定: 値の時間変化（線形補間または直前値保持）に沿って時間で積分した分散の平方根。時間重み付けでは `StdDev` と `PopulationStdDev` を同じ値とする）
 - 時間重み付けサマリーで、区間の開始時刻より前に記録値がない場合の扱い（暫定: 最初の記録値までは `No Data` の Bad 値として計算から除外する。`PercentGood` が下がり、`Total` は Good の割合で補正される）
 - サマリーを計算できない場合の Bad 値（暫定: Good な値・イベントがない場合は `No Data`、標準偏差でイベントが 2 件未満の場合と非数値の PI Point で非対応の種別を要求した場合は `Calc Failed`）。Good な値がなくても `Count` は 0、時間重み付けの `PercentGood` は 0 を返し、イベント重み付けで区間にイベントがない場合の `PercentGood` は `No Data`
-- `Count` と `PercentGood` の数え方（暫定: `Count` は Good なイベント数、または Good だった時間の合計（秒））
+- `Count` と `PercentGood` の数え方（暫定: `Count` は Good なイベント数、または Good だった時間の合計（秒）。AFSummaryTypes のリファレンスは「イベント数の合計」「イベントの有効時間の合計」とだけ記載し、Bad 値の扱いと時間の単位は記載がない）
 - イベント重み付けの `Total`（暫定: Good なイベントの値の合計）
 - サマリーの値の型と状態（暫定: 計算できた値はすべて `float` で、状態は `Good`。`PercentGood` が 100 未満でも `Questionable` にしない）
 - 区間の「開始時刻」「終了時刻」（暫定: `timeRange` の向きによらず、早い方を開始時刻、遅い方を終了時刻とする）
 - `Minimum` / `Maximum` で同じ値が複数回現れる場合のタイムスタンプ（暫定: 最も早い時刻）
 - `Summaries` の間隔が 0（時刻が進まない間隔）の場合（暫定: `InterpolatedValues` と同じく `ArgumentException`）
-- `AFValue` の `IsGood` / `Questionable` / `Substituted` と `Status` の対応（特に `Questionable` の値を `IsGood` とみなすか）
-- PI Point 名の検索で大文字・小文字を区別するか（暫定: 区別しない）。ワイルドカード検索の結果の順序（暫定: 登録順）
-- 名前リストによる `FindPIPoints` で、存在しない名前を指定した場合（暫定: 結果から除外し、例外にしない）
-- `PIServers()[name]` で存在しない名前を指定した場合（暫定: `None` を返す）
+- ワイルドカード検索の結果の順序（暫定: 登録順）
+- `PIServers()[name]` で名前の大文字・小文字を区別するか（暫定: 区別しない）
 - `RecordedValues` の境界: `Outside` は範囲の端にちょうど記録値がない場合に限り外側の記録値を加える。`Interpolated` は範囲の端にちょうど記録値がない場合に限り内挿値を加える（いずれも暫定）
 - `RecordedValues` の範囲が現在時刻を含む場合: `Interpolated` では現在時刻より後の端の内挿値を返さず、`No Data` を現在時刻の 1 秒後に加える（暫定）
 - 整数型（`Int16` / `Int32`）の PI Point を線形補間した値の型（暫定: `float`）
-- 最初の記録値より前の時刻の内挿値（暫定: `No Data`）
+- 最初の記録値より前の時刻の内挿値（暫定: `No Data`。リファレンスは `Pt Created` または `No Data` で、疑似は PI Point の作成時刻を扱わないため常に `No Data`）
 - `InterpolatedValues` の間隔が 0（または暦の要素と固定長の要素が打ち消し合って時刻が進まない）の場合（暫定: `ArgumentException`）
 - `InterpolatedValues` で `1mo` などの暦の間隔を月末から刻む場合の日付（暫定: 直前の時刻に間隔を繰り返し加える。1/31 から `1mo` なら 2/28, 3/28, …）
 - `InterpolatedValuesAtTimes` の「単調」に同じ時刻の重複を含めるか（暫定: 重複を許し、指定どおりの件数を返す）

@@ -106,6 +106,15 @@ class TestFindPIPoints:
         points = PIPoint.FindPIPoints(server, List(["line.state", "missing", "Plant.Flow"]))
         assert [p.Name for p in points] == ["Line.State", "Plant.Flow"]
 
+    def test_names_with_wildcards_are_ignored(self, server: PIServer) -> None:
+        points = PIPoint.FindPIPoints(server, List(["Plant.*", "Plant.Fl?w", "Plant.Valve"]))
+        assert [p.Name for p in points] == ["Plant.Valve"]
+
+    @pytest.mark.parametrize("name", ["Bad*Name", "Bad?Name", "Bad[1]", "Bad;Name", "Bad'Name"])
+    def test_names_with_forbidden_characters_cannot_be_registered(self, name: str) -> None:
+        with pytest.raises(ValueError, match="not allowed"):
+            register_server("S", (FakePoint(name),))
+
     def test_point_properties(self, server: PIServer) -> None:
         flow, valve, state = (find(server, n) for n in ("Plant.Flow", "Plant.Valve", "Line.State"))
         assert (flow.PointType, flow.Step, flow.Server) == (PIPointType.Float64, False, server)

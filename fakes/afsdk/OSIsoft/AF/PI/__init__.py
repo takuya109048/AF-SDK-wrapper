@@ -197,6 +197,8 @@ class PIPoint:
         for name in require_net_enumerable(query, "names"):
             if not isinstance(name, str):
                 raise TypeError("names must be str; searching by ID is not supported")
+            if "*" in name or "?" in name:
+                continue  # ワイルドカードを含む名前は無視する（リファレンスの記載）
             point = by_name.get(name.lower())
             if point is not None:
                 found.append(point)
