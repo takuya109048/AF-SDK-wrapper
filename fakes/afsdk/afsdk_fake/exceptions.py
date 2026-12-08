@@ -18,3 +18,7 @@ class ArgumentOutOfRangeException(ArgumentException):
 
 class ArgumentNullException(ArgumentException):
     """System.ArgumentNullException に相当する。"""
+
+
+class FakeNotSupportedError(NotImplementedError):
+    """疑似 AF SDK の対応範囲外の引数・機能が指定された。本物の AF SDK には存在しない。"""
