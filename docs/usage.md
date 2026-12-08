@@ -163,6 +163,32 @@ print([value.value for value in at_times.values])
 [13.0, 19.0]
 ```
 
+## 条件で値を絞り込む
+
+記録値・内挿値の取得メソッドは `filter_expression` で値を絞り込める。式は AF SDK の `filterExpression`（Performance Equation の真偽の式）としてそのまま渡され、偽になった値が除かれる。`include_filtered=True` にすると、除かれた区間の先頭に `Filtered` の Bad 値が入る。
+
+```python
+high = client.recorded_values("Plant.Flow", "*-1d", "*", filter_expression="'Plant.Flow' > 20")
+print([value.value for value in high.values])
+
+open_only = client.recorded_values(
+    "Plant.Valve", "*-1d", "*", filter_expression="'Plant.Valve' = 1", include_filtered=True
+)
+for value in open_only.values:
+    print(value.timestamp.isoformat(), value.value, value.quality.name)
+```
+
+```text
+[22.0, 28.0]
+2025-12-31T00:00:00+00:00 DigitalState(name='Filtered', code=244) BAD
+2025-12-31T06:00:00+00:00 1 GOOD
+2025-12-31T12:00:00+00:00 DigitalState(name='Filtered', code=244) BAD
+2025-12-31T18:00:00+00:00 1 GOOD
+```
+
+- 式の構文の誤りは、1 つのタグ名の呼び出しでは `PointDataError`、一括取得では `PointError` になる
+- 疑似 AF SDK が評価できる式の範囲は [疑似 AF SDK の README の「フィルター式」](../fakes/afsdk/README.md#フィルター式filterexpression) を参照（本物の AF SDK は Performance Equation のすべての構文を受け付ける）
+
 ## サマリー
 
 期間全体のサマリーは `summary`、一定間隔の区間ごとのサマリーは `summaries` で取得する。種別は `SummaryType` の集合で指定し、結果は種別ごとの値の列になる。

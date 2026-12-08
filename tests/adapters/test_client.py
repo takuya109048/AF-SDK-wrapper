@@ -301,3 +301,70 @@ class TestSingleValues:
             client.recorded_value("Plant.Flow", datetime(2026, 1, 1))
         with pytest.raises(InvalidArgumentError):
             client.interpolated_value("Plant.Flow", "not a time")
+
+
+FILTERED = DigitalState("Filtered", 244)
+
+
+class TestFilterExpression:
+    def test_recorded_values(self, client: PIClient) -> None:
+        values = client.recorded_values(
+            "Plant.Flow", t(0), t(5), filter_expression="'Plant.Flow' >= 20"
+        )
+        assert values.values == (good(2, 20.0), good(4, 40.0))
+
+    def test_include_filtered(self, client: PIClient) -> None:
+        values = client.recorded_values(
+            "Plant.Flow",
+            t(0),
+            t(5),
+            filter_expression="'Plant.Flow' >= 20",
+            include_filtered=True,
+        )
+        assert values.values == (
+            PIValue(t(1), FILTERED, Quality.BAD),
+            good(2, 20.0),
+            good(4, 40.0),
+        )
+
+    def test_recorded_values_by_count(self, client: PIClient) -> None:
+        values = client.recorded_values_by_count(
+            "Plant.Flow", t(0), 1, filter_expression="'Plant.Flow' > 30"
+        )
+        assert values.values == (good(4, 40.0),)
+
+    def test_interpolated_values(self, client: PIClient) -> None:
+        by_interval = client.interpolated_values(
+            "Plant.Flow", t(1), t(3), "1h", filter_expression="'Plant.Flow' > 15"
+        )
+        assert by_interval.values == (good(2, 20.0), good(3, 30.0))
+        by_count = client.interpolated_values_by_count(
+            "Plant.Flow", t(1), t(3), 3, filter_expression="'Plant.Flow' < 25"
+        )
+        assert by_count.values == (good(1, 10.0), good(2, 20.0))
+        at_times = client.interpolated_values_at_times(
+            "Plant.Flow", [t(1), t(3)], filter_expression="'Plant.Flow' = 30"
+        )
+        assert at_times.values == (good(3, 30.0),)
+
+    def test_none_and_empty_mean_no_filter(self, client: PIClient) -> None:
+        unfiltered = client.recorded_values("Plant.Flow", t(0), t(5))
+        for expression in (None, ""):
+            values = client.recorded_values("Plant.Flow", t(0), t(5), filter_expression=expression)
+            assert values == unfiltered
+
+    def test_syntax_error_is_point_data_error(self, client: PIClient) -> None:
+        with pytest.raises(PointDataError):
+            client.recorded_values("Plant.Flow", t(0), t(5), filter_expression="'Plant.Flow' >")
+
+    def test_bulk_applies_filter_and_wraps_syntax_errors(self, client: PIClient) -> None:
+        (flow,) = client.interpolated_values(
+            ["Plant.Flow"], t(1), t(3), "1h", filter_expression="'Plant.Flow' > 15"
+        )
+        assert isinstance(flow, PointValues)
+        assert flow.values == (good(2, 20.0), good(3, 30.0))
+        (broken,) = client.recorded_values(
+            ["Plant.Flow"], t(0), t(5), filter_expression="('Plant.Flow' > 1"
+        )
+        assert isinstance(broken, PointError)
+        assert broken.kind is PointErrorKind.DATA_ERROR
