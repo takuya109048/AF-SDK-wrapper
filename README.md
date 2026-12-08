@@ -1,0 +1,43 @@
+# AF-SDK-wrapper
+
+AVEVA PI AF SDK を Python から扱うためのラッパーライブラリ。
+
+> ステータス: 初期設計段階（実装・パッケージ構成は未整備）
+
+## 概要
+
+- **目的**: AF SDK（.NET）へのアクセスを Python から簡潔かつ型安全に行えるようにする
+- **AF SDK との連携**: Python（pythonnet 経由）で行い、Windows / .NET 固有の事情は I/O 層（adapters）に閉じ込める
+- **計算処理**: 純粋なドメインロジック（core）として Python で仕様・参照実装を構築し、性能が必要な部分から段階的に Rust へ移行する
+- **検証環境**: 本物の AF SDK はリポジトリ・開発環境に含まれないため、リファレンスに基づいて作成する疑似 AF SDK に対して開発・テストを行う
+
+## アーキテクチャ
+
+```
+AF SDK (.NET) ── pythonnet ── adapters/（Python：接続・データ取得）
+                                   │ 独自のデータ型で受け渡し
+                                   ▼
+                              core/（Python → 段階的に Rust へ）
+```
+
+- `core/` は AF SDK の型に依存せず、独自のデータ型のみを扱う
+- 開発・テスト時は adapters の接続先を疑似 AF SDK に差し替える
+
+## ドキュメント
+
+要件・設計方針の詳細は、関係するディレクトリの `README.md` に記載する。本 README には概要とリンクのみを記載する。
+
+| 対象 | 内容 | ドキュメント |
+| --- | --- | --- |
+| core | 計算処理の仕様、Rust 移行方針 | 作成予定 |
+| adapters | AF SDK との連携方針 | 作成予定 |
+| 疑似 AF SDK | 再現範囲、リファレンスとの対応 | 作成予定 |
+| テストデータ | 言語非依存の入出力データ形式 | 作成予定 |
+
+## リファレンス
+
+- [AVEVA PI AF SDK 公式ドキュメント](https://docs.aveva.com/bundle/af-sdk/page/html/af-sdk-overview.htm)
+
+## 開発者向け
+
+開発ルール（コマンド、コーディング規約、テスト方針、Git 運用）は [CLAUDE.md](CLAUDE.md) を参照。
