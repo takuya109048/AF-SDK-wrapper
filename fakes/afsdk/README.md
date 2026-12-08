@@ -65,11 +65,50 @@
 - `AFTimeIntervalDefinition` を引数に取るオーバーロード、`FilteredSummaries`、`*ByCount` 系メソッド
 - 複数 PI Server にまたがる一括取得
 
-## 実装前に要確認の事項
+## 時刻文字列（AFTime / AFTimeRange / AFTimeSpan）
 
-以下はリファレンスの該当ページを確認してから実装し、確認結果を本 README に追記する。
+リファレンス（[AFTime.Parse](https://docs.aveva.com/bundle/af-sdk/page/html/M_OSIsoft_AF_Time_AFTime_Parse.htm)）の構文のうち、以下のサブセットに対応する。範囲外の文字列は明示的にエラーにする。
 
-- 内挿と時間重み付けサマリーの計算方法（Step 属性による違い、Bad 値の扱い、境界の補間）
-- `AFTime` / `AFTimeRange` / `AFTimeSpan` が受け付ける時刻文字列（`*`、`*-1d` などの相対時刻）の対応範囲
-- 範囲がサーバーの現在時刻を含む場合に返す `NoData` イベントの再現方法
-- `AFValue` の品質関連プロパティ（`IsGood`, `Questionable`, `Substituted`, `Annotated`, `Status`）の既定値と組み合わせ
+- 日時部: `*`（現在時刻）、`Today` / `T`、`Yesterday` / `Y`（現地時刻の 0 時）、タイムゾーン付き ISO 8601 の絶対時刻
+- 間隔部: `[+|-]<数値><単位>` の繰り返し。単位は `ms` / `s` / `m` / `h`（小数可）、`d` / `w` / `mo` / `y`（整数のみ）。単位は短縮名・単数形・複数形のいずれも可
+- 例: `*`、`*-1d`、`T+8h`、`Y`、`-1h`、`2026-01-01T00:00:00Z`
+- 現在時刻とタイムゾーンは疑似 PI Server に注入し、結果を決定的にする（既定は UTC）
+- `ms` / `s` / `m` / `h` の間隔は UTC で等間隔、`d` 以上の間隔は現地時刻の暦で数える（リファレンスの Summaries / InterpolatedValues の記載どおり）
+- 非対応: 曜日名・月名・日（1〜31）・年（4 桁）だけの指定、カルチャー依存の日付書式、`hh:mm:ss` 形式の間隔
+
+## 値・品質
+
+- `AFValueStatus`（[リファレンス](https://docs.aveva.com/bundle/af-sdk/page/html/T_OSIsoft_AF_Asset_AFValueStatus.htm)）: `Bad=0`, `Questionable=64`, `Good=192`, `QualityMask=192`, `SubstatusMask=60`, `BadSubstituteValue=60`, `UncertainSubstituteValue=8`, `Substituted=24`, `Constant=3`, `Annotated=32768`
+- `PIPointType`（[リファレンス](https://docs.aveva.com/bundle/af-sdk/page/html/T_OSIsoft_AF_PI_PIPointType.htm)）: `Null=0`, `Int16=6`, `Int32=8`, `Float16=11`, `Float32=12`, `Float64=13`, `Digital=101`, `Timestamp=104`, `String=105`, `Blob=102`
+- 疑似 PI Server に投入する記録値は、既定で `Good` とする
+- SYSTEM デジタルステート（`No Data`=248、`Pt Created`=253、`I/O Timeout`=246、`Shutdown`=254、`Bad Input`=255 など）は Bad 値として扱う（[PI Server: SYSTEM digital state set](https://docs.aveva.com/bundle/pi-server-s-da-admin/page/1022870.html)）
+- 一括取得で一部の PI Point だけが失敗した場合は、例外ではなく、`Status=Bad` でエラーを `Value` に持つ `AFValue` を、その PI Point の結果として返す（[Data Call Error Handling](https://docs.aveva.com/bundle/af-sdk/page/html/data-call-error-handling.htm)）
+
+## 内挿
+
+- Step OFF（数値型の既定）: 前後の記録値の間を線形補間する（[PI Server: Step attribute](https://docs.aveva.com/bundle/pi-server-s-da-admin/page/1020817.html)）
+- Step ON: 次の記録値まで直前の記録値を保持する。非数値型（Digital / String / Timestamp）は常に Step ON
+- 最初の記録値より前の時刻: `Pt Created` または `No Data` を返す（[PI DataLink: Interpolated values](https://docs.aveva.com/bundle/pi-datalink/page/1013706.html)）
+- 最後の記録値より後の時刻: 最新の記録値を返す
+- RecordedValues の範囲がサーバーの現在時刻を含み、最新の記録値が現在時刻より前の場合、`Interpolated` / `Outside` 境界では現在時刻の 1 秒後に `No Data` の Bad 値を追加する（RecordedValues のリファレンス）
+
+## サマリー
+
+- 時間重み付け（`TimeWeighted`）: 各値をその値が有効な時間で重み付けする。境界には必要に応じて内挿値を生成し、内挿方法は PI Point の Step 属性に従う。`TimeWeightedContinuous` は常に線形補間、`TimeWeightedDiscrete` は常に直前値保持（AFCalculationBasis のリファレンス）
+- イベント重み付け（`EventWeighted`）: 各記録値を等しく重み付けし、内挿しない。範囲内に記録値が 1 件以上必要（標準偏差は 2 件以上）。境界のイベントの扱いは AFCalculationBasis の各メンバーの記載に従う
+- Bad 値は計算から除外する（[AF Analytics: StDev](https://docs.aveva.com/bundle/pi-server-l-af-analytics/page/1020809.html) など）
+- `PercentGood`: 時間重み付けでは Good だった時間の割合、イベント重み付けでは Good だったイベント数の割合
+- `Count`: イベント重み付けではイベント数、時間重み付けではイベントの有効時間の合計（秒）
+- `Total`（時間重み付け）: 値を「単位/日」とみなして時間積分する（[TagTot](https://docs.aveva.com/bundle/pi-server-l-da-smt/page/1021138.html)、[Conversion](https://docs.aveva.com/bundle/pi-server-s-da-admin/page/1019294.html)）。Bad 値を含む場合は、Good だった時間の割合で割って補正する（Summary のリファレンス）
+- `Range`: `Maximum - Minimum`
+- `StdDev` は標本標準偏差、`PopulationStdDev` は母標準偏差（AFSummaryTypes の記載と、AF Analytics の SStDev / PStDev）
+- 非数値の PI Point で使えるのは `Count` のみ
+- 戻り値のタイムスタンプは `AFTimestampCalculation` に従う（`Auto` は Minimum / Maximum ではその値の時刻、それ以外は区間の開始時刻）
+
+## 未確定の事項（実機データで検証予定）
+
+公式の文書で確認できなかったため、以下は疑似 AF SDK の独自仕様として実装し、本物の PI 環境の入出力データと照合して修正する。
+
+- 内挿する時刻の前後どちらかの記録値が Bad の場合の結果（暫定: 直前の記録値が Bad ならその Bad 値、直後の記録値だけが Bad なら直前の値を保持）
+- 時間重み付け標準偏差の具体的な計算式（暫定: 有効時間を重みとした重み付き分散の平方根。時間重み付けでの `StdDev`（標本）と `PopulationStdDev`（母集団）の違いの扱いも要検証）
+- 時間重み付けサマリーで、区間の開始時刻より前に記録値がない場合の扱い
