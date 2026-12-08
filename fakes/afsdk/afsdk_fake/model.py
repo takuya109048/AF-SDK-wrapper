@@ -62,6 +62,8 @@ class FakePoint:
     step: bool = False
     point_source: str = ""
     events: tuple[FakeEvent, ...] = field(default=())
+    error: str | None = None
+    """指定すると、この PI Point のデータ取得は PIException を送出する（PI Point 単位のエラー）。"""
 
     @property
     def is_numeric(self) -> bool:
