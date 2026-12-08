@@ -94,6 +94,8 @@
 - **maxCount**: `0` は全件を返す。上限を超えた場合、昇順なら古い方から、降順なら新しい方から返す。負の値は `ArgumentOutOfRangeException`
 - **該当なし**: RecordedValues で該当する値がない場合は、例外ではなく空の `AFValues` を返す
 - **内挿の間隔**: 正の間隔は開始側から、負の間隔は終了側から刻む。返す順序は `timeRange` の向きに従う
+- **内挿値の時刻**: `InterpolatedValue` の値のタイムスタンプは指定した時刻とする。`InterpolatedValues` は範囲の端を含み、間隔で割り切れない端は含めない（リファレンスの表: `Y`〜`T` を `5h` 間隔なら `Y`, `Y+5h`, …, `Y+20h`、`-5h` 間隔なら `T-20h`, …, `T`）
+- **指定時刻の内挿**: `InterpolatedValuesAtTimes` は `times` の順に値を返す。`times` が `None` の場合は `ArgumentNullException`、単調でない（昇順・降順のどちらでもない）場合は `ArgumentException`
 - **サマリー**: `summaryType` が `None` の場合は `ArgumentOutOfRangeException`。非数値の PI Point で使えるのは `Count` のみ
 - **一括取得**: 結果の順序は `PIPointList` の順序と一致する保証がなく、重複した PI Point は1回分しか返さない。各結果の `PIPoint` プロパティで対応づける。`pagingConfig` が `None` の場合は `ArgumentNullException`
 
@@ -165,3 +167,6 @@
 - `RecordedValues` の範囲が現在時刻を含む場合: `Interpolated` では現在時刻より後の端の内挿値を返さず、`No Data` を現在時刻の 1 秒後に加える（暫定）
 - 整数型（`Int16` / `Int32`）の PI Point を線形補間した値の型（暫定: `float`）
 - 最初の記録値より前の時刻の内挿値（暫定: `No Data`）
+- `InterpolatedValues` の間隔が 0（または暦の要素と固定長の要素が打ち消し合って時刻が進まない）の場合（暫定: `ArgumentException`）
+- `InterpolatedValues` で `1mo` などの暦の間隔を月末から刻む場合の日付（暫定: 直前の時刻に間隔を繰り返し加える。1/31 から `1mo` なら 2/28, 3/28, …）
+- `InterpolatedValuesAtTimes` の「単調」に同じ時刻の重複を含めるか（暫定: 重複を許し、指定どおりの件数を返す）

@@ -6,12 +6,13 @@ afsdk_fake の各モジュールは本モジュールを import するため、�
 
 import re
 from collections.abc import Iterable, Iterator
+from datetime import datetime
 from enum import IntEnum
 from typing import TYPE_CHECKING
 
 from OSIsoft.AF.Asset import AFValue, AFValues
 from OSIsoft.AF.Data import AFBoundaryType
-from OSIsoft.AF.Time import AFTime, AFTimeRange
+from OSIsoft.AF.Time import AFTime, AFTimeRange, AFTimeSpan
 
 if TYPE_CHECKING:
     from afsdk_fake.model import FakeEvent, FakePoint
@@ -199,10 +200,8 @@ class PIPoint:
         """期間内の記録値。"""
         from afsdk_fake.archive import Archive
         from afsdk_fake.environment import current_environment
-        from afsdk_fake.exceptions import FakeNotSupportedError
 
-        if filterExpression not in (None, ""):
-            raise FakeNotSupportedError("filterExpression is not supported by the fake AF SDK")
+        _check_filter(filterExpression)
         events = Archive(self._definition).recorded(
             timeRange.StartTime.UtcTime,
             timeRange.EndTime.UtcTime,
@@ -211,6 +210,54 @@ class PIPoint:
             current_environment().now,
         )
         return self._to_values(events)
+
+    def InterpolatedValue(self, time: AFTime) -> AFValue:
+        """指定時刻の内挿値。タイムスタンプは指定した時刻。"""
+        from afsdk_fake.archive import Archive
+
+        event = Archive(self._definition).interpolate(time.UtcTime)
+        value = AFValue(event.value, AFTime(event.timestamp), None, event.status)
+        value.PIPoint = self
+        return value
+
+    def InterpolatedValues(
+        self,
+        timeRange: AFTimeRange,
+        interval: AFTimeSpan,
+        filterExpression: str | None,
+        includeFilteredValues: bool,
+    ) -> AFValues:
+        """期間内を一定間隔で内挿した値。
+
+        正の間隔は早い方の端から、負の間隔は遅い方の端から刻み、
+        返す順序は timeRange の向きに従う。
+        """
+        from afsdk_fake.archive import Archive
+
+        _check_filter(filterExpression)
+        times = _interval_times(timeRange, interval)
+        archive = Archive(self._definition)
+        return self._to_values(archive.interpolate(time) for time in times)
+
+    def InterpolatedValuesAtTimes(
+        self,
+        times: "Iterable[AFTime] | None",
+        filterExpression: str | None,
+        includeFilteredValues: bool,
+    ) -> AFValues:
+        """指定した各時刻の内挿値。times の順に返す。"""
+        from afsdk_fake.archive import Archive
+        from afsdk_fake.exceptions import ArgumentException, ArgumentNullException
+
+        if times is None:
+            raise ArgumentNullException("times")
+        _check_filter(filterExpression)
+        utc_times = [time.UtcTime for time in times]
+        pairs = list(zip(utc_times, utc_times[1:], strict=False))
+        if not (all(a <= b for a, b in pairs) or all(a >= b for a, b in pairs)):
+            raise ArgumentException("The times list must be monotonic.")
+        archive = Archive(self._definition)
+        return self._to_values(archive.interpolate(time) for time in utc_times)
 
     def _to_values(self, events: "Iterable[FakeEvent]") -> AFValues:
         values = AFValues()
@@ -232,6 +279,38 @@ class PIPoint:
 
     def __repr__(self) -> str:
         return f"PIPoint({self._server.Name!r}, {self.Name!r})"
+
+
+def _check_filter(filterExpression: str | None) -> None:
+    """filterExpression は None と空文字のみ受け付ける。"""
+    from afsdk_fake.exceptions import FakeNotSupportedError
+
+    if filterExpression not in (None, ""):
+        raise FakeNotSupportedError("filterExpression is not supported by the fake AF SDK")
+
+
+def _interval_times(timeRange: AFTimeRange, interval: AFTimeSpan) -> list[datetime]:
+    """InterpolatedValues の時刻の列（timeRange の向きの順）。
+
+    直前の時刻に間隔を繰り返し加える。時刻が進まない間隔は ArgumentException（暫定仕様）。
+    """
+    from afsdk_fake.exceptions import ArgumentException
+
+    start, end = timeRange.StartTime, timeRange.EndTime
+    low, high = min(start, end), max(start, end)
+    forward = not interval.IsNegative
+    current = low if forward else high
+    times: list[datetime] = []
+    while low <= current <= high:
+        times.append(current.UtcTime)
+        following = interval.Add(current)
+        if (following <= current) if forward else (following >= current):
+            raise ArgumentException("interval must move time forward or backward")
+        current = following
+    times.sort()
+    if start > end:
+        times.reverse()
+    return times
 
 
 __all__ = ["PIException", "PIPoint", "PIPointType", "PIServer", "PIServers"]
