@@ -79,9 +79,9 @@ values = client.recorded_values(["Plant.Flow", "Plant.Valve"], "*-1d", "*")
 | `timedelta` → `AFTimeSpan` | `AFTimeSpan(0, 0, 0, 0, 0, 秒数, 0)`（`AFTimeSpan(TimeSpan)` は `System.TimeSpan` が必要なため使わない） |
 | `AFValue.Value` のうち上記以外の型 | `Timestamp` 型の PI Point の値など、core の `PIValueData` にない型は `str()` で文字列にする |
 
-## 実機で確認が必要な事項
+## pythonnet の型変換で未確認の事項
 
-疑似 AF SDK では Python の型で動くが、pythonnet 経由の本物では型変換の挙動を確認する必要がある。変換は以下の箇所に集約しておき、実機で確認して修正する。
+疑似 AF SDK では Python の型で動くが、pythonnet 経由の本物での挙動は未確認であり、本物の AF SDK で確認する手段もない。以下の箇所は、未確認の挙動に依存しない変換（.NET の型を明示的に作る、型で判定するなど）に置き換える（対応予定）。
 
 - Python の `list` を `IList<String>` / `IList<AFTime>` の引数に渡せるか（`FindPIPoints` の名前リスト、`InterpolatedValuesAtTimes` の時刻リスト）
 - `int()` で .NET の列挙型（`PIPointType`、`AFValueStatus`、`AFSummaryTypes`）の値を取り出せるか

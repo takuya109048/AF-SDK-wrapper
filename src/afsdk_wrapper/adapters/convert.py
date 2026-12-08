@@ -128,7 +128,7 @@ def to_af_time_span(interval: IntervalInput) -> AFTimeSpan:
 
 
 def to_net_list[T](items: Iterable[T]) -> list[T]:
-    """IList<T> の引数に渡すリスト（pythonnet での変換は実機で確認する）。"""
+    """IList<T> の引数に渡すリスト（pythonnet での変換は未確認。adapters の README を参照）。"""
     return list(items)
 
 

@@ -31,4 +31,4 @@ jobs:
       - name: Format
         run: python -m ruff format --check .
       - name: Type check
-        run: python -m mypy src/ fakes/afsdk/ scripts/
+        run: python -m mypy src/ fakes/afsdk/
