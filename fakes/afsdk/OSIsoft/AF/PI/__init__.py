@@ -229,6 +229,24 @@ class PIPoint:
         )
         return self._to_values(events)
 
+    def RecordedValuesByCount(
+        self,
+        startTime: AFTime,
+        count: int,
+        forward: bool,
+        boundaryType: AFBoundaryType,
+        filterExpression: str | None,
+        includeFilteredValues: bool,
+    ) -> AFValues:
+        """開始時刻から指定件数の記録値。"""
+        from afsdk_fake.exceptions import ArgumentException
+
+        _check_filter(filterExpression)
+        if count <= 0:
+            raise ArgumentException("count must be greater than zero")
+        events = self._archive().recorded_by_count(startTime.UtcTime, count, forward, boundaryType)
+        return self._to_values(events)
+
     def InterpolatedValue(self, time: AFTime) -> AFValue:
         """指定時刻の内挿値。タイムスタンプは指定した時刻。"""
 
@@ -251,6 +269,19 @@ class PIPoint:
         times = _step_times(timeRange, interval)
         if timeRange.StartTime > timeRange.EndTime:
             times.reverse()
+        archive = self._archive()
+        return self._to_values(archive.interpolate(time) for time in times)
+
+    def InterpolatedValuesByCount(
+        self,
+        timeRange: AFTimeRange,
+        numberOfValues: int,
+        filterExpression: str | None,
+        includeFilteredValues: bool,
+    ) -> AFValues:
+        """期間内を等間隔に指定件数で内挿した値。"""
+        _check_filter(filterExpression)
+        times = _count_times(timeRange, numberOfValues)
         archive = self._archive()
         return self._to_values(archive.interpolate(time) for time in times)
 
@@ -468,6 +499,33 @@ class PIPointList:
             for point in self._unique_points(pagingConfig)
         )
 
+    def RecordedValuesByCount(
+        self,
+        startTime: AFTime,
+        count: int,
+        forward: bool,
+        boundaryType: AFBoundaryType,
+        filterExpression: str | None,
+        includeFilteredValues: bool,
+        pagingConfig: PIPagingConfiguration | None,
+    ) -> List[AFValues]:
+        """各 PI Point の件数指定の記録値。"""
+        from afsdk_fake.exceptions import ArgumentException
+
+        unique = self._unique_points(pagingConfig)
+        _check_filter(filterExpression)
+        if count <= 0:
+            raise ArgumentException("count must be greater than zero")
+        return List(
+            _values_or_error(
+                point,
+                lambda p: p.RecordedValuesByCount(
+                    startTime, count, forward, boundaryType, filterExpression, includeFilteredValues
+                ),
+            )
+            for point in unique
+        )
+
     def InterpolatedValues(
         self,
         timeRange: AFTimeRange,
@@ -485,6 +543,28 @@ class PIPointList:
                 ),
             )
             for point in self._unique_points(pagingConfig)
+        )
+
+    def InterpolatedValuesByCount(
+        self,
+        timeRange: AFTimeRange,
+        numberOfValues: int,
+        filterExpression: str | None,
+        includeFilteredValues: bool,
+        pagingConfig: PIPagingConfiguration | None,
+    ) -> List[AFValues]:
+        """各 PI Point の件数指定の内挿値。"""
+        unique = self._unique_points(pagingConfig)
+        _check_filter(filterExpression)
+        _count_times(timeRange, numberOfValues)
+        return List(
+            _values_or_error(
+                point,
+                lambda p: p.InterpolatedValuesByCount(
+                    timeRange, numberOfValues, filterExpression, includeFilteredValues
+                ),
+            )
+            for point in unique
         )
 
     def InterpolatedValuesAtTimes(
@@ -592,6 +672,19 @@ def _step_times(timeRange: AFTimeRange, interval: AFTimeSpan) -> list[datetime]:
         current = following
     times.sort()
     return times
+
+
+def _count_times(timeRange: AFTimeRange, numberOfValues: int) -> list[datetime]:
+    """InterpolatedValuesByCount の等間隔な時刻の列（timeRange の向きに従う）。"""
+    from afsdk_fake.exceptions import ArgumentException
+
+    if numberOfValues <= 0:
+        raise ArgumentException("numberOfValues must be greater than zero")
+    start, end = timeRange.StartTime.UtcTime, timeRange.EndTime.UtcTime
+    if numberOfValues == 1:
+        return [start]
+    span = end - start
+    return [start + (span * index) / (numberOfValues - 1) for index in range(numberOfValues)]
 
 
 __all__ = [

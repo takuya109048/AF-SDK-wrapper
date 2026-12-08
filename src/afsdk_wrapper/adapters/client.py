@@ -121,6 +121,47 @@ class PIClient:
         )
 
     @overload
+    def recorded_values_by_count(
+        self,
+        tags: str,
+        start: TimeInput,
+        count: int,
+        forward: bool = ...,
+        boundary: BoundaryType = ...,
+    ) -> PointValues: ...
+    @overload
+    def recorded_values_by_count(
+        self,
+        tags: Tags,
+        start: TimeInput,
+        count: int,
+        forward: bool = ...,
+        boundary: BoundaryType = ...,
+    ) -> tuple[ValuesResult, ...]: ...
+    def recorded_values_by_count(
+        self,
+        tags: str | Tags,
+        start: TimeInput,
+        count: int,
+        forward: bool = True,
+        boundary: BoundaryType = BoundaryType.INSIDE,
+    ) -> PointValues | tuple[ValuesResult, ...]:
+        """開始時刻から指定件数の記録値。"""
+        if count <= 0:
+            raise InvalidArgumentError("count must be positive")
+        af_start = convert.to_af_time(start)
+        af_boundary = convert.to_af_boundary_type(boundary)
+        return self._values(
+            tags,
+            lambda point: point.RecordedValuesByCount(
+                af_start, count, forward, af_boundary, None, False
+            ),
+            lambda points: points.RecordedValuesByCount(
+                af_start, count, forward, af_boundary, None, False, self._paging
+            ),
+        )
+
+    @overload
     def interpolated_values(
         self, tags: str, start: TimeInput, end: TimeInput, interval: IntervalInput
     ) -> PointValues: ...
@@ -138,6 +179,29 @@ class PIClient:
             tags,
             lambda point: point.InterpolatedValues(time_range, span, None, False),
             lambda points: points.InterpolatedValues(time_range, span, None, False, self._paging),
+        )
+
+    @overload
+    def interpolated_values_by_count(
+        self, tags: str, start: TimeInput, end: TimeInput, count: int
+    ) -> PointValues: ...
+    @overload
+    def interpolated_values_by_count(
+        self, tags: Tags, start: TimeInput, end: TimeInput, count: int
+    ) -> tuple[ValuesResult, ...]: ...
+    def interpolated_values_by_count(
+        self, tags: str | Tags, start: TimeInput, end: TimeInput, count: int
+    ) -> PointValues | tuple[ValuesResult, ...]:
+        """期間内を等間隔に指定件数で内挿した値。"""
+        if count <= 0:
+            raise InvalidArgumentError("count must be positive")
+        time_range = convert.to_af_time_range(start, end)
+        return self._values(
+            tags,
+            lambda point: point.InterpolatedValuesByCount(time_range, count, None, False),
+            lambda points: points.InterpolatedValuesByCount(
+                time_range, count, None, False, self._paging
+            ),
         )
 
     @overload

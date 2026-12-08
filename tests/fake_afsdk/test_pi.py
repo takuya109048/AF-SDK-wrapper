@@ -413,3 +413,125 @@ class TestInterpolatedValuesAtTimes:
     def test_filter_expression_is_not_supported(self, server: PIServer) -> None:
         with pytest.raises(FakeNotSupportedError):
             find(server, "Plant.Flow").InterpolatedValuesAtTimes(List([AFTime(t(1))]), "x", False)
+
+
+class TestRecordedValuesByCount:
+    def by_count(
+        self,
+        server: PIServer,
+        start: datetime,
+        count: int,
+        forward: bool = True,
+        boundary: AFBoundaryType = AFBoundaryType.Inside,
+    ) -> list[tuple[datetime, object, AFValueStatus]]:
+        values = find(server, "Plant.Flow").RecordedValuesByCount(
+            AFTime(start), count, forward, boundary, None, False
+        )
+        return snapshot(values)
+
+    def test_forward_and_backward_inside(self, server: PIServer) -> None:
+        assert self.by_count(server, t(1), 2, forward=True) == [
+            (t(1), 10.0, GOOD),
+            (t(2), 20.0, GOOD),
+        ]
+        assert self.by_count(server, t(4), 2, forward=False) == [
+            (t(4), 40.0, GOOD),
+            (t(2), 20.0, GOOD),
+        ]
+        assert self.by_count(server, t(5), 5, forward=True) == []
+        assert self.by_count(server, t(0), 5, forward=False) == []
+
+    def test_outside_and_interpolated_boundaries(self, server: PIServer) -> None:
+        assert self.by_count(server, t(1, 30), 2, True, AFBoundaryType.Outside) == [
+            (t(1), 10.0, GOOD),
+            (t(2), 20.0, GOOD),
+        ]
+        assert self.by_count(server, t(1, 30), 2, False, AFBoundaryType.Outside) == [
+            (t(2), 20.0, GOOD),
+            (t(1), 10.0, GOOD),
+        ]
+        assert self.by_count(server, t(1, 30), 2, True, AFBoundaryType.Interpolated) == [
+            (t(1, 30), 15.0, GOOD),
+            (t(2), 20.0, GOOD),
+        ]
+        assert self.by_count(server, t(1, 30), 2, False, AFBoundaryType.Interpolated) == [
+            (t(1, 30), 15.0, GOOD),
+            (t(1), 10.0, GOOD),
+        ]
+        # 開始時刻ちょうどに記録値がある場合は外側の値・内挿値を追加しない
+        assert self.by_count(server, t(2), 2, True, AFBoundaryType.Outside) == [
+            (t(2), 20.0, GOOD),
+            (t(4), 40.0, GOOD),
+        ]
+        assert self.by_count(server, t(2), 2, False, AFBoundaryType.Interpolated) == [
+            (t(2), 20.0, GOOD),
+            (t(1), 10.0, GOOD),
+        ]
+
+    @pytest.mark.parametrize("count", [0, -1])
+    def test_non_positive_count_raises(self, server: PIServer, count: int) -> None:
+        with pytest.raises(ArgumentException):
+            self.by_count(server, t(1), count)
+
+    def test_filter_expression_is_not_supported(self, server: PIServer) -> None:
+        with pytest.raises(FakeNotSupportedError):
+            find(server, "Plant.Flow").RecordedValuesByCount(
+                AFTime(t(1)), 2, True, AFBoundaryType.Inside, "'Plant.Flow' > 0", False
+            )
+
+    def test_values_are_linked_to_point(self, server: PIServer) -> None:
+        point = find(server, "Plant.Flow")
+        values = point.RecordedValuesByCount(
+            AFTime(t(1)), 2, True, AFBoundaryType.Inside, "", False
+        )
+        assert values.PIPoint == point
+        assert all(value.PIPoint == point for value in values)
+
+
+class TestInterpolatedValuesByCount:
+    def by_count(
+        self, server: PIServer, start: datetime, end: datetime, count: int
+    ) -> list[tuple[datetime, object, AFValueStatus]]:
+        values = find(server, "Plant.Flow").InterpolatedValuesByCount(
+            time_range(start, end), count, None, False
+        )
+        return snapshot(values)
+
+    def test_evenly_spaced_ascending_and_descending(self, server: PIServer) -> None:
+        assert self.by_count(server, t(1), t(4), 4) == [
+            (t(1), 10.0, GOOD),
+            (t(2), 20.0, GOOD),
+            (t(3), 30.0, GOOD),
+            (t(4), 40.0, GOOD),
+        ]
+        assert self.by_count(server, t(4), t(1), 4) == [
+            (t(4), 40.0, GOOD),
+            (t(3), 30.0, GOOD),
+            (t(2), 20.0, GOOD),
+            (t(1), 10.0, GOOD),
+        ]
+
+    def test_single_value_and_zero_span(self, server: PIServer) -> None:
+        assert self.by_count(server, t(1, 30), t(4), 1) == [(t(1, 30), 15.0, GOOD)]
+        assert self.by_count(server, t(2), t(2), 3) == [
+            (t(2), 20.0, GOOD),
+            (t(2), 20.0, GOOD),
+            (t(2), 20.0, GOOD),
+        ]
+
+    @pytest.mark.parametrize("count", [0, -2])
+    def test_non_positive_count_raises(self, server: PIServer, count: int) -> None:
+        with pytest.raises(ArgumentException):
+            self.by_count(server, t(1), t(4), count)
+
+    def test_filter_expression_is_not_supported(self, server: PIServer) -> None:
+        with pytest.raises(FakeNotSupportedError):
+            find(server, "Plant.Flow").InterpolatedValuesByCount(
+                time_range(t(1), t(4)), 3, "'Plant.Flow' > 0", False
+            )
+
+    def test_values_are_linked_to_point(self, server: PIServer) -> None:
+        point = find(server, "Plant.Flow")
+        values = point.InterpolatedValuesByCount(time_range(t(1), t(2)), 2, "", False)
+        assert values.PIPoint == point
+        assert all(value.PIPoint == point for value in values)

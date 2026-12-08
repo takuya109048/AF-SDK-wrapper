@@ -131,6 +131,30 @@ class TestRecordedValues:
         with pytest.raises(InvalidArgumentError):
             client.recorded_values("Plant.Flow", "not a time", "*")
 
+    def test_by_count_single_and_bulk(self, client: PIClient) -> None:
+        single = client.recorded_values_by_count("Plant.Flow", t(4), 2, forward=False)
+        assert single == PointValues("Plant.Flow", (good(4, 40.0), good(2, 20.0)))
+
+        bulk = client.recorded_values_by_count(
+            ["Plant.Valve", "Missing", "Plant.Broken", "Plant.Flow"],
+            t(1),
+            2,
+            boundary=BoundaryType.INTERPOLATED,
+        )
+        assert bulk == (
+            PointValues("Plant.Valve", (good(1, 1),)),
+            PointError("Missing", PointErrorKind.NOT_FOUND, "PI Point not found: Missing"),
+            PointError("Plant.Broken", PointErrorKind.DATA_ERROR, "archive is offline"),
+            PointValues("Plant.Flow", (good(1, 10.0), good(2, 20.0))),
+        )
+
+    @pytest.mark.parametrize("count", [0, -1])
+    def test_by_count_non_positive(self, client: PIClient, count: int) -> None:
+        with pytest.raises(InvalidArgumentError):
+            client.recorded_values_by_count("Plant.Flow", t(1), count)
+        with pytest.raises(InvalidArgumentError):
+            client.recorded_values_by_count(["Missing"], t(1), count)
+
 
 class TestInterpolated:
     def test_interpolated_values(self, client: PIClient) -> None:
@@ -146,6 +170,26 @@ class TestInterpolated:
     def test_zero_interval(self, client: PIClient) -> None:
         with pytest.raises(InvalidArgumentError):
             client.interpolated_values(["Plant.Flow"], t(1), t(3), "0s")
+
+    def test_by_count_single_and_bulk(self, client: PIClient) -> None:
+        single = client.interpolated_values_by_count("Plant.Flow", t(1), t(4), 4)
+        assert [v.value for v in single.values] == [10.0, 20.0, 30.0, 40.0]
+
+        valve, missing, broken = client.interpolated_values_by_count(
+            ["Plant.Valve", "Missing", "Plant.Broken"], t(1), t(3), 3
+        )
+        assert isinstance(valve, PointValues) and [v.value for v in valve.values] == [1, 1, 1]
+        assert missing == PointError(
+            "Missing", PointErrorKind.NOT_FOUND, "PI Point not found: Missing"
+        )
+        assert broken == PointError("Plant.Broken", PointErrorKind.DATA_ERROR, "archive is offline")
+
+    @pytest.mark.parametrize("count", [0, -1])
+    def test_by_count_non_positive(self, client: PIClient, count: int) -> None:
+        with pytest.raises(InvalidArgumentError):
+            client.interpolated_values_by_count("Plant.Flow", t(1), t(4), count)
+        with pytest.raises(InvalidArgumentError):
+            client.interpolated_values_by_count(["Missing"], t(1), t(4), count)
 
     def test_at_times(self, client: PIClient) -> None:
         result = client.interpolated_values_at_times("Plant.Flow", [t(3), "2026-01-01T01:30:00Z"])
