@@ -9,7 +9,7 @@ from datetime import datetime, timedelta
 
 from OSIsoft.AF.Data import AFBoundaryType
 
-from afsdk_fake.exceptions import ArgumentOutOfRangeException
+from afsdk_fake.exceptions import ArgumentException, ArgumentOutOfRangeException
 from afsdk_fake.model import FakeEvent, FakePoint
 
 _NO_DATA_OFFSET = timedelta(seconds=1)
@@ -104,6 +104,36 @@ class Archive:
         if start > end:
             result.reverse()
         return result[:max_count] if max_count > 0 else result
+
+    def recorded_by_count(
+        self,
+        start: datetime,
+        count: int,
+        forward: bool,
+        boundary: AFBoundaryType,
+    ) -> list[FakeEvent]:
+        """RecordedValuesByCount の結果。forward=False の場合は時刻の降順。"""
+        if count <= 0:
+            raise ArgumentException("count must be greater than zero")
+        if forward:
+            result = [event for event in self._events if event.timestamp >= start]
+            if not self._has_event_at(start):
+                if boundary == AFBoundaryType.Outside:
+                    outer = self._before(start)
+                    if outer is not None:
+                        result.insert(0, outer)
+                elif boundary == AFBoundaryType.Interpolated:
+                    result.insert(0, self.interpolate(start))
+        else:
+            result = [event for event in reversed(self._events) if event.timestamp <= start]
+            if not self._has_event_at(start):
+                if boundary == AFBoundaryType.Outside:
+                    outer = self._after(start)
+                    if outer is not None:
+                        result.insert(0, outer)
+                elif boundary == AFBoundaryType.Interpolated:
+                    result.insert(0, self.interpolate(start))
+        return result[:count]
 
 
 def _between(

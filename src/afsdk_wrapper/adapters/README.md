@@ -35,7 +35,9 @@ values = client.recorded_values(["Plant.Flow", "Plant.Valve"], "*-1d", "*")
 | --- | --- | --- |
 | `find_points(name_filter, source_filter=None)` | `PIPoint.FindPIPoints` | `tuple[PointInfo, ...]` |
 | `recorded_values(tags, start, end, boundary=BoundaryType.INSIDE, max_count=0)` | `PIPoint` / `PIPointList` の `RecordedValues` | 下記 |
+| `recorded_values_by_count(tags, start, count, forward=True, boundary=BoundaryType.INSIDE)` | `PIPoint` / `PIPointList` の `RecordedValuesByCount` | 下記 |
 | `interpolated_values(tags, start, end, interval)` | `InterpolatedValues` | 下記 |
+| `interpolated_values_by_count(tags, start, end, count)` | `InterpolatedValuesByCount` | 下記 |
 | `interpolated_values_at_times(tags, times)` | `InterpolatedValuesAtTimes` | 下記 |
 | `summaries(tags, start, end, duration, summary_types, basis=CalculationBasis.TIME_WEIGHTED, timestamp=TimestampCalculation.AUTO)` | `Summaries` | 下記 |
 | `summary(tags, start, end, summary_types, basis=..., timestamp=...)` | `PIPoint.Summary` | 下記 |

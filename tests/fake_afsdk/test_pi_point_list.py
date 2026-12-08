@@ -116,11 +116,32 @@ class TestBulkValues:
             [10.0, 10.0],
         ]
 
+    def test_recorded_values_by_count(self) -> None:
+        results = points("B", "A", "B").RecordedValuesByCount(
+            AFTime(t(2)), 2, False, AFBoundaryType.Inside, None, False, PAGING
+        )
+        assert names(results) == ["B", "A"]
+        assert [[value.Value for value in values] for values in results] == [
+            [10.0],
+            [2.0, 1.0],
+        ]
+
+    def test_interpolated_values_by_count(self) -> None:
+        results = points("A", "B").InterpolatedValuesByCount(RANGE, 3, None, False, PAGING)
+        assert [[value.Value for value in values] for values in results] == [
+            [1.0, 2.0, 2.0],
+            [10.0, 10.0, 10.0],
+        ]
+
     def test_point_error_is_wrapped(self) -> None:
         point_list = points("Broken", "A")
         calls = [
             point_list.RecordedValues(RANGE, AFBoundaryType.Inside, None, False, PAGING),
+            point_list.RecordedValuesByCount(
+                AFTime(t(1)), 2, True, AFBoundaryType.Inside, None, False, PAGING
+            ),
             point_list.InterpolatedValues(RANGE, ONE_HOUR, None, False, PAGING),
+            point_list.InterpolatedValuesByCount(RANGE, 2, None, False, PAGING),
             point_list.InterpolatedValuesAtTimes(List([AFTime(t(1))]), None, False, PAGING),
         ]
         for results in calls:
@@ -138,7 +159,13 @@ class TestBulkValues:
         with pytest.raises(ArgumentOutOfRangeException):
             point_list.RecordedValues(RANGE, AFBoundaryType.Inside, None, False, PAGING, -1)
         with pytest.raises(ArgumentException):
+            point_list.RecordedValuesByCount(
+                AFTime(t(1)), 0, True, AFBoundaryType.Inside, None, False, PAGING
+            )
+        with pytest.raises(ArgumentException):
             point_list.InterpolatedValues(RANGE, AFTimeSpan.Parse("0s"), None, False, PAGING)
+        with pytest.raises(ArgumentException):
+            point_list.InterpolatedValuesByCount(RANGE, 0, None, False, PAGING)
         with pytest.raises(ArgumentException):
             times = List([AFTime(t(1)), AFTime(t(3)), AFTime(t(2))])
             point_list.InterpolatedValuesAtTimes(times, None, False, PAGING)
@@ -148,9 +175,28 @@ class TestBulkValues:
     def test_paging_config_is_required(self) -> None:
         with pytest.raises(ArgumentNullException):
             points("A").RecordedValues(RANGE, AFBoundaryType.Inside, None, False, None)
+        with pytest.raises(ArgumentNullException):
+            points("A").RecordedValuesByCount(
+                AFTime(t(1)), 1, True, AFBoundaryType.Inside, None, False, None
+            )
+        with pytest.raises(ArgumentNullException):
+            points("A").InterpolatedValuesByCount(RANGE, 1, None, False, None)
 
     def test_empty_list(self) -> None:
         assert PIPointList().InterpolatedValues(RANGE, ONE_HOUR, None, False, PAGING) == []
+        assert (
+            PIPointList().RecordedValuesByCount(
+                AFTime(t(1)), 1, True, AFBoundaryType.Inside, None, False, PAGING
+            )
+            == []
+        )
+        assert PIPointList().InterpolatedValuesByCount(RANGE, 2, None, False, PAGING) == []
+        with pytest.raises(ArgumentException):
+            PIPointList().RecordedValuesByCount(
+                AFTime(t(1)), 0, True, AFBoundaryType.Inside, None, False, PAGING
+            )
+        with pytest.raises(ArgumentException):
+            PIPointList().InterpolatedValuesByCount(RANGE, 0, None, False, PAGING)
 
     def test_multiple_servers_are_not_supported(self) -> None:
         point_list = points("A")
