@@ -1,0 +1,36 @@
+name: Release
+
+# main で手動実行（Actions の画面の「Run workflow」）すると、pyproject.toml のバージョン vX.Y.Z の
+# タグと GitHub Release を作成する。本文は docs/releases/vX.Y.Z.md。
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Read version from pyproject.toml
+        id: version
+        run: |
+          version=$(python3 -c "import tomllib; print(tomllib.load(open('pyproject.toml', 'rb'))['project']['version'])")
+          echo "tag=v${version}" >> "$GITHUB_OUTPUT"
+      - name: Check release notes and tag
+        env:
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          test -f "docs/releases/${TAG}.md" || { echo "docs/releases/${TAG}.md がありません"; exit 1; }
+          if git ls-remote --exit-code --tags origin "refs/tags/${TAG}" > /dev/null; then
+            echo "タグ ${TAG} はすでに存在します"; exit 1
+          fi
+      - name: Create tag and GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          gh release create "${TAG}" --target "${GITHUB_SHA}" --title "${TAG}" \
+            --notes-file "docs/releases/${TAG}.md"
