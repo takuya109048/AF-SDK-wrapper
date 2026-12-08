@@ -1,6 +1,6 @@
 [build-system]
-requires = ["setuptools>=69"]
-build-backend = "setuptools.build_meta"
+requires = ["maturin>=1.7,<2.0"]
+build-backend = "maturin"
 
 [project]
 name = "afsdk-wrapper"
@@ -20,11 +20,11 @@ dev = [
     "mypy>=1.11",
 ]
 
-[tool.setuptools.packages.find]
-where = ["src"]
-
-[tool.setuptools.package-data]
-afsdk_wrapper = ["py.typed"]
+[tool.maturin]
+manifest-path = "crates/afsdk-python/Cargo.toml"
+python-source = "src"
+module-name = "afsdk_wrapper._rust"
+features = ["extension-module"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

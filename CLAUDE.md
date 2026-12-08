@@ -52,15 +52,16 @@ python -m ruff format .
 # 型チェック
 python -m mypy src/ fakes/afsdk/
 
-# Rust（crates/afsdk-core）
+# Rust（crates/）
 cargo test
 cargo clippy --all-targets -- -D warnings
 cargo fmt --check
 ```
 
 ## アーキテクチャと境界（Rust 移行前提）
-- `src/afsdk_wrapper/core/`: 純粋なドメインロジック・アルゴリズム（I/O・外部依存禁止、Python 参照実装）
+- `src/afsdk_wrapper/core/`: 純粋なドメインロジック・データ型の公開インターフェース（I/O・外部依存禁止、移行済み関数は `afsdk_wrapper._rust` へ委譲）
 - `crates/afsdk-core/`: `core` の純粋な Rust 実装（I/O・ランタイム外部依存禁止）
+- `crates/afsdk-python/`: `afsdk-core` を `afsdk_wrapper._rust` として公開する薄い PyO3 バインディング層（ドメインロジックを持たない）
 - `src/afsdk_wrapper/adapters/`: ファイル・ネットワーク・CLI 等の薄い I/O 層
 - `tests/`: 公開インターフェース経由の仕様テスト、および `tests/fixtures/` に言語非依存の入出力テストデータを配置
 - `core/` から `adapters/` へのインポートは禁止し、層間の受け渡しは明示的なデータ型のみで行う

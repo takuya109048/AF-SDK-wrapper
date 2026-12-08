@@ -46,5 +46,6 @@ AF SDK に依存しない、ラッパーのデータ型と純粋関数。Rust �
 
 ## Rust 移行
 
-- 本ディレクトリ（Python 版）を仕様・参照実装とし、純粋な Rust 実装を [crates/afsdk-core/](../../../crates/afsdk-core/README.md) に段階的に構築する
-- 移行は 2 段階で進める: (1) `afsdk-core` にデータ型と純粋関数を実装し、`tests/fixtures/core/` で Python 版との等価性を検証する → (2) 別クレートの PyO3 バインディング経由で Python から呼び出す
+- 純粋な Rust 実装を [crates/afsdk-core/](../../../crates/afsdk-core/README.md) に置き、[crates/afsdk-python/](../../../crates/afsdk-python/README.md)（内部拡張モジュール `afsdk_wrapper._rust`）経由で Python から呼び出す
+- `quality_from_status` と `order_results` は `afsdk_wrapper._rust` 経由で `afsdk-core` の実装に委譲し、公開データ型・例外のインターフェースは変えない
+- `tests/fixtures/core/` の言語非依存 JSON データで、Python 公開 API（`afsdk_wrapper.core`）と純粋 Rust クレート（`afsdk-core`）の両方が同じ仕様を満たすことを検証する
