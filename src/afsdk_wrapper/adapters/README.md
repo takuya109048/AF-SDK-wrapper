@@ -1,0 +1,64 @@
+# adapters（AF SDK との連携）
+
+AF SDK を呼び出し、結果を [core](../core/README.md) のデータ型に変換する薄い I/O 層。
+
+## 方針
+
+- AF SDK の API は `OSIsoft.AF.*` から import して直接呼び出す。本物（pythonnet 経由）と [疑似 AF SDK](../../../fakes/afsdk/README.md) で import 文と呼び出しコードを同一にする
+- .NET の型と Python の型の差（[疑似 AF SDK の「本物との差異」](../../../fakes/afsdk/README.md)）は、両方を受け付ける変換関数に閉じ込める
+- 計算・並べ替えなど AF SDK に依存しない処理は core に置き、adapters には置かない
+- 対象の機能は疑似 AF SDK の対象範囲（PI タグ検索・生データ・内挿値・サマリー・一括取得の読み取り）に限る
+
+## AF SDK の読み込み
+
+- 本番: `load_afsdk()` で pythonnet（`clr`）を読み込み、`clr.AddReference("OSIsoft.AFSDK")` を行う。アセンブリのフォルダーは環境変数 `AFSDK_ASSEMBLY_DIR` で指定でき、未指定なら .NET の既定の解決（GAC）に任せる
+- 開発・テスト: `load_afsdk()` は呼ばず、疑似 AF SDK を import パスに追加する（pytest は `pyproject.toml` の設定で追加済み）
+- pythonnet は extras（`pip install afsdk-wrapper[afsdk]`）で入れる任意の依存とする。pythonnet が入っていない、またはアセンブリを読み込めない場合は `AfsdkNotAvailableError`
+
+## 公開 API: `PIClient`
+
+`PIClient.connect(server_name=None)` で PI Data Archive に接続する（`None` は既定のサーバー）。
+
+| メソッド | AF SDK の呼び出し | 戻り値 |
+| --- | --- | --- |
+| `find_points(name_filter, source_filter=None)` | `PIPoint.FindPIPoints` | `tuple[PointInfo, ...]` |
+| `recorded_values(tags, start, end, boundary=BoundaryType.INSIDE, max_count=0)` | `PIPoint` / `PIPointList` の `RecordedValues` | 下記 |
+| `interpolated_values(tags, start, end, interval)` | `InterpolatedValues` | 下記 |
+| `interpolated_values_at_times(tags, times)` | `InterpolatedValuesAtTimes` | 下記 |
+| `summaries(tags, start, end, duration, summary_types, basis=CalculationBasis.TIME_WEIGHTED, timestamp=TimestampCalculation.AUTO)` | `Summaries` | 下記 |
+| `summary(tags, start, end, summary_types, basis=..., timestamp=...)` | `PIPoint.Summary` | 下記 |
+
+- `tags` にタグ名を 1 つ（`str`）渡した場合は、その PI Point の結果（`PointValues` / `PointSummaries`）を返し、PI Point 単位の失敗は例外にする
+- `tags` にタグ名の列を渡した場合は、`PIPointList` で一括取得し、要求した順の `tuple[ValuesResult, ...]` / `tuple[SummariesResult, ...]` を返す（並べ替えは core の `order_results`）。PI Point 単位の失敗は例外にせず `PointError` として返す
+- `summary` の一括版は、疑似 AF SDK の対象範囲に `PIPointList.Summary` がないため、PI Point ごとに `PIPoint.Summary` を呼んで同じ形に揃える（リファレンスと異なる実装）
+- 一括取得のページング設定は `PIClient.connect(..., page_size=1000)` で指定する（`PIPageType.TagCount`）
+
+### 時刻と間隔の指定
+
+- 時刻（`start` / `end` / `times`）: タイムゾーン付きの `datetime`、または PI 時刻文字列（`"*-1d"`、`"T+8h"` など）。文字列の解釈は AF SDK（`AFTime` / `AFTimeRange`）に任せる
+  - `start` と `end` が両方とも文字列の場合は `AFTimeRange(start, end)` で作り、相対指定の規則（一方の端からの相対）を AF SDK に適用させる
+  - タイムゾーンのない `datetime` は受け付けない（`InvalidArgumentError`）
+- 間隔（`interval` / `duration`）: `timedelta`（UTC で等間隔）、または AF SDK の間隔文字列（`"1h"`、`"1d"` など。`d` 以上は現地時刻の暦）
+
+## 例外
+
+すべて `AfsdkWrapperError` の派生とし、AF SDK・.NET の例外は境界で変換する。
+
+| 例外 | 条件 |
+| --- | --- |
+| `AfsdkNotAvailableError` | AF SDK を読み込めない |
+| `ServerNotFoundError` | 指定した PI Data Archive がない、または既定のサーバーがない |
+| `PointNotFoundError` | 単一のタグ名の呼び出しで PI Point が存在しない |
+| `PointDataError` | 単一のタグ名の呼び出しで PI Data Archive がエラーを返した（`PIException`） |
+| `InvalidArgumentError` | 引数の不正（AF SDK の `ArgumentException` 系・`FormatException`、タイムゾーンのない `datetime` など） |
+
+- .NET の例外は本物・疑似とも `System` 名前空間から import して捕捉する。疑似 AF SDK に `System` 名前空間（例外クラスのみ）を追加する
+
+## 変換関数
+
+| 変換 | 内容 |
+| --- | --- |
+| `AFValue` → `PIValue` | 時刻は `AFTime.UtcTime`（.NET の `DateTime` と Python の `datetime` の両方を受け付ける）、品質は `Status` のビット値を core の `quality_from_status` で変換、`AFEnumerationValue` は `DigitalState` に変換 |
+| エラーを包んだ `AFValues` → `PointError` | 一括取得で `Status=Bad` かつ `Value` が例外の値 1 件だけの結果を `PointError(kind=DATA_ERROR)` にする |
+| `PIPoint` → `PointInfo` | `Name`, `PointType`, `Step` |
+| core の列挙型 → AF SDK の列挙型 | `SummaryType` の集合は `AFSummaryTypes` のフラグに合成する |
