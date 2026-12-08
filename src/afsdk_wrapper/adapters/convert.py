@@ -1,0 +1,218 @@
+"""AF SDK の型と core のデータ型の相互変換。
+
+本物（pythonnet 経由）と疑似 AF SDK の型の差は、ここに閉じ込める
+（adapters/README.md の「変換関数」）。
+"""
+
+from collections.abc import Iterable
+from datetime import UTC, datetime, timedelta
+
+from OSIsoft.AF.Asset import AFEnumerationValue, AFValue, AFValues
+from OSIsoft.AF.Data import (
+    AFBoundaryType,
+    AFCalculationBasis,
+    AFSummaryTypes,
+    AFTimestampCalculation,
+)
+from OSIsoft.AF.PI import PIPoint
+from OSIsoft.AF.Time import AFTime, AFTimeRange, AFTimeSpan
+
+from afsdk_wrapper.adapters.net_errors import translate_errors
+from afsdk_wrapper.core import (
+    BoundaryType,
+    CalculationBasis,
+    DigitalState,
+    InvalidArgumentError,
+    PIValue,
+    PIValueData,
+    PointError,
+    PointErrorKind,
+    PointInfo,
+    PointType,
+    SummaryType,
+    TimestampCalculation,
+    quality_from_status,
+)
+
+TimeInput = datetime | str
+"""時刻の指定: タイムゾーン付きの datetime、または PI 時刻文字列。"""
+
+IntervalInput = timedelta | str
+"""間隔の指定: timedelta（UTC で等間隔）、または AF SDK の間隔文字列。"""
+
+_EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
+
+_POINT_TYPES: dict[int, PointType] = {
+    0: PointType.NULL,
+    6: PointType.INT16,
+    8: PointType.INT32,
+    11: PointType.FLOAT16,
+    12: PointType.FLOAT32,
+    13: PointType.FLOAT64,
+    101: PointType.DIGITAL,
+    102: PointType.BLOB,
+    104: PointType.TIMESTAMP,
+    105: PointType.STRING,
+}
+"""PIPointType の値 → PointType。"""
+
+_SUMMARY_TYPES: dict[SummaryType, AFSummaryTypes] = {
+    SummaryType.TOTAL: AFSummaryTypes.Total,
+    SummaryType.AVERAGE: AFSummaryTypes.Average,
+    SummaryType.MINIMUM: AFSummaryTypes.Minimum,
+    SummaryType.MAXIMUM: AFSummaryTypes.Maximum,
+    SummaryType.RANGE: AFSummaryTypes.Range,
+    SummaryType.STD_DEV: AFSummaryTypes.StdDev,
+    SummaryType.POPULATION_STD_DEV: AFSummaryTypes.PopulationStdDev,
+    SummaryType.COUNT: AFSummaryTypes.Count,
+    SummaryType.PERCENT_GOOD: AFSummaryTypes.PercentGood,
+}
+
+_SUMMARY_TYPES_BY_VALUE: dict[int, SummaryType] = {
+    int(af_type): summary_type for summary_type, af_type in _SUMMARY_TYPES.items()
+}
+
+_CALCULATION_BASES: dict[CalculationBasis, AFCalculationBasis] = {
+    CalculationBasis.TIME_WEIGHTED: AFCalculationBasis.TimeWeighted,
+    CalculationBasis.EVENT_WEIGHTED: AFCalculationBasis.EventWeighted,
+    CalculationBasis.TIME_WEIGHTED_CONTINUOUS: AFCalculationBasis.TimeWeightedContinuous,
+    CalculationBasis.TIME_WEIGHTED_DISCRETE: AFCalculationBasis.TimeWeightedDiscrete,
+    CalculationBasis.EVENT_WEIGHTED_EXCLUDE_MOST_RECENT_EVENT: (
+        AFCalculationBasis.EventWeightedExcludeMostRecentEvent
+    ),
+    CalculationBasis.EVENT_WEIGHTED_EXCLUDE_EARLIEST_EVENT: (
+        AFCalculationBasis.EventWeightedExcludeEarliestEvent
+    ),
+    CalculationBasis.EVENT_WEIGHTED_INCLUDE_BOTH_ENDS: (
+        AFCalculationBasis.EventWeightedIncludeBothEnds
+    ),
+}
+
+_TIMESTAMP_CALCULATIONS: dict[TimestampCalculation, AFTimestampCalculation] = {
+    TimestampCalculation.AUTO: AFTimestampCalculation.Auto,
+    TimestampCalculation.EARLIEST_TIME: AFTimestampCalculation.EarliestTime,
+    TimestampCalculation.MOST_RECENT_TIME: AFTimestampCalculation.MostRecentTime,
+}
+
+_BOUNDARY_TYPES: dict[BoundaryType, AFBoundaryType] = {
+    BoundaryType.INSIDE: AFBoundaryType.Inside,
+    BoundaryType.OUTSIDE: AFBoundaryType.Outside,
+    BoundaryType.INTERPOLATED: AFBoundaryType.Interpolated,
+}
+
+
+def to_af_time(time: TimeInput) -> AFTime:
+    """時刻を AFTime にする。datetime はタイムゾーン付きに限る。"""
+    if isinstance(time, str):
+        with translate_errors():
+            return AFTime(time)
+    if time.tzinfo is None:
+        raise InvalidArgumentError("datetime must be timezone-aware")
+    return AFTime((time - _EPOCH).total_seconds())
+
+
+def to_af_time_range(start: TimeInput, end: TimeInput) -> AFTimeRange:
+    """時間範囲を AFTimeRange にする。両方が文字列なら相対指定の規則を AF SDK に適用させる。"""
+    if isinstance(start, str) and isinstance(end, str):
+        with translate_errors():
+            return AFTimeRange(start, end)
+    return AFTimeRange(to_af_time(start), to_af_time(end))
+
+
+def to_af_time_span(interval: IntervalInput) -> AFTimeSpan:
+    """間隔を AFTimeSpan にする。"""
+    if isinstance(interval, str):
+        with translate_errors():
+            return AFTimeSpan.Parse(interval)
+    return AFTimeSpan(0, 0, 0, 0.0, 0.0, interval.total_seconds(), 0.0)
+
+
+def to_net_list[T](items: Iterable[T]) -> list[T]:
+    """IList<T> の引数に渡すリスト（pythonnet での変換は実機で確認する）。"""
+    return list(items)
+
+
+def to_af_summary_types(summary_types: Iterable[SummaryType]) -> AFSummaryTypes:
+    """SummaryType の集合を AFSummaryTypes のフラグに合成する。空集合は InvalidArgumentError。"""
+    types = frozenset(summary_types)
+    if not types:
+        raise InvalidArgumentError("summary_types must not be empty")
+    first, *rest = sorted((_SUMMARY_TYPES[member] for member in types), key=int)
+    combined = first
+    for af_type in rest:
+        combined = combined | af_type
+    return combined
+
+
+def to_summary_type(summary_type: AFSummaryTypes) -> SummaryType:
+    return _SUMMARY_TYPES_BY_VALUE[int(summary_type)]
+
+
+def to_af_calculation_basis(basis: CalculationBasis) -> AFCalculationBasis:
+    return _CALCULATION_BASES[basis]
+
+
+def to_af_timestamp_calculation(timestamp: TimestampCalculation) -> AFTimestampCalculation:
+    return _TIMESTAMP_CALCULATIONS[timestamp]
+
+
+def to_af_boundary_type(boundary: BoundaryType) -> AFBoundaryType:
+    return _BOUNDARY_TYPES[boundary]
+
+
+def to_datetime(time: AFTime) -> datetime:
+    """AFTime を UTC の datetime にする（UtcSeconds をマイクロ秒に丸める）。"""
+    microseconds = round(time.UtcSeconds * 1_000_000)
+    return _EPOCH + timedelta(microseconds=microseconds)
+
+
+def to_point_info(point: PIPoint) -> PointInfo:
+    return PointInfo(
+        name=point.Name, point_type=_POINT_TYPES[int(point.PointType)], step=point.Step
+    )
+
+
+def _to_value_data(value: object) -> PIValueData:
+    if isinstance(value, AFEnumerationValue):
+        return DigitalState(value.Name, value.Value)
+    if isinstance(value, bool | int | float | str):
+        return value
+    return str(value)
+
+
+def to_pi_value(value: AFValue) -> PIValue:
+    """AFValue を PIValue にする。タイムスタンプのない値は InvalidArgumentError。"""
+    if value.Timestamp is None:
+        raise InvalidArgumentError("AFValue has no timestamp")
+    flags = quality_from_status(int(value.Status))
+    return PIValue(
+        timestamp=to_datetime(value.Timestamp),
+        value=_to_value_data(value.Value),
+        quality=flags.quality,
+        substituted=flags.substituted,
+        annotated=flags.annotated,
+    )
+
+
+def to_pi_values(values: AFValues) -> tuple[PIValue, ...]:
+    return tuple(to_pi_value(value) for value in values)
+
+
+def wrapped_error(values: AFValues) -> PointError | None:
+    """一括取得でエラーを包んだ AFValues（例外の値 1 件だけ）なら PointError にする。"""
+    if len(values) != 1:
+        return None
+    (value,) = values
+    error = value.Value
+    if not isinstance(error, Exception) or value.IsGood:
+        return None
+    point = values.PIPoint if values.PIPoint is not None else value.PIPoint
+    name = "" if point is None else point.Name
+    return PointError(point_name=name, kind=PointErrorKind.DATA_ERROR, message=str(error))
+
+
+def point_name(values: AFValues) -> str:
+    """AFValues に対応する PI Point の名前。"""
+    if values.PIPoint is None:
+        raise InvalidArgumentError("AFValues is not linked to a PI Point")
+    return values.PIPoint.Name
