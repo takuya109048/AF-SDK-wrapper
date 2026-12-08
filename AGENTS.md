@@ -87,6 +87,11 @@ cargo fmt --check
 - PR: 1 PR = 1 目的で小さく保つ。タイトルは Conventional Commits（`feat:`, `fix:`, `refactor:`, `docs:`, `chore:`）を使用し、本文に変更概要と検証結果を記載する
 - マージ: Squash and merge を基本とする（`gh pr merge` や `git push --force` は明示的な指示なしに実行しない）
 - リリース: Semantic Versioning（`vX.Y.Z`）、バージョン定義は `pyproject.toml` に一本化する。バージョン更新・タグ作成・タグ push・リリース公開は明示的な指示があるまで実行しない
+- リリースの手順（タグと GitHub Release は手動で作らず、Release ワークフローで作る）
+  1. PR で `pyproject.toml` のバージョンを上げ（Rust クレートの `Cargo.toml` の `version` も同じ値にそろえる）、リリースノート `docs/releases/vX.Y.Z.md` を追加する（リンクはタグ `vX.Y.Z` 時点のファイルを指す絶対 URL にする）
+  2. PR のマージ後、`.github/workflows/release.yml` を `main` で実行する（Actions の「Release」→「Run workflow」、または `gh api -X POST repos/{owner}/{repo}/actions/workflows/release.yml/dispatches -f ref=main`）。ワークフローが `pyproject.toml` のバージョンのタグと GitHub Release を GitHub Actions のボットで作成する
+  3. ワークフローの実行結果、タグ、GitHub Release を確認してユーザーに報告する
+  - クラウドの Claude Code セッションでは GitHub Release の作成とタグの push が拒否されるため、必ずワークフローを使う
 
 ## 注意点（Gotchas）
 - グローバルの Python 環境には `pip install` しないこと（必ず `.venv` 内で実行）
