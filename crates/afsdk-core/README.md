@@ -7,7 +7,7 @@
 - I/O・外部依存を持たない純粋な Rust クレート（`[dependencies]` は空。JSON fixture の検証に使う `serde` / `serde_json` は `[dev-dependencies]` のみ）
 - 仕様の正は [src/afsdk_wrapper/core/README.md](../../src/afsdk_wrapper/core/README.md) とし、データ型・純粋関数を 1 対 1 で対応づける
 - [tests/fixtures/core/](../../tests/fixtures/README.md) の言語非依存 JSON データを使って、Python 版との等価性を統合テストで検証する
-- Python から呼び出すためのバインディング（PyO3 / maturin）は本クレートに含めず、別クレートとして段階的に追加する（本クレートを Python ランタイムに依存させないため）
+- Python から呼び出すためのバインディング（PyO3 / maturin）は本クレートに含めず、[crates/afsdk-python/](../afsdk-python/README.md) に分離する（本クレートを Python ランタイムに依存させないため）
 
 ## データ型と Python 版との対応
 
