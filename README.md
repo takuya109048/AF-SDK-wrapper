@@ -53,3 +53,5 @@ AF SDK (.NET) ── pythonnet ── adapters/（Python：接続・データ取
 ## 開発者向け
 
 開発ルール（コマンド、コーディング規約、テスト方針、Git 運用）は [CLAUDE.md](CLAUDE.md) を参照。
+
+- CI: GitHub Actions（[.github/workflows/ci.yml](.github/workflows/ci.yml)）が、PR と `main` への push で `pytest`・`ruff check`・`ruff format --check`・`mypy` を Python 3.12 / 3.13 で実行する。疑似 AF SDK で検証するため、Linux のみで実行する
