@@ -57,7 +57,7 @@
 - `afsdk_fake.server.reset_servers()` で登録をすべて消す。テストごとに実行環境とあわせて初期化する
 - AF の階層は `afsdk_fake.assets.register_pi_system(name, databases, default=False)` で登録する。`PISystems().DefaultPISystem` は `default=True` で登録した PI System（なければ最初に登録した PI System）、`DefaultDatabase` は `default=True` の AF データベース（なければ最初の AF データベース）。AF データベースは `FakeDatabase`（名前、要素の列、説明、`default`）、要素は `FakeElement`（名前、属性の列、子要素の列、説明）、属性は `FakeAttribute`（名前、静的な値または PI Point 参照、子属性の列、説明）で定義する。名前は空にできず、パスの区切り（`\` と `|`）を含められない。同じコレクションの中で名前は大文字・小文字を区別せず一意にする
 - PI Point データ参照の属性は `FakeAttribute(name, pi_point=PIPointReference(サーバー名, タグ名))` で定義し、PI Point は `register_server` で登録した疑似 PI Server から解決する。`afsdk_fake.assets.reset_pi_systems()` で登録をすべて消す
-- 範囲外の引数（`filterExpression` に空文字以外を指定するなど）は `afsdk_fake.exceptions.FakeNotSupportedError` を送出する
+- 範囲外の引数（`filterExpression` で対応外の構文を使うなど）は `afsdk_fake.exceptions.FakeNotSupportedError` を送出する
 
 ## 対象範囲
 
@@ -132,7 +132,7 @@
 
 ## 当面の非対応
 
-- `filterExpression`（Performance Equation 構文）: `None` と空文字のみ受け付け、それ以外は明示的にエラーにする
+- `filterExpression`（Performance Equation 構文）のうち、下記「フィルター式」の対応範囲外の構文（関数、`^`、`mod`、`in`、`if-then-else`、時刻式、ほかの PI Point の参照）は明示的にエラーにする
 - `FindPIPoints` のクエリ構文（`PIPointQuery`、クエリ文字列）、ID 指定による検索
 - `AFTimeIntervalDefinition` を引数に取るオーバーロード、`FilteredSummaries`
 - 複数 PI Server にまたがる一括取得
@@ -187,6 +187,18 @@
 - `TotalWithUOM`: 単位（UOM）は対象外のため `Total` と同じ値を返す（リファレンスの「入力に単位がない場合は Total と同じ」）
 - 戻り値のタイムスタンプは `AFTimestampCalculation` に従う（`Auto` は Minimum / Maximum ではその値の時刻、それ以外は区間の開始時刻。`EarliestTime` は区間の開始時刻、`MostRecentTime` は区間の終了時刻）
 
+## フィルター式（filterExpression）
+
+`RecordedValues` / `RecordedValuesByCount` / `InterpolatedValues` / `InterpolatedValuesByCount` / `InterpolatedValuesAtTimes`（一括取得を含む）の `filterExpression` は、真偽を返す Performance Equation の式として評価し、偽になった値を結果から除く（[PI DataLink: Filter expressions](https://docs.aveva.com/bundle/pi-datalink/page/1013675.html)）。`None` と空文字はフィルターなし。
+
+- 対応する構文（PI Server の Performance equation の文書: [オペランド](https://docs.aveva.com/bundle/pi-server-f-da-smt/page/1020216.html)、[算術演算子](https://docs.aveva.com/bundle/pi-server-f-da-smt/page/1019133.html)、[関係演算子](https://docs.aveva.com/bundle/pi-server-f-da-smt/page/1021114.html)、[前置演算子](https://docs.aveva.com/bundle/pi-server-f-da-smt/page/1021116.html)、[and / or](https://docs.aveva.com/bundle/pi-server-f-da-smt/page/1019137.html)、[優先順位](https://docs.aveva.com/bundle/pi-server-f-da-smt/page/1020222.html)）
+  - オペランド: 数値（`1342`、`98.6`、`.0015`、`1.2e2`）、単一引用符のタグ名（取得対象の PI Point 自身のみ。大文字・小文字は区別しない）、二重引用符の文字列（`""` で `"` を表す）、括弧
+  - 演算子（優先順位の高い順）: 単項 `-`・`Not` > `*`・`/` > `+`・`-` > `<`・`<=`・`=`・`<>`・`>=`・`>` > `And` > `Or`（キーワードは大文字・小文字を区別しない）
+  - 関係演算子は真なら 1、偽なら 0 を返す。`And` / `Or` は両方が整数ならビット演算、それ以外は真偽（0 以外が真）で 1 / 0 を返す。`Not` は 0 なら 1、それ以外は 0
+- 評価する値: `RecordedValues` / `RecordedValuesByCount` は記録値（境界の値を含む。RecordedValues のリファレンスの「the events returned for the boundary condition specified are passed through the filter」）、`Interpolated*` は各時刻の内挿値
+- `includeFilteredValues` が真の場合、連続して除かれた値の先頭だけを、その時刻の SYSTEM デジタルステート `Filtered`（244）の Bad 値として返す（RecordedValues のリファレンスの Remarks。[SYSTEM digital state set](https://docs.aveva.com/bundle/pi-server-s-da-admin/page/1022870.html)）
+- 式の構文の誤り（括弧の対応がないなど）は `PIException`（PI Point 単位のエラー。一括取得ではその PI Point の結果に包む）
+
 ## AF の階層
 
 - 階層は PI System → AF データベース → 要素（入れ子）→ 属性（入れ子）。パスは `GetPath()` で `\\PI System\データベース\要素\子要素|属性|子属性` の形にする（要素は `\`、属性は `|` で区切る。[Path Syntax Overview](https://docs.aveva.com/bundle/af-sdk/page/html/path-syntax-overview.htm)）
@@ -223,6 +235,9 @@
 - 静的な属性の `GetValue()` のタイムスタンプ（暫定: `AFTime.MinValue` と同じ 1970-01-01 UTC）と状態（暫定: `Good`）
 - AF の階層のコレクションの `[name]` で大文字・小文字を区別するか（暫定: 区別しない）。コレクションの順序（暫定: 登録順）
 - `AFAttribute.PIPoint` の PI Point を解決できない場合の「error is generated」の具体的な例外（暫定: `PIException`）
+- フィルター式の評価の細部（いずれも暫定）: 数値以外（デジタルステート・文字列・Bad 値）を含む算術演算と `Not` / `And` / `Or` はエラー値になり、式の結果がエラー値または数値以外ならその値を除く。関係演算子は数値どうし、または文字列どうし（デジタルステートは状態名で比べる。大文字・小文字を区別しない）を比べ、型が異なれば偽（0）。0 による除算はエラー値
+- フィルター式の構文の誤りの例外（暫定: `PIException`）
+- フィルター式と `maxCount` / `count` の関係（暫定: フィルターを適用した後の件数で数える）
 - `PIPagingConfiguration` の `PageSize` に 0 以下を指定した場合（暫定: 検証しない）
 - 一括取得の戻り値の `IEnumerable` が遅延評価か、引数の不正による例外がいつ送出されるか（暫定: 呼び出し時にすべて計算して `list` で返し、例外も呼び出し時に送出する）
 - `RecordedValuesByCount` の `Outside` / `Interpolated` 境界値を含めたときの件数上限（暫定: 境界値を含めて最大 `count` 件とする。`startTime` に記録値がなく `Outside` の場合は、`forward=True` なら直前、`forward=False` なら直後の記録値を先頭に加える）
