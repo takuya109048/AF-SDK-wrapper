@@ -10,6 +10,7 @@ from OSIsoft.AF.Asset import AFEnumerationValue, AFValue, AFValues, AFValueStatu
 from OSIsoft.AF.Data import AFCalculationBasis, AFSummaryTypes, AFTimestampCalculation
 from OSIsoft.AF.PI import PIPoint, PIPointType, PIServer
 from OSIsoft.AF.Time import AFTime, AFTimeRange, AFTimeSpan
+from System.Collections.Generic import List
 
 S = AFSummaryTypes
 TW = AFCalculationBasis.TimeWeighted
@@ -53,7 +54,7 @@ def _server() -> None:
 
 
 def point(name: str) -> PIPoint:
-    (found,) = PIPoint.FindPIPoints(PIServer("S"), [name])
+    (found,) = PIPoint.FindPIPoints(PIServer("S"), List([name]))
     return found
 
 
@@ -115,7 +116,7 @@ class TestSummaryTimeWeighted:
             S.PercentGood: 100.0,
             S.TotalWithUOM: 20.0 * 7200 / 86400,
         }
-        assert list(result) == list(expected)
+        assert list(result.Keys) == list(expected)
         for summary_type, value in expected.items():
             assert result[summary_type].Value == pytest.approx(value), summary_type
             assert result[summary_type].Status == AFValueStatus.Good
@@ -135,7 +136,7 @@ class TestSummaryTimeWeighted:
     )
     def test_fixed_timestamps(self, time_type: AFTimestampCalculation, expected: datetime) -> None:
         result = summary("Flow", t(1), t(3), S.Maximum | S.Average, time_type=time_type)
-        assert [stamp(value) for value in result.values()] == [expected, expected]
+        assert [stamp(value) for value in result.Values] == [expected, expected]
 
     def test_descending_range_uses_earlier_time_as_start(self) -> None:
         result = summary("Flow", t(3), t(1), S.Average | S.Maximum)
@@ -231,7 +232,7 @@ class TestSummaryArguments:
 
     def test_non_numeric_point(self) -> None:
         result = summary("State", t(1), t(3), S.AllForNonNumeric | S.Average)
-        assert list(result) == [S.Average, S.Count, S.PercentGood]
+        assert list(result.Keys) == [S.Average, S.Count, S.PercentGood]
         assert_bad(result[S.Average], CALC_FAILED)
         assert result[S.Count].Value == pytest.approx(7200.0)
         assert result[S.PercentGood].Value == pytest.approx(100.0)

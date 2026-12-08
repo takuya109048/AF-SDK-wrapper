@@ -11,6 +11,9 @@ from datetime import datetime
 from enum import IntEnum
 from typing import TYPE_CHECKING
 
+from afsdk_fake.exceptions import NetException
+from afsdk_fake.net import Dictionary, List, require_net_enumerable
+
 from OSIsoft.AF.Asset import AFValue, AFValues, AFValueStatus
 from OSIsoft.AF.Data import (
     AFBoundaryType,
@@ -40,7 +43,7 @@ class PIPointType(IntEnum):
     Blob = 102
 
 
-class PIException(Exception):
+class PIException(NetException):
     """PI Data Archive から返されたエラー。"""
 
 
@@ -151,7 +154,7 @@ class PIPoint:
         query: str | Iterable[str],
         sourceFilter: str | None = None,
         attributeNames: Iterable[str] | None = None,
-    ) -> list["PIPoint"]:
+    ) -> List["PIPoint"]:
         """PI Point を検索する。
 
         - query が str の場合: 名前フィルター（* と ?）と Point Source フィルターによる検索
@@ -160,9 +163,12 @@ class PIPoint:
           （リファレンスの FindPIPoints(PIServer, IEnumerable<String>, IEnumerable<String>)）。
           この場合 sourceFilter は指定できない
         attributeNames は属性の事前読み込みの指定であり、疑似では結果に影響しない。
+        名前リストと attributeNames は .NET のコレクション（List[String] など）に限る。
         """
         from afsdk_fake.server import registered_servers
 
+        if attributeNames is not None:
+            require_net_enumerable(attributeNames, "attributeNames")
         registered = next(
             (s for s in registered_servers() if s.name.lower() == piServer.Name.lower()), None
         )
@@ -175,7 +181,7 @@ class PIPoint:
         if isinstance(query, str):
             name_pattern = _wildcard(query)
             source_pattern = None if sourceFilter is None else _wildcard(sourceFilter)
-            return [
+            return List(
                 point
                 for point in points
                 if name_pattern.fullmatch(point.Name)
@@ -183,12 +189,12 @@ class PIPoint:
                     source_pattern is None
                     or source_pattern.fullmatch(point._definition.point_source)
                 )
-            ]
+            )
         if sourceFilter is not None:
             raise TypeError("sourceFilter cannot be used with a list of names")
         by_name = {point.Name.lower(): point for point in points}
-        found: list[PIPoint] = []
-        for name in query:
+        found: List[PIPoint] = List()
+        for name in require_net_enumerable(query, "names"):
             if not isinstance(name, str):
                 raise TypeError("names must be str; searching by ID is not supported")
             point = by_name.get(name.lower())
@@ -258,7 +264,7 @@ class PIPoint:
         if times is None:
             raise ArgumentNullException("times")
         _check_filter(filterExpression)
-        utc_times = [time.UtcTime for time in times]
+        utc_times = [time.UtcTime for time in require_net_enumerable(times, "times")]
         pairs = list(zip(utc_times, utc_times[1:], strict=False))
         if not (all(a <= b for a, b in pairs) or all(a >= b for a, b in pairs)):
             raise ArgumentException("The times list must be monotonic.")
@@ -271,7 +277,7 @@ class PIPoint:
         summaryType: AFSummaryTypes,
         calcBasis: AFCalculationBasis,
         timeType: AFTimestampCalculation,
-    ) -> dict[AFSummaryTypes, AFValue]:
+    ) -> Dictionary[AFSummaryTypes, AFValue]:
         """期間全体のサマリー。計算できなかった種別は Bad 値を返す。"""
         from afsdk_fake.summary import Interval, requested_types, summarize
 
@@ -286,7 +292,10 @@ class PIPoint:
             single_interval=True,
             descending=start > end,
         )
-        return {summary_type: self._to_value(event) for summary_type, event in events.items()}
+        result: Dictionary[AFSummaryTypes, AFValue] = Dictionary()
+        for summary_type, event in events.items():
+            result.Add(summary_type, self._to_value(event))
+        return result
 
     def Summaries(
         self,
@@ -295,7 +304,7 @@ class PIPoint:
         summaryType: AFSummaryTypes,
         calcBasis: AFCalculationBasis,
         timeType: AFTimestampCalculation,
-    ) -> dict[AFSummaryTypes, AFValues]:
+    ) -> Dictionary[AFSummaryTypes, AFValues]:
         """一定間隔の区間ごとのサマリー。
 
         正の間隔は早い方の端から、負の間隔は遅い方の端から区切り、範囲に収まらない端数の区間は
@@ -324,10 +333,12 @@ class PIPoint:
             )
             for interval in intervals
         ]
-        return {
-            summary_type: self._to_values(events[summary_type] for events in per_interval)
-            for summary_type in types
-        }
+        result: Dictionary[AFSummaryTypes, AFValues] = Dictionary()
+        for summary_type in types:
+            result.Add(
+                summary_type, self._to_values(events[summary_type] for events in per_interval)
+            )
+        return result
 
     def _archive(self) -> "Archive":
         """記録値の読み取り。PI Point 単位のエラーが設定されていれば PIException。"""
@@ -400,8 +411,10 @@ class PIPointList:
 
     __slots__ = ("_points",)
 
-    def __init__(self, points: Iterable[PIPoint] = ()) -> None:
-        self._points: list[PIPoint] = list(points)
+    def __init__(self, points: Iterable[PIPoint] | None = None) -> None:
+        self._points: list[PIPoint] = (
+            [] if points is None else list(require_net_enumerable(points, "points"))
+        )
 
     @property
     def Count(self) -> int:
@@ -413,7 +426,7 @@ class PIPointList:
         return len(self._points) - 1
 
     def AddRange(self, items: Iterable[PIPoint]) -> None:
-        self._points.extend(items)
+        self._points.extend(require_net_enumerable(items, "items"))
 
     def Clear(self) -> None:
         self._points.clear()
@@ -441,9 +454,9 @@ class PIPointList:
         includeFilteredValues: bool,
         pagingConfig: PIPagingConfiguration | None,
         maxCount: int = 0,
-    ) -> list[AFValues]:
+    ) -> List[AFValues]:
         """各 PI Point の記録値。"""
-        return [
+        return List(
             _values_or_error(
                 point,
                 lambda p: p.RecordedValues(
@@ -451,7 +464,7 @@ class PIPointList:
                 ),
             )
             for point in self._unique_points(pagingConfig)
-        ]
+        )
 
     def InterpolatedValues(
         self,
@@ -460,9 +473,9 @@ class PIPointList:
         filterExpression: str | None,
         includeFilteredValues: bool,
         pagingConfig: PIPagingConfiguration | None,
-    ) -> list[AFValues]:
+    ) -> List[AFValues]:
         """各 PI Point の一定間隔の内挿値。"""
-        return [
+        return List(
             _values_or_error(
                 point,
                 lambda p: p.InterpolatedValues(
@@ -470,7 +483,7 @@ class PIPointList:
                 ),
             )
             for point in self._unique_points(pagingConfig)
-        ]
+        )
 
     def InterpolatedValuesAtTimes(
         self,
@@ -478,10 +491,10 @@ class PIPointList:
         filterExpression: str | None,
         includeFilteredValues: bool,
         pagingConfig: PIPagingConfiguration | None,
-    ) -> list[AFValues]:
+    ) -> List[AFValues]:
         """各 PI Point の指定時刻の内挿値。"""
-        time_list = None if times is None else list(times)
-        return [
+        time_list = None if times is None else List(require_net_enumerable(times, "times"))
+        return List(
             _values_or_error(
                 point,
                 lambda p: p.InterpolatedValuesAtTimes(
@@ -489,7 +502,7 @@ class PIPointList:
                 ),
             )
             for point in self._unique_points(pagingConfig)
-        ]
+        )
 
     def Summaries(
         self,
@@ -499,12 +512,12 @@ class PIPointList:
         calculationBasis: AFCalculationBasis,
         timeType: AFTimestampCalculation,
         pagingConfig: PIPagingConfiguration | None,
-    ) -> list[dict[AFSummaryTypes, AFValues]]:
+    ) -> List[Dictionary[AFSummaryTypes, AFValues]]:
         """各 PI Point の一定間隔のサマリー。"""
         from afsdk_fake.summary import requested_types
 
         types = requested_types(summaryTypes)
-        results: list[dict[AFSummaryTypes, AFValues]] = []
+        results: List[Dictionary[AFSummaryTypes, AFValues]] = List()
         for point in self._unique_points(pagingConfig):
             try:
                 results.append(
@@ -513,9 +526,10 @@ class PIPointList:
                     )
                 )
             except PIException as error:
-                results.append(
-                    {summary_type: _error_values(point, error) for summary_type in types}
-                )
+                errors: Dictionary[AFSummaryTypes, AFValues] = Dictionary()
+                for summary_type in types:
+                    errors.Add(summary_type, _error_values(point, error))
+                results.append(errors)
         return results
 
     def _unique_points(self, pagingConfig: PIPagingConfiguration | None) -> list[PIPoint]:

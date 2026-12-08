@@ -24,6 +24,7 @@ from OSIsoft.AF.PI import (
     PIServer,
 )
 from OSIsoft.AF.Time import AFTime, AFTimeRange, AFTimeSpan
+from System.Collections.Generic import List
 
 
 def t(hour: int) -> datetime:
@@ -49,7 +50,7 @@ def _servers() -> None:
 
 
 def points(*names: str) -> PIPointList:
-    return PIPointList(PIPoint.FindPIPoints(PIServer("S"), list(names)))
+    return PIPointList(PIPoint.FindPIPoints(PIServer("S"), List(names)))
 
 
 def names(results: list[AFValues]) -> list[str]:
@@ -70,10 +71,10 @@ def assert_error_values(values: AFValues, message: str) -> None:
 
 class TestPIPointList:
     def test_collection(self) -> None:
-        a, b = PIPoint.FindPIPoints(PIServer("S"), ["A", "B"])
+        a, b = PIPoint.FindPIPoints(PIServer("S"), List(["A", "B"]))
         point_list = PIPointList()
         assert point_list.Add(a) == 0
-        point_list.AddRange([b, a])
+        point_list.AddRange(List([b, a]))
         assert (point_list.Count, len(point_list)) == (3, 3)
         assert list(point_list) == [a, b, a]
         assert point_list[1] == b and point_list.Contains(b)
@@ -108,7 +109,7 @@ class TestBulkValues:
         ]
 
     def test_interpolated_values_at_times(self) -> None:
-        times = [AFTime(t(2)), AFTime(t(1))]
+        times = List([AFTime(t(2)), AFTime(t(1))])
         results = points("A", "B").InterpolatedValuesAtTimes(times, None, False, PAGING)
         assert [[value.Value for value in values] for values in results] == [
             [2.0, 1.0],
@@ -120,7 +121,7 @@ class TestBulkValues:
         calls = [
             point_list.RecordedValues(RANGE, AFBoundaryType.Inside, None, False, PAGING),
             point_list.InterpolatedValues(RANGE, ONE_HOUR, None, False, PAGING),
-            point_list.InterpolatedValuesAtTimes([AFTime(t(1))], None, False, PAGING),
+            point_list.InterpolatedValuesAtTimes(List([AFTime(t(1))]), None, False, PAGING),
         ]
         for results in calls:
             assert names(results) == ["Broken", "A"]
@@ -139,7 +140,7 @@ class TestBulkValues:
         with pytest.raises(ArgumentException):
             point_list.InterpolatedValues(RANGE, AFTimeSpan.Parse("0s"), None, False, PAGING)
         with pytest.raises(ArgumentException):
-            times = [AFTime(t(1)), AFTime(t(3)), AFTime(t(2))]
+            times = List([AFTime(t(1)), AFTime(t(3)), AFTime(t(2))])
             point_list.InterpolatedValuesAtTimes(times, None, False, PAGING)
         with pytest.raises(ArgumentNullException):
             point_list.InterpolatedValuesAtTimes(None, None, False, PAGING)
@@ -153,7 +154,7 @@ class TestBulkValues:
 
     def test_multiple_servers_are_not_supported(self) -> None:
         point_list = points("A")
-        point_list.AddRange(PIPoint.FindPIPoints(PIServer("Other"), ["C"]))
+        point_list.AddRange(PIPoint.FindPIPoints(PIServer("Other"), List(["C"])))
         with pytest.raises(FakeNotSupportedError):
             point_list.InterpolatedValues(RANGE, ONE_HOUR, None, False, PAGING)
 
@@ -175,7 +176,7 @@ class TestBulkSummaries:
         results = self.summaries(points("A", "B", "A"))
         assert len(results) == 2
         first = results[0]
-        assert list(first) == [AFSummaryTypes.Average, AFSummaryTypes.Count]
+        assert list(first.Keys) == [AFSummaryTypes.Average, AFSummaryTypes.Count]
         assert first[AFSummaryTypes.Average].PIPoint is not None
         assert first[AFSummaryTypes.Average].PIPoint.Name == "A"
         assert [v.Value for v in first[AFSummaryTypes.Average]] == [pytest.approx(1.5), 2.0]
@@ -183,8 +184,8 @@ class TestBulkSummaries:
 
     def test_point_error_is_wrapped_for_each_summary_type(self) -> None:
         broken, a = self.summaries(points("Broken", "A"))
-        assert list(broken) == [AFSummaryTypes.Average, AFSummaryTypes.Count]
-        for values in broken.values():
+        assert list(broken.Keys) == [AFSummaryTypes.Average, AFSummaryTypes.Count]
+        for values in broken.Values:
             assert_error_values(values, "point is not available")
         assert len(a[AFSummaryTypes.Count]) == 2
 

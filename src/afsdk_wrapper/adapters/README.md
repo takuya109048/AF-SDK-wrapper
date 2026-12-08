@@ -79,11 +79,25 @@ values = client.recorded_values(["Plant.Flow", "Plant.Valve"], "*-1d", "*")
 | `timedelta` → `AFTimeSpan` | `AFTimeSpan(0, 0, 0, 0, 0, 秒数, 0)`（`AFTimeSpan(TimeSpan)` は `System.TimeSpan` が必要なため使わない） |
 | `AFValue.Value` のうち上記以外の型 | `Timestamp` 型の PI Point の値など、core の `PIValueData` にない型は `str()` で文字列にする |
 
-## pythonnet の型変換で未確認の事項
+## pythonnet の挙動の前提
 
-疑似 AF SDK では Python の型で動くが、pythonnet 経由の本物での挙動は未確認であり、本物の AF SDK で確認する手段もない。以下の箇所は、未確認の挙動に依存しない変換（.NET の型を明示的に作る、型で判定するなど）に置き換える（対応予定）。
+本物の AF SDK で確認する手段はないため、pythonnet の挙動は文書（pythonnet リポジトリの `CHANGELOG.md` と `doc/source/python.rst`）で確認できたものだけに依存する。疑似 AF SDK は、以下の確認できない挙動を adapters が使った場合にエラーにする。
 
-- Python の `list` を `IList<String>` / `IList<AFTime>` の引数に渡せるか（`FindPIPoints` の名前リスト、`InterpolatedValuesAtTimes` の時刻リスト）
-- `int()` で .NET の列挙型（`PIPointType`、`AFValueStatus`、`AFSummaryTypes`）の値を取り出せるか
-- `AFSummaryTypes` のフラグを `|` で合成できるか
-- 一括取得でエラーを包んだ `AFValue.Value`（.NET の例外オブジェクト）が Python の `Exception` として判定できるか
+| 使う挙動 | 根拠 |
+| --- | --- |
+| ジェネリック型を `List[String]()` のように型を指定して作る | python.rst（Generic types support the subscript syntax） |
+| `IEnumerable` / `IEnumerable<T>` を Python の `for` で反復する | python.rst（Managed arrays and managed objects that implement the IEnumerable ... can be iterated over） |
+| 列挙型を値から `AFSummaryTypes(ビット値)` のようにコンストラクターで作る | CHANGELOG 3.0.0（use enum members or enum constructor） |
+| 静的メソッド（`System.Convert.ToInt32`）を呼ぶ | python.rst（Static methods may be called ... through the class） |
+| .NET の例外を `except` で捕捉する | python.rst（Managed exceptions can be raised and caught in the same way as ordinary Python exceptions） |
+
+| 使わない挙動（文書で確認できない） | 代わりの方法 |
+| --- | --- |
+| Python の `list` を `IList<T>` / `IEnumerable<T>` の引数に渡す | `convert.to_string_list` / `convert.to_af_time_list` で `List[String]` / `List[AFTime]` を作る。`PIPointList` は空で作って `Add` で 1 件ずつ追加する |
+| `int()` で列挙型の値を取り出す（3.0.0 で暗黙の変換は廃止） | `convert.enum_value`（`System.Convert.ToInt32(Object)`） |
+| 列挙型のフラグを `\|` で合成する | `int` のビット和を求め、`AFSummaryTypes(ビット値)` で作る |
+| `IDictionary` を Python の `dict` として扱う（3.0.0 で .NET のコレクションは Python のコレクションに自動変換されなくなった） | 反復して `KeyValuePair` の `Key` / `Value` を読む |
+| `len()` で .NET のコレクションの件数を取る | `Count` プロパティを使う |
+| `System.DateTime` と Python の `datetime` の相互変換 | `AFTime.UtcSeconds` と `AFTime(Double)` を使う（上記「変換関数」） |
+
+- 一括取得でエラーを包んだ値の判定は、`AFValue.Value` が `System.Exception` のインスタンスかを `isinstance` で調べる。.NET のオブジェクトに対する `isinstance` は文書に明記されていないが、例外を `except`（Python の例外の型の判定）で捕捉できることからの推論として採用する

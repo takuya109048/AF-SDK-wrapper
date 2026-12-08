@@ -14,8 +14,11 @@ from OSIsoft.AF.Data import (
     AFSummaryTypes,
     AFTimestampCalculation,
 )
-from OSIsoft.AF.PI import PIPoint
+from OSIsoft.AF.PI import PIPoint, PIPointType
 from OSIsoft.AF.Time import AFTime, AFTimeRange, AFTimeSpan
+from System import Convert, String
+from System import Exception as NetException
+from System.Collections.Generic import List
 
 from afsdk_wrapper.adapters.net_errors import translate_errors
 from afsdk_wrapper.core import (
@@ -42,17 +45,27 @@ IntervalInput = timedelta | str
 
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 
+
+def enum_value(member: object) -> int:
+    """.NET の列挙型の値を int にする。
+
+    pythonnet 3 は列挙型と int の暗黙の変換を廃止しており、int() が使えるかは文書で
+    確認できないため、.NET の Convert.ToInt32(Object) を使う。
+    """
+    return Convert.ToInt32(member)
+
+
 _POINT_TYPES: dict[int, PointType] = {
-    0: PointType.NULL,
-    6: PointType.INT16,
-    8: PointType.INT32,
-    11: PointType.FLOAT16,
-    12: PointType.FLOAT32,
-    13: PointType.FLOAT64,
-    101: PointType.DIGITAL,
-    102: PointType.BLOB,
-    104: PointType.TIMESTAMP,
-    105: PointType.STRING,
+    enum_value(PIPointType.Null): PointType.NULL,
+    enum_value(PIPointType.Int16): PointType.INT16,
+    enum_value(PIPointType.Int32): PointType.INT32,
+    enum_value(PIPointType.Float16): PointType.FLOAT16,
+    enum_value(PIPointType.Float32): PointType.FLOAT32,
+    enum_value(PIPointType.Float64): PointType.FLOAT64,
+    enum_value(PIPointType.Digital): PointType.DIGITAL,
+    enum_value(PIPointType.Blob): PointType.BLOB,
+    enum_value(PIPointType.Timestamp): PointType.TIMESTAMP,
+    enum_value(PIPointType.String): PointType.STRING,
 }
 """PIPointType の値 → PointType。"""
 
@@ -69,7 +82,7 @@ _SUMMARY_TYPES: dict[SummaryType, AFSummaryTypes] = {
 }
 
 _SUMMARY_TYPES_BY_VALUE: dict[int, SummaryType] = {
-    int(af_type): summary_type for summary_type, af_type in _SUMMARY_TYPES.items()
+    enum_value(af_type): summary_type for summary_type, af_type in _SUMMARY_TYPES.items()
 }
 
 _CALCULATION_BASES: dict[CalculationBasis, AFCalculationBasis] = {
@@ -127,9 +140,20 @@ def to_af_time_span(interval: IntervalInput) -> AFTimeSpan:
     return AFTimeSpan(0, 0, 0, 0.0, 0.0, interval.total_seconds(), 0.0)
 
 
-def to_net_list[T](items: Iterable[T]) -> list[T]:
-    """IList<T> の引数に渡すリスト（pythonnet での変換は未確認。adapters の README を参照）。"""
-    return list(items)
+def to_string_list(items: Iterable[str]) -> List[String]:
+    """IEnumerable<String> / IList<String> の引数に渡す .NET の List<String>。"""
+    result = List[String]()
+    for item in items:
+        result.Add(item)
+    return result
+
+
+def to_af_time_list(times: Iterable[TimeInput]) -> List[AFTime]:
+    """IList<AFTime> の引数に渡す .NET の List<AFTime>。"""
+    result = List[AFTime]()
+    for time in times:
+        result.Add(to_af_time(time))
+    return result
 
 
 def to_af_summary_types(summary_types: Iterable[SummaryType]) -> AFSummaryTypes:
@@ -137,15 +161,16 @@ def to_af_summary_types(summary_types: Iterable[SummaryType]) -> AFSummaryTypes:
     types = frozenset(summary_types)
     if not types:
         raise InvalidArgumentError("summary_types must not be empty")
-    first, *rest = sorted((_SUMMARY_TYPES[member] for member in types), key=int)
-    combined = first
-    for af_type in rest:
-        combined = combined | af_type
-    return combined
+    # フラグの合成は int のビット和で行い、列挙型のコンストラクタで AFSummaryTypes に戻す
+    # （.NET の列挙型に対する | が pythonnet で使えるかは文書で確認できないため）。
+    bits = 0
+    for member in types:
+        bits |= enum_value(_SUMMARY_TYPES[member])
+    return AFSummaryTypes(bits)
 
 
 def to_summary_type(summary_type: AFSummaryTypes) -> SummaryType:
-    return _SUMMARY_TYPES_BY_VALUE[int(summary_type)]
+    return _SUMMARY_TYPES_BY_VALUE[enum_value(summary_type)]
 
 
 def to_af_calculation_basis(basis: CalculationBasis) -> AFCalculationBasis:
@@ -168,7 +193,7 @@ def to_datetime(time: AFTime) -> datetime:
 
 def to_point_info(point: PIPoint) -> PointInfo:
     return PointInfo(
-        name=point.Name, point_type=_POINT_TYPES[int(point.PointType)], step=point.Step
+        name=point.Name, point_type=_POINT_TYPES[enum_value(point.PointType)], step=point.Step
     )
 
 
@@ -184,7 +209,7 @@ def to_pi_value(value: AFValue) -> PIValue:
     """AFValue を PIValue にする。タイムスタンプのない値は InvalidArgumentError。"""
     if value.Timestamp is None:
         raise InvalidArgumentError("AFValue has no timestamp")
-    flags = quality_from_status(int(value.Status))
+    flags = quality_from_status(enum_value(value.Status))
     return PIValue(
         timestamp=to_datetime(value.Timestamp),
         value=_to_value_data(value.Value),
@@ -200,11 +225,11 @@ def to_pi_values(values: AFValues) -> tuple[PIValue, ...]:
 
 def wrapped_error(values: AFValues) -> PointError | None:
     """一括取得でエラーを包んだ AFValues（例外の値 1 件だけ）なら PointError にする。"""
-    if len(values) != 1:
+    if values.Count != 1:
         return None
     (value,) = values
     error = value.Value
-    if not isinstance(error, Exception) or value.IsGood:
+    if not isinstance(error, NetException) or value.IsGood:
         return None
     point = values.PIPoint if values.PIPoint is not None else value.PIPoint
     name = "" if point is None else point.Name
