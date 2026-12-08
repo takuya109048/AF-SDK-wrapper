@@ -1,0 +1,57 @@
+# CLAUDE.md
+
+## プロジェクト概要
+- 本リポジトリは、まず Python で仕様と参照実装を構築し、最終的に Rust へ段階的に移行することを前提とする
+- Python 3.12+ / パッケージ管理: `pip`（仮想環境 `.venv` を使用、設定は `pyproject.toml` に集約）
+
+## コマンド（検証ループ）
+コマンドは必ず仮想環境（`.venv`）経由で実行し、変更後は対象テストと静的チェックを実行すること。
+
+```bash
+# 依存関係のインストール
+python -m pip install -e ".[dev]"
+
+# テスト実行（開発中は単一ファイル／テスト指定を優先）
+python -m pytest tests/path/to/test_file.py -k "test_name"
+python -m pytest
+
+# Lint / フォーマット
+python -m ruff check --fix .
+python -m ruff format .
+
+# 型チェック
+python -m mypy src/
+```
+
+## アーキテクチャと境界（Rust 移行前提）
+- `src/<package>/core/`: 純粋なドメインロジック・アルゴリズム（I/O・外部依存禁止、Rust 移植の最優先対象）
+- `src/<package>/adapters/`: ファイル・ネットワーク・CLI 等の薄い I/O 層
+- `tests/`: 公開インターフェース経由の仕様テスト、および `tests/fixtures/` に言語非依存の入出力テストデータを配置
+- `core/` から `adapters/` へのインポートは禁止し、層間の受け渡しは明示的なデータ型のみで行う
+
+## コーディング規約（Rust への写像しやすさを重視）
+- 型定義: すべての関数・データ構造に厳格な型ヒントを付与し、`Any` は原則禁止とする
+- データ構造: 不変な値オブジェクト（`@dataclass(frozen=True)`, `Enum`）を基本とし、可変状態の共有を避ける
+- 動的機能の禁止: モンキーパッチ、動的属性追加（`setattr` / `__getattr__`）、多重継承、メタクラスは使用しない
+- エラー設計: 裸の `except Exception:` を禁止し、失敗しうる境界は Rust の `Result<T, E>` に対応づけられる明確なドメイン例外に集約する
+- パス操作: `os.path` ではなく `pathlib.Path` を使用する
+- 設定・シークレット: 環境変数から読み込み、コードにハードコードしない
+
+## テスト方針（Rust 移行時の等価性検証を兼ねる）
+- 内部実装のモックに依存するテストより、公開インターフェース・入出力ベースの仕様テスト（ゴールデンテスト）を優先する
+- 新機能追加時は、正常系に加えて境界値・エラー系（空入力・エンコーディング・ソート順・浮動小数点誤差など言語差が出やすい箇所）のテストを追加する
+- バグ修正時は、先にバグを再現する失敗テストを書いてから修正する
+- 単体テストでは外部ネットワークや実ファイルに依存させず、`tmp_path` や `monkeypatch` で分離する
+- 既存テストが失敗した場合、仕様変更でない限りテスト側を緩めず実装を修正する
+- PR 作成前に `python -m pytest`・`python -m ruff check .`・`python -m ruff format --check .`・`python -m mypy src/` がすべて通ることを確認する
+
+## Git・PR・リリース運用
+- ブランチ: GitHub Flow（`main` への直接コミット禁止）。作業開始前に `feat/`・`fix/`・`refactor/`・`docs/`・`chore/` でブランチを切る
+- PR: 1 PR = 1 目的で小さく保つ。タイトルは Conventional Commits（`feat:`, `fix:`, `refactor:`, `docs:`, `chore:`）を使用し、本文に変更概要と検証結果を記載する
+- マージ: Squash and merge を基本とする（`gh pr merge` や `git push --force` は明示的な指示なしに実行しない）
+- リリース: Semantic Versioning（`vX.Y.Z`）、バージョン定義は `pyproject.toml` に一本化する。バージョン更新・タグ作成・タグ push・リリース公開は明示的な指示があるまで実行しない
+
+## 注意点（Gotchas）
+- グローバルの Python 環境には `pip install` しないこと（必ず `.venv` 内で実行）
+- 依存関係を追加したら `pyproject.toml` も同時に更新すること
+- Python 固有の表現に依存し Rust 化が困難になる設計に気づいた場合は、実装前に指摘・提案すること
