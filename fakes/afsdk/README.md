@@ -66,8 +66,9 @@
 
 | 名前空間 | クラス・列挙型 |
 | --- | --- |
+| `OSIsoft.AF` | `AFListResults` |
 | `OSIsoft.AF.PI` | `PIServers`, `PIServer`, `PIPoint`, `PIPointList`, `PIPointType`, `PIPagingConfiguration`, `PIPageType`, `PIException` |
-| `OSIsoft.AF.Data` | `AFSummaryTypes`, `AFCalculationBasis`, `AFTimestampCalculation`, `AFBoundaryType` |
+| `OSIsoft.AF.Data` | `AFSummaryTypes`, `AFCalculationBasis`, `AFTimestampCalculation`, `AFBoundaryType`, `AFRetrievalMode` |
 | `OSIsoft.AF.Asset` | `AFValue`, `AFValues`, `AFValueStatus`, `AFEnumerationValue` |
 | `OSIsoft.AF.Time` | `AFTime`, `AFTimeRange`, `AFTimeSpan` |
 
@@ -78,6 +79,8 @@
 | サーバー取得 | `PIServers().DefaultPIServer`、`PIServers()[name]` | [PIServers](https://docs.aveva.com/bundle/af-sdk/page/html/T_OSIsoft_AF_PI_PIServers.htm) |
 | PI タグ検索（フィルター） | `PIPoint.FindPIPoints(piServer, nameFilter, sourceFilter=None, attributeNames=None)` → `IEnumerable<PIPoint>`。`*` と `?` のワイルドカードに対応 | [FindPIPoints](https://docs.aveva.com/bundle/af-sdk/page/html/M_OSIsoft_AF_PI_PIPoint_FindPIPoints_5.htm) |
 | PI タグ検索（名前リスト） | `PIPoint.FindPIPoints(piServer, names, attributeNames=None)` → `IList<PIPoint>` | [FindPIPoints](https://docs.aveva.com/bundle/af-sdk/page/html/M_OSIsoft_AF_PI_PIPoint_FindPIPoints_2.htm) |
+| 現在値取得 | `PIPoint.CurrentValue()` → `AFValue` | [CurrentValue](https://docs.aveva.com/bundle/af-sdk/page/html/M_OSIsoft_AF_PI_PIPoint_CurrentValue.htm) |
+| 生データ取得（1時点） | `PIPoint.RecordedValue(time, mode=AFRetrievalMode.Auto)` → `AFValue` | [RecordedValue](https://docs.aveva.com/bundle/af-sdk/page/html/M_OSIsoft_AF_PI_PIPoint_RecordedValue.htm) |
 | 生データ取得 | `PIPoint.RecordedValues(timeRange, boundaryType, filterExpression, includeFilteredValues, maxCount=0)` → `AFValues` | [RecordedValues](https://docs.aveva.com/bundle/af-sdk/page/html/M_OSIsoft_AF_PI_PIPoint_RecordedValues.htm) |
 | 生データ取得（件数指定） | `PIPoint.RecordedValuesByCount(startTime, count, forward, boundaryType, filterExpression, includeFilteredValues)` → `AFValues` | [RecordedValuesByCount](https://docs.aveva.com/bundle/af-sdk/page/html/M_OSIsoft_AF_PI_PIPoint_RecordedValuesByCount.htm) |
 | サマリー取得（期間全体） | `PIPoint.Summary(timeRange, summaryType, calcBasis, timeType)` → `IDictionary<AFSummaryTypes, AFValue>` | [Summary](https://docs.aveva.com/bundle/af-sdk/page/html/M_OSIsoft_AF_PI_PIPoint_Summary.htm) |
@@ -86,7 +89,8 @@
 | 内挿値取得（一定間隔） | `PIPoint.InterpolatedValues(timeRange, interval, filterExpression, includeFilteredValues)` → `AFValues` | [InterpolatedValues](https://docs.aveva.com/bundle/af-sdk/page/html/M_OSIsoft_AF_PI_PIPoint_InterpolatedValues.htm) |
 | 内挿値取得（件数指定） | `PIPoint.InterpolatedValuesByCount(timeRange, numberOfValues, filterExpression, includeFilteredValues)` → `AFValues` | [InterpolatedValuesByCount](https://docs.aveva.com/bundle/af-sdk/page/html/M_OSIsoft_AF_PI_PIPoint_InterpolatedValuesByCount.htm) |
 | 内挿値取得（指定時刻） | `PIPoint.InterpolatedValuesAtTimes(times, filterExpression, includeFilteredValues)` → `AFValues` | [InterpolatedValuesAtTimes](https://docs.aveva.com/bundle/af-sdk/page/html/M_OSIsoft_AF_PI_PIPoint_InterpolatedValuesAtTimes.htm) |
-| 一括取得 | `PIPointList` の `RecordedValues` / `RecordedValuesByCount` / `Summaries` / `InterpolatedValues` / `InterpolatedValuesByCount` / `InterpolatedValuesAtTimes`。引数は単一版に `pagingConfig: PIPagingConfiguration` を加えたもので、戻り値は PI Point ごとの結果の `IEnumerable` | [PIPointList](https://docs.aveva.com/bundle/af-sdk/page/html/T_OSIsoft_AF_PI_PIPointList.htm) |
+| 一括取得（単一値） | `PIPointList` の `CurrentValue()` / `RecordedValue(requestedTime, mode=AFRetrievalMode.Auto)` / `InterpolatedValue(requestedTime)` → `AFListResults<PIPoint, AFValue>`（`PIPointList` と同じ順で結果を返し、PI Point 単位のエラーは `Errors` と `Results` の Bad 値の両方に記録する） | [AFListResults](https://docs.aveva.com/bundle/af-sdk/page/html/T_OSIsoft_AF_AFListResults_2.htm) |
+| 一括取得（複数値） | `PIPointList` の `RecordedValues` / `RecordedValuesByCount` / `Summaries` / `InterpolatedValues` / `InterpolatedValuesByCount` / `InterpolatedValuesAtTimes`。引数は単一版に `pagingConfig: PIPagingConfiguration` を加えたもので、戻り値は PI Point ごとの結果の `IEnumerable` | [PIPointList](https://docs.aveva.com/bundle/af-sdk/page/html/T_OSIsoft_AF_PI_PIPointList.htm) |
 
 ### 列挙型（リファレンス記載の値）
 
@@ -94,12 +98,14 @@
 - `AFCalculationBasis`: `TimeWeighted=0`, `EventWeighted=1`, `TimeWeightedContinuous=2`, `TimeWeightedDiscrete=3`, `EventWeightedExcludeMostRecentEvent=4`, `EventWeightedExcludeEarliestEvent=5`, `EventWeightedIncludeBothEnds=6`
 - `AFTimestampCalculation`: `Auto=0`, `EarliestTime=1`, `MostRecentTime=2`
 - `AFBoundaryType`: `Inside=0`, `Outside=1`, `Interpolated=2`
+- `AFRetrievalMode`: `Auto=0`, `AtOrBefore=1`, `AtOrAfter=2`, `Exact=4`, `Before=6`, `After=7`
 - `PIPageType`: `TagCount=0`, `EventCount=2`
 
 ## リファレンスに基づく再現すべき挙動
 
 - **PI Point の検索**: 名前の検索は大文字・小文字を区別しない（[PI Server: Case sensitivity](https://docs.aveva.com/bundle/pi-server-s-da-admin/page/1019282.html)）。名前リストの `FindPIPoints` は名前が完全一致した PI Point だけを返し、存在しない名前とワイルドカード（`*` / `?`）を含む名前は例外にせず結果から除く（[FindPIPoints(PIServer, IEnumerable<String>, IEnumerable<String>)](https://docs.aveva.com/bundle/af-sdk/page/html/M_OSIsoft_AF_PI_PIPoint_FindPIPoints_2.htm)）。PI Point 名に使えない文字（`` * ? ; { } [ ] | \ ` ' " ``）を含む `FakePoint` は登録できない（`ValueError`）
 - **サーバー取得**: `PIServers()[name]` で存在しない名前を指定した場合は、例外ではなく `None`（.NET の `null`）を返す（[PIServers.Item(String)](https://docs.aveva.com/bundle/af-sdk/page/html/P_OSIsoft_AF_PI_PIServers_Item_2.htm)）
+- **現在値・単一記録値**: `CurrentValue` は現在時刻における PI Point の値を返す。`RecordedValue` は `AFRetrievalMode` に従って 1 件の記録値を返し、タイムスタンプは取得した記録値の時刻とする
 - **時間の向き**: `timeRange` の開始時刻が終了時刻より後の場合、結果は時刻の降順で返す（RecordedValues / InterpolatedValues / InterpolatedValuesByCount）
 - **maxCount**: `0` は全件を返す。上限を超えた場合、昇順なら古い方から、降順なら新しい方から返す。負の値は `ArgumentOutOfRangeException`
 - **該当なし**: RecordedValues / RecordedValuesByCount で該当する値がない場合は、例外ではなく空の `AFValues` を返す
@@ -110,10 +116,12 @@
 - **指定時刻の内挿**: `InterpolatedValuesAtTimes` は `times` の順に値を返す。`times` が `None` の場合は `ArgumentNullException`、単調でない（昇順・降順のどちらでもない）場合は `ArgumentException`
 - **サマリー**: `summaryType` が `None` の場合は `ArgumentOutOfRangeException`。計算できなかったサマリー種別は、例外ではなく、`Status=Bad` の `AFValue` をその種別の結果として返す（[Data Call Error Handling](https://docs.aveva.com/bundle/af-sdk/page/html/data-call-error-handling.htm) の Summary / Summaries の規則）
 - **サマリーの区間**: 正の間隔は早い方の端から、負の間隔は遅い方の端から刻み、範囲に収まらない端数の区間は返さない。返す順序は `timeRange` の向きに従う（Summaries のリファレンスの表: `Y`〜`T` を `5h` 間隔なら `Y`〜`Y+5h`, …, `Y+15h`〜`Y+20h`）。`h` 以下は UTC で等間隔、`d` 以上は現地時刻の暦
-- **一括取得**: 結果の順序は `PIPointList` の順序と一致する保証がなく、重複した PI Point は1回分しか返さない。各結果の `PIPoint` プロパティで対応づける。`pagingConfig` が `None` の場合は `ArgumentNullException`
-  - 結果の順序は、`PIPointList` で最初に現れた順とする（リファレンスの Remarks の例では PI Data Archive ごとにまとめた順で、その中はリストで最初に現れた順。複数 PI Server にまたがる一括取得は当面の非対応のため `FakeNotSupportedError`）
+- **一括取得**:
+  - 単一値（`CurrentValue` / `RecordedValue` / `InterpolatedValue`）は `AFListResults<PIPoint, AFValue>` を返し、`Results` の順序は `PIPointList` と一致する。PI Point 単位のエラー（`PIException`）は `HasErrors=True` として `Errors` に記録し、`Results` の対応位置にもエラーを包んだ Bad 値の `AFValue` を入れる（Data Call Error Handling の「PIPointList」の規則）
+  - 複数値（`RecordedValues` / `RecordedValuesByCount` / `InterpolatedValues` / `InterpolatedValuesByCount` / `InterpolatedValuesAtTimes` / `Summaries`）は結果の順序が `PIPointList` と一致する保証がなく、重複した PI Point は1回分しか返さない。各結果の `PIPoint` プロパティで対応づける。`pagingConfig` が `None` の場合は `ArgumentNullException`
+  - 複数値の結果の順序は、`PIPointList` で最初に現れた順とする（リファレンスの Remarks の例では PI Data Archive ごとにまとめた順で、その中はリストで最初に現れた順。複数 PI Server にまたがる一括取得は当面の非対応のため `FakeNotSupportedError`）
   - 引数の不正（間隔が 0、`times` が単調でない、`count <= 0`、`numberOfValues <= 0` など）は呼び出し全体の例外にする。PI Point 単位のエラー（`PIException`）だけを、その PI Point の結果として Bad 値に包む（Data Call Error Handling の「Invalid request: Affects the entire method call」）
-  - 包み方は Data Call Error Handling の規則に従う: `RecordedValues` / `RecordedValuesByCount` / `InterpolatedValues` / `InterpolatedValuesByCount` / `InterpolatedValuesAtTimes` はエラーの値 1 件だけの `AFValues`、`Summaries` は要求した各サマリー種別にエラーの値 1 件だけの `AFValues`
+  - 包み方は Data Call Error Handling の規則に従う: 単一値はエラーの `AFValue`、複数値はエラーの値 1 件だけの `AFValues`、`Summaries` は要求した各サマリー種別にエラーの値 1 件だけの `AFValues`
   - `PIPagingConfiguration`（`PageType`, `PageSize`）は性能のための設定であり、疑似では結果に影響しない
 
 ## 当面の非対応
@@ -201,3 +209,5 @@
 - 一括取得の戻り値の `IEnumerable` が遅延評価か、引数の不正による例外がいつ送出されるか（暫定: 呼び出し時にすべて計算して `list` で返し、例外も呼び出し時に送出する）
 - `RecordedValuesByCount` の `Outside` / `Interpolated` 境界値を含めたときの件数上限（暫定: 境界値を含めて最大 `count` 件とする。`startTime` に記録値がなく `Outside` の場合は、`forward=True` なら直前、`forward=False` なら直後の記録値を先頭に加える）
 - `InterpolatedValuesByCount` で `numberOfValues=1` のときの時刻（暫定: `timeRange.StartTime` の 1 点を返す。`numberOfValues >= 2` は両端を含めて `timeRange` を `numberOfValues - 1` 等分し、`timeRange` の向きに従う）
+- `CurrentValue` の取得対象（暫定: 実行環境の現在時刻 `now` 以前の最新記録値を返し、記録値がない場合は `now` の `No Data` の Bad 値を返す）
+- `RecordedValue` の `AFRetrievalMode.Auto` と該当記録値がない場合の結果（暫定: `Auto` は `AtOrBefore` として扱い、どのモードでも該当する記録値がない場合（`Exact` で一致しない場合を含む）は指定時刻の `No Data` の Bad 値を返す）

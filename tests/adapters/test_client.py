@@ -22,8 +22,10 @@ from afsdk_wrapper.core import (
     PointInfo,
     PointSummaries,
     PointType,
+    PointValue,
     PointValues,
     Quality,
+    RetrievalMode,
     SummaryType,
     TimestampCalculation,
 )
@@ -244,3 +246,58 @@ class TestSummaries:
     def test_empty_summary_types(self, client: PIClient) -> None:
         with pytest.raises(InvalidArgumentError):
             client.summary("Plant.Flow", t(1), t(3), set())
+
+
+class TestSingleValues:
+    def test_current_value_single_and_bulk(self, client: PIClient) -> None:
+        with set_environment(now=t(3)):
+            assert client.current_value("plant.flow") == PointValue("Plant.Flow", good(2, 20.0))
+            results = client.current_value(["Plant.Valve", "Missing", "Plant.Broken", "Plant.Flow"])
+        assert results == (
+            PointValue("Plant.Valve", good(1, 1)),
+            PointError("Missing", PointErrorKind.NOT_FOUND, "PI Point not found: Missing"),
+            PointError("Plant.Broken", PointErrorKind.DATA_ERROR, "archive is offline"),
+            PointValue("Plant.Flow", good(2, 20.0)),
+        )
+
+    def test_recorded_value_single_and_bulk(self, client: PIClient) -> None:
+        assert client.recorded_value("Plant.Flow", t(2), RetrievalMode.BEFORE) == PointValue(
+            "Plant.Flow", good(1, 10.0)
+        )
+        assert client.recorded_value("Plant.Flow", t(2), RetrievalMode.AFTER) == PointValue(
+            "Plant.Flow", good(4, 40.0)
+        )
+        missing_exact = client.recorded_value("Plant.Flow", t(3), RetrievalMode.EXACT)
+        assert missing_exact == PointValue(
+            "Plant.Flow", PIValue(t(3), DigitalState("No Data", 248), Quality.BAD)
+        )
+
+        valve, broken, missing = client.recorded_value(
+            ["Plant.Valve", "Plant.Broken", "Missing"], t(2), RetrievalMode.AT_OR_BEFORE
+        )
+        assert valve == PointValue("Plant.Valve", good(1, 1))
+        assert broken == PointError("Plant.Broken", PointErrorKind.DATA_ERROR, "archive is offline")
+        assert missing == PointError(
+            "Missing", PointErrorKind.NOT_FOUND, "PI Point not found: Missing"
+        )
+
+    def test_interpolated_value_single_and_bulk(self, client: PIClient) -> None:
+        assert client.interpolated_value("Plant.Flow", "2026-01-01T01:30:00Z") == PointValue(
+            "Plant.Flow", PIValue(datetime(2026, 1, 1, 1, 30, tzinfo=UTC), 15.0)
+        )
+        flow, valve, broken = client.interpolated_value(
+            ["Plant.Flow", "Plant.Valve", "Plant.Broken"], t(3)
+        )
+        assert flow == PointValue("Plant.Flow", good(3, 30.0))
+        assert valve == PointValue("Plant.Valve", good(3, 1))
+        assert broken == PointError("Plant.Broken", PointErrorKind.DATA_ERROR, "archive is offline")
+
+    def test_single_value_errors(self, client: PIClient) -> None:
+        with pytest.raises(PointNotFoundError):
+            client.current_value("Missing")
+        with pytest.raises(PointDataError, match="archive is offline"):
+            client.current_value("Plant.Broken")
+        with pytest.raises(InvalidArgumentError):
+            client.recorded_value("Plant.Flow", datetime(2026, 1, 1))
+        with pytest.raises(InvalidArgumentError):
+            client.interpolated_value("Plant.Flow", "not a time")

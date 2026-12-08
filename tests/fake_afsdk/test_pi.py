@@ -11,7 +11,7 @@ from afsdk_fake.exceptions import (
 )
 from afsdk_fake.server import FakeEvent, FakePoint, register_server
 from OSIsoft.AF.Asset import AFEnumerationValue, AFValues, AFValueStatus
-from OSIsoft.AF.Data import AFBoundaryType
+from OSIsoft.AF.Data import AFBoundaryType, AFRetrievalMode
 from OSIsoft.AF.PI import PIException, PIPoint, PIPointType, PIServer, PIServers
 from OSIsoft.AF.Time import AFTime, AFTimeRange, AFTimeSpan
 from System.Collections.Generic import List
@@ -535,3 +535,59 @@ class TestInterpolatedValuesByCount:
         values = point.InterpolatedValuesByCount(time_range(t(1), t(2)), 2, "", False)
         assert values.PIPoint == point
         assert all(value.PIPoint == point for value in values)
+
+
+class TestCurrentValue:
+    def test_returns_latest_event_at_or_before_now(self, server: PIServer) -> None:
+        point = find(server, "Plant.Flow")
+        with set_environment(now=t(3)):
+            value = point.CurrentValue()
+        assert value.Timestamp == AFTime(t(2))
+        assert (value.Value, value.Status) == (20.0, GOOD)
+        assert value.PIPoint == point
+
+    def test_no_data_when_no_event_before_now(self, server: PIServer) -> None:
+        point = find(server, "Plant.Flow")
+        with set_environment(now=t(0)):
+            value = point.CurrentValue()
+        assert value.Timestamp == AFTime(t(0))
+        assert (value.Value, value.Status) == (NO_DATA, BAD)
+
+
+class TestRecordedValue:
+    def test_retrieval_mode_values_match_reference(self) -> None:
+        assert [int(mode) for mode in AFRetrievalMode] == [0, 1, 2, 4, 6, 7]
+
+    @pytest.mark.parametrize(
+        ("time", "mode", "expected_time", "expected_value", "expected_status"),
+        [
+            (t(2), AFRetrievalMode.Auto, t(2), 20.0, GOOD),
+            (t(2, 30), AFRetrievalMode.Auto, t(2), 20.0, GOOD),
+            (t(2), AFRetrievalMode.AtOrBefore, t(2), 20.0, GOOD),
+            (t(2, 30), AFRetrievalMode.AtOrBefore, t(2), 20.0, GOOD),
+            (t(2), AFRetrievalMode.Before, t(1), 10.0, GOOD),
+            (t(2, 30), AFRetrievalMode.Before, t(2), 20.0, GOOD),
+            (t(2), AFRetrievalMode.AtOrAfter, t(2), 20.0, GOOD),
+            (t(2, 30), AFRetrievalMode.AtOrAfter, t(4), 40.0, GOOD),
+            (t(2), AFRetrievalMode.After, t(4), 40.0, GOOD),
+            (t(2, 30), AFRetrievalMode.After, t(4), 40.0, GOOD),
+            (t(2), AFRetrievalMode.Exact, t(2), 20.0, GOOD),
+            (t(2, 30), AFRetrievalMode.Exact, t(2, 30), NO_DATA, BAD),
+            (t(0), AFRetrievalMode.AtOrBefore, t(0), NO_DATA, BAD),
+            (t(5), AFRetrievalMode.AtOrAfter, t(5), NO_DATA, BAD),
+        ],
+    )
+    def test_modes(
+        self,
+        server: PIServer,
+        time: datetime,
+        mode: AFRetrievalMode,
+        expected_time: datetime,
+        expected_value: object,
+        expected_status: AFValueStatus,
+    ) -> None:
+        point = find(server, "Plant.Flow")
+        value = point.RecordedValue(AFTime(time), mode)
+        assert value.Timestamp == AFTime(expected_time)
+        assert (value.Value, value.Status) == (expected_value, expected_status)
+        assert value.PIPoint == point

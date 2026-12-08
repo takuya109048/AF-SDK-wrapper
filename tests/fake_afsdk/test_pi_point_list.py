@@ -1,6 +1,7 @@
 from datetime import UTC, datetime
 
 import pytest
+from afsdk_fake import set_environment
 from afsdk_fake.exceptions import (
     ArgumentException,
     ArgumentNullException,
@@ -8,10 +9,12 @@ from afsdk_fake.exceptions import (
     FakeNotSupportedError,
 )
 from afsdk_fake.server import FakeEvent, FakePoint, register_server
+from OSIsoft.AF import AFListResults
 from OSIsoft.AF.Asset import AFValues, AFValueStatus
 from OSIsoft.AF.Data import (
     AFBoundaryType,
     AFCalculationBasis,
+    AFRetrievalMode,
     AFSummaryTypes,
     AFTimestampCalculation,
 )
@@ -245,3 +248,48 @@ class TestBulkSummaries:
                 AFTimestampCalculation.Auto,
                 PAGING,
             )
+
+
+class TestBulkSingleValues:
+    def test_current_recorded_and_interpolated_preserve_list_order(self) -> None:
+        point_list = points("B", "A", "B")
+        with set_environment(now=t(2)):
+            current = point_list.CurrentValue()
+        assert isinstance(current, AFListResults)
+        assert not current.HasErrors and current.Count == 3
+        assert [v.Value for v in current.Results] == [10.0, 2.0, 10.0]
+        assert [v.Value for v in current] == [10.0, 2.0, 10.0]
+
+        recorded = point_list.RecordedValue(AFTime(t(1)), AFRetrievalMode.Exact)
+        assert [v.Value for v in recorded.Results] == [10.0, 1.0, 10.0]
+
+        interp = point_list.InterpolatedValue(AFTime(t(1)))
+        assert [v.Value for v in interp.Results] == [10.0, 1.0, 10.0]
+
+    def test_point_error_is_in_errors_and_wrapped_in_results(self) -> None:
+        point_list = points("Broken", "A")
+        (broken_point, _) = point_list
+        with set_environment(now=t(2)):
+            calls = [
+                point_list.CurrentValue(),
+                point_list.RecordedValue(AFTime(t(1)), AFRetrievalMode.AtOrBefore),
+                point_list.InterpolatedValue(AFTime(t(1))),
+            ]
+        for list_results in calls:
+            assert list_results.HasErrors
+            assert list_results.Errors.Count == 1
+            assert isinstance(list_results.Errors[broken_point], PIException)
+            first, second = list(list_results.Results)
+            assert isinstance(first.Value, PIException)
+            assert first.Status == AFValueStatus.Bad
+            assert first.PIPoint == broken_point
+            assert second.IsGood
+
+    def test_empty_and_multiple_servers(self) -> None:
+        empty = PIPointList().CurrentValue()
+        assert empty.Count == 0 and not empty.HasErrors
+
+        point_list = points("A")
+        point_list.AddRange(PIPoint.FindPIPoints(PIServer("Other"), List(["C"])))
+        with pytest.raises(FakeNotSupportedError):
+            point_list.CurrentValue()

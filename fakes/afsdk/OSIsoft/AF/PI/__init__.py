@@ -14,10 +14,12 @@ from typing import TYPE_CHECKING
 from afsdk_fake.exceptions import NetException
 from afsdk_fake.net import Dictionary, List, require_net_enumerable
 
+from OSIsoft.AF import AFListResults
 from OSIsoft.AF.Asset import AFValue, AFValues, AFValueStatus
 from OSIsoft.AF.Data import (
     AFBoundaryType,
     AFCalculationBasis,
+    AFRetrievalMode,
     AFSummaryTypes,
     AFTimestampCalculation,
 )
@@ -203,6 +205,16 @@ class PIPoint:
             if point is not None:
                 found.append(point)
         return found
+
+    def CurrentValue(self) -> AFValue:
+        """現在時刻における PI Point の値。"""
+        from afsdk_fake.environment import current_environment
+
+        return self._to_value(self._archive().current_value(current_environment().now))
+
+    def RecordedValue(self, time: AFTime, mode: AFRetrievalMode = AFRetrievalMode.Auto) -> AFValue:
+        """指定時刻と取得モードに基づく 1 件の記録値。"""
+        return self._to_value(self._archive().recorded_value(time.UtcTime, mode))
 
     def RecordedValues(
         self,
@@ -479,6 +491,36 @@ class PIPointList:
     def __len__(self) -> int:
         return len(self._points)
 
+    def CurrentValue(self) -> AFListResults[PIPoint, AFValue]:
+        """各 PI Point の現在値（PIPointList と同じ順）。"""
+        return self._single_value_results(lambda p: p.CurrentValue())
+
+    def RecordedValue(
+        self, requestedTime: AFTime, mode: AFRetrievalMode = AFRetrievalMode.Auto
+    ) -> AFListResults[PIPoint, AFValue]:
+        """各 PI Point の単一記録値（PIPointList と同じ順）。"""
+        return self._single_value_results(lambda p: p.RecordedValue(requestedTime, mode))
+
+    def InterpolatedValue(self, requestedTime: AFTime) -> AFListResults[PIPoint, AFValue]:
+        """各 PI Point の指定時刻の内挿値（PIPointList と同じ順）。"""
+        return self._single_value_results(lambda p: p.InterpolatedValue(requestedTime))
+
+    def _single_value_results(
+        self, call: Callable[[PIPoint], AFValue]
+    ) -> AFListResults[PIPoint, AFValue]:
+        from afsdk_fake.exceptions import FakeNotSupportedError
+
+        if len({point.Server for point in self._points}) > 1:
+            raise FakeNotSupportedError("bulk calls across multiple PI Servers are not supported")
+        list_results: AFListResults[PIPoint, AFValue] = AFListResults()
+        for point in self._points:
+            try:
+                list_results.AddResult(call(point))
+            except PIException as error:
+                list_results.AddError(point, error)
+                list_results.AddResult(_error_value(point, error))
+        return list_results
+
     def RecordedValues(
         self,
         timeRange: AFTimeRange,
@@ -634,10 +676,14 @@ def _values_or_error(point: PIPoint, call: Callable[[PIPoint], AFValues]) -> AFV
         return _error_values(point, error)
 
 
-def _error_values(point: PIPoint, error: PIException) -> AFValues:
+def _error_value(point: PIPoint, error: PIException) -> AFValue:
     value = AFValue(error, None, None, AFValueStatus.Bad)
     value.PIPoint = point
-    values = AFValues([value])
+    return value
+
+
+def _error_values(point: PIPoint, error: PIException) -> AFValues:
+    values = AFValues([_error_value(point, error)])
     values.PIPoint = point
     return values
 

@@ -19,13 +19,14 @@ AF SDK に依存しない、ラッパーのデータ型と純粋関数。Rust �
 | `PIValue` | 時系列の 1 値: `timestamp`, `value`（`float` / `int` / `str` / `bool` / `DigitalState`）, `quality`, `substituted`, `annotated` | `struct`（`value` は `enum`） |
 | `PointType` | PI Point のデータ型（`PIPointType` のうちラッパーが扱うもの） | `enum` |
 | `PointInfo` | PI Point の情報: `name`, `point_type`, `step` | `struct` |
+| `PointValue` | 1 つの PI Point の単一値: `point_name`, `value: PIValue` | `struct` |
 | `PointValues` | 1 つの PI Point の値の列: `point_name`, `values: tuple[PIValue, ...]` | `struct` |
 | `PointSummaries` | 1 つの PI Point のサマリー: `point_name`, `summaries: Mapping[SummaryType, tuple[PIValue, ...]]` | `struct`（`BTreeMap`） |
 | `PointError` | PI Point 単位の失敗: `point_name`, `kind: PointErrorKind`, `message` | `struct` |
 | `PointErrorKind` | 失敗の種類: `NOT_FOUND`（PI Point が存在しない）/ `DATA_ERROR`（PI Data Archive からのエラー） | `enum` |
-| `ValuesResult` / `SummariesResult` | `PointValues \| PointError` / `PointSummaries \| PointError` | `Result<T, PointError>` |
+| `ValueResult` / `ValuesResult` / `SummariesResult` | `PointValue \| PointError` / `PointValues \| PointError` / `PointSummaries \| PointError` | `Result<T, PointError>` |
 | `SummaryType` | `TOTAL`, `AVERAGE`, `MINIMUM`, `MAXIMUM`, `RANGE`, `STD_DEV`, `POPULATION_STD_DEV`, `COUNT`, `PERCENT_GOOD`。複数指定は `frozenset[SummaryType]` で表す（`AFSummaryTypes` のフラグの合成は使わない） | `enum`（集合は `BTreeSet`） |
-| `CalculationBasis` / `TimestampCalculation` / `BoundaryType` | `AFCalculationBasis` / `AFTimestampCalculation` / `AFBoundaryType` と同じメンバー | `enum` |
+| `CalculationBasis` / `TimestampCalculation` / `BoundaryType` / `RetrievalMode` | `AFCalculationBasis` / `AFTimestampCalculation` / `AFBoundaryType` / `AFRetrievalMode` と同じメンバー | `enum` |
 
 - AF SDK の `TotalWithUOM` は単位（UOM）を扱わないため `SummaryType` に含めない
 - 品質が Bad の値も結果から除かず、`quality=BAD` の `PIValue` として返す（値は多くの場合 `DigitalState`）
