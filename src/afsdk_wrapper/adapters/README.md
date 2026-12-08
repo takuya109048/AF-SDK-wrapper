@@ -14,6 +14,18 @@ AF SDK を呼び出し、結果を [core](../core/README.md) のデータ型に�
 - 本番: `load_afsdk()` で pythonnet（`clr`）を読み込み、`clr.AddReference("OSIsoft.AFSDK")` を行う。アセンブリのフォルダーは環境変数 `AFSDK_ASSEMBLY_DIR` で指定でき、未指定なら .NET の既定の解決（GAC）に任せる
 - 開発・テスト: `load_afsdk()` は呼ばず、疑似 AF SDK を import パスに追加する（pytest は `pyproject.toml` の設定で追加済み）
 - pythonnet は extras（`pip install afsdk-wrapper[afsdk]`）で入れる任意の依存とする。pythonnet が入っていない、またはアセンブリを読み込めない場合は `AfsdkNotAvailableError`
+- `PIClient` のモジュール（`afsdk_wrapper.adapters.client`）は import 時に `OSIsoft.AF` を読み込むため、本番では `load_afsdk()` の後に import する
+
+```python
+from afsdk_wrapper.adapters import load_afsdk
+
+load_afsdk()
+
+from afsdk_wrapper.adapters.client import PIClient
+
+client = PIClient.connect("PIDA01")
+values = client.recorded_values(["Plant.Flow", "Plant.Valve"], "*-1d", "*")
+```
 
 ## 公開 API: `PIClient`
 
@@ -52,13 +64,26 @@ AF SDK を呼び出し、結果を [core](../core/README.md) のデータ型に�
 | `PointDataError` | 単一のタグ名の呼び出しで PI Data Archive がエラーを返した（`PIException`） |
 | `InvalidArgumentError` | 引数の不正（AF SDK の `ArgumentException` 系・`FormatException`、タイムゾーンのない `datetime` など） |
 
-- .NET の例外は本物・疑似とも `System` 名前空間から import して捕捉する。疑似 AF SDK に `System` 名前空間（例外クラスのみ）を追加する
+- .NET の例外は本物・疑似とも `System` 名前空間から import して捕捉する（疑似 AF SDK の `System` 名前空間は例外クラスのみ）
+- 一括取得で PI Data Archive 全体のエラー（`PIException`）が送出された場合も `PointDataError` にする
 
 ## 変換関数
 
 | 変換 | 内容 |
 | --- | --- |
-| `AFValue` → `PIValue` | 時刻は `AFTime.UtcTime`（.NET の `DateTime` と Python の `datetime` の両方を受け付ける）、品質は `Status` のビット値を core の `quality_from_status` で変換、`AFEnumerationValue` は `DigitalState` に変換 |
+| `AFValue` → `PIValue` | 時刻は `AFTime.UtcSeconds`（本物・疑似とも `float`）から UTC の `datetime` を作る（マイクロ秒に丸める）。`DateTime` を介さないのは、pythonnet 3 では .NET の `DateTime` が Python の `datetime` に自動変換されないため。品質は `Status` のビット値を core の `quality_from_status` で変換、`AFEnumerationValue` は `DigitalState` に変換 |
 | エラーを包んだ `AFValues` → `PointError` | 一括取得で `Status=Bad` かつ `Value` が例外の値 1 件だけの結果を `PointError(kind=DATA_ERROR)` にする |
 | `PIPoint` → `PointInfo` | `Name`, `PointType`, `Step` |
 | core の列挙型 → AF SDK の列挙型 | `SummaryType` の集合は `AFSummaryTypes` のフラグに合成する |
+| `datetime` → `AFTime` | UTC の 1970-01-01 からの秒数（`float`）を `AFTime(Double)` に渡す（`AFTime(DateTime)` は pythonnet の型変換に依存するため使わない） |
+| `timedelta` → `AFTimeSpan` | `AFTimeSpan(0, 0, 0, 0, 0, 秒数, 0)`（`AFTimeSpan(TimeSpan)` は `System.TimeSpan` が必要なため使わない） |
+| `AFValue.Value` のうち上記以外の型 | `Timestamp` 型の PI Point の値など、core の `PIValueData` にない型は `str()` で文字列にする |
+
+## 実機で確認が必要な事項
+
+疑似 AF SDK では Python の型で動くが、pythonnet 経由の本物では型変換の挙動を確認する必要がある。変換は以下の箇所に集約しておき、実機で確認して修正する。
+
+- Python の `list` を `IList<String>` / `IList<AFTime>` の引数に渡せるか（`FindPIPoints` の名前リスト、`InterpolatedValuesAtTimes` の時刻リスト）
+- `int()` で .NET の列挙型（`PIPointType`、`AFValueStatus`、`AFSummaryTypes`）の値を取り出せるか
+- `AFSummaryTypes` のフラグを `|` で合成できるか
+- 一括取得でエラーを包んだ `AFValue.Value`（.NET の例外オブジェクト）が Python の `Exception` として判定できるか

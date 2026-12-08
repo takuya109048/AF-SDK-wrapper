@@ -1,0 +1,79 @@
+from datetime import UTC, datetime, timedelta, timezone
+
+import pytest
+from afsdk_fake import set_environment
+from OSIsoft.AF.Asset import AFEnumerationValue, AFValue, AFValues, AFValueStatus
+from OSIsoft.AF.Data import AFSummaryTypes
+from OSIsoft.AF.Time import AFTime
+
+from afsdk_wrapper.adapters import convert
+from afsdk_wrapper.core import DigitalState, InvalidArgumentError, PIValue, Quality, SummaryType
+
+JST = timezone(timedelta(hours=9))
+
+
+@pytest.mark.parametrize(
+    "time",
+    [
+        datetime(2026, 1, 1, 9, 30, 15, 123456, tzinfo=JST),
+        datetime(1999, 12, 31, 23, 59, 59, 999999, tzinfo=UTC),
+        datetime(1960, 1, 1, tzinfo=UTC),
+    ],
+)
+def test_datetime_round_trip(time: datetime) -> None:
+    assert convert.to_datetime(convert.to_af_time(time)) == time.astimezone(UTC)
+
+
+def test_naive_datetime_is_rejected() -> None:
+    with pytest.raises(InvalidArgumentError):
+        convert.to_af_time(datetime(2026, 1, 1))
+
+
+def test_pi_time_string_is_parsed_by_af_sdk() -> None:
+    with set_environment(now=datetime(2026, 1, 2, tzinfo=UTC)):
+        assert convert.to_datetime(convert.to_af_time("*-1d")) == datetime(2026, 1, 1, tzinfo=UTC)
+
+
+def test_time_range_strings_use_relative_rules() -> None:
+    time_range = convert.to_af_time_range("2026-01-01T00:00:00Z", "+2h")
+    assert convert.to_datetime(time_range.EndTime) == datetime(2026, 1, 1, 2, tzinfo=UTC)
+
+
+def test_mixed_time_range() -> None:
+    with set_environment(now=datetime(2026, 1, 2, tzinfo=UTC)):
+        time_range = convert.to_af_time_range(datetime(2026, 1, 1, tzinfo=UTC), "*")
+    assert convert.to_datetime(time_range.EndTime) == datetime(2026, 1, 2, tzinfo=UTC)
+
+
+def test_time_span() -> None:
+    start = AFTime(datetime(2026, 1, 1, tzinfo=UTC))
+    for interval in (timedelta(minutes=90), "1h30m"):
+        moved = convert.to_af_time_span(interval).Add(start)
+        assert convert.to_datetime(moved) == datetime(2026, 1, 1, 1, 30, tzinfo=UTC)
+
+
+def test_summary_types() -> None:
+    combined = convert.to_af_summary_types({SummaryType.COUNT, SummaryType.AVERAGE})
+    assert combined == AFSummaryTypes.Average | AFSummaryTypes.Count
+    assert convert.to_summary_type(AFSummaryTypes.PercentGood) == SummaryType.PERCENT_GOOD
+    with pytest.raises(InvalidArgumentError):
+        convert.to_af_summary_types([])
+
+
+def test_pi_value() -> None:
+    time = AFTime(datetime(2026, 1, 1, tzinfo=UTC))
+    bad = AFValue(AFEnumerationValue("No Data", 248), time, None, AFValueStatus.Bad)
+    substituted = AFValue(1.5, time, None, AFValueStatus.Good | AFValueStatus.Substituted)
+    assert convert.to_pi_value(bad) == PIValue(
+        datetime(2026, 1, 1, tzinfo=UTC), DigitalState("No Data", 248), Quality.BAD
+    )
+    assert convert.to_pi_value(substituted).substituted is True
+
+
+def test_wrapped_error() -> None:
+    error_value = AFValue(RuntimeError("boom"), None, None, AFValueStatus.Bad)
+    wrapped = AFValues([error_value])
+    error = convert.wrapped_error(wrapped)
+    assert error is not None and error.message == "boom"
+    good = AFValues([AFValue(1.0, AFTime(datetime(2026, 1, 1, tzinfo=UTC)))])
+    assert convert.wrapped_error(good) is None

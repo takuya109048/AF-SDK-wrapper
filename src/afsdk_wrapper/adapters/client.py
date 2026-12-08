@@ -1,0 +1,331 @@
+"""公開 API: PIClient（adapters/README.md の「公開 API」）。
+
+import 時に OSIsoft.AF を読み込むため、本番では先に load_afsdk() を呼ぶ。
+"""
+
+from collections.abc import Callable, Iterable, Sequence
+from typing import overload
+
+from OSIsoft.AF.Asset import AFValue, AFValues
+from OSIsoft.AF.Data import AFSummaryTypes
+from OSIsoft.AF.PI import (
+    PIPageType,
+    PIPagingConfiguration,
+    PIPoint,
+    PIPointList,
+    PIServer,
+    PIServers,
+)
+
+from afsdk_wrapper.adapters import convert
+from afsdk_wrapper.adapters.convert import IntervalInput, TimeInput
+from afsdk_wrapper.adapters.errors import (
+    PointDataError,
+    PointNotFoundError,
+    ServerNotFoundError,
+)
+from afsdk_wrapper.adapters.net_errors import translate_errors
+from afsdk_wrapper.core import (
+    BoundaryType,
+    CalculationBasis,
+    InvalidArgumentError,
+    PIValue,
+    PointError,
+    PointErrorKind,
+    PointInfo,
+    PointSummaries,
+    PointValues,
+    SummariesResult,
+    SummaryType,
+    TimestampCalculation,
+    ValuesResult,
+    order_results,
+)
+
+Tags = list[str] | tuple[str, ...]
+"""複数のタグ名（一括取得）。"""
+
+DEFAULT_PAGE_SIZE = 1000
+
+
+class PIClient:
+    """PI Data Archive への接続。connect() で作る。"""
+
+    __slots__ = ("_server", "_paging")
+
+    def __init__(self, server: PIServer, page_size: int = DEFAULT_PAGE_SIZE) -> None:
+        if page_size <= 0:
+            raise InvalidArgumentError("page_size must be positive")
+        self._server = server
+        self._paging = PIPagingConfiguration(PIPageType.TagCount, page_size)
+
+    @staticmethod
+    def connect(server_name: str | None = None, page_size: int = DEFAULT_PAGE_SIZE) -> "PIClient":
+        """PI Data Archive に接続する。server_name が None なら既定のサーバー。"""
+        servers = PIServers()
+        server = servers.DefaultPIServer if server_name is None else servers[server_name]
+        if server is None:
+            raise ServerNotFoundError(
+                "no default PI Data Archive" if server_name is None else server_name
+            )
+        return PIClient(server, page_size)
+
+    @property
+    def server_name(self) -> str:
+        return self._server.Name
+
+    def find_points(
+        self, name_filter: str, source_filter: str | None = None
+    ) -> tuple[PointInfo, ...]:
+        """名前フィルター（* と ?）と Point Source フィルターで PI Point を検索する。"""
+        with translate_errors():
+            points = PIPoint.FindPIPoints(self._server, name_filter, source_filter, None)
+            return tuple(convert.to_point_info(point) for point in points)
+
+    @overload
+    def recorded_values(
+        self,
+        tags: str,
+        start: TimeInput,
+        end: TimeInput,
+        boundary: BoundaryType = ...,
+        max_count: int = ...,
+    ) -> PointValues: ...
+    @overload
+    def recorded_values(
+        self,
+        tags: Tags,
+        start: TimeInput,
+        end: TimeInput,
+        boundary: BoundaryType = ...,
+        max_count: int = ...,
+    ) -> tuple[ValuesResult, ...]: ...
+    def recorded_values(
+        self,
+        tags: str | Tags,
+        start: TimeInput,
+        end: TimeInput,
+        boundary: BoundaryType = BoundaryType.INSIDE,
+        max_count: int = 0,
+    ) -> PointValues | tuple[ValuesResult, ...]:
+        """期間内の記録値。"""
+        time_range = convert.to_af_time_range(start, end)
+        af_boundary = convert.to_af_boundary_type(boundary)
+        return self._values(
+            tags,
+            lambda point: point.RecordedValues(time_range, af_boundary, None, False, max_count),
+            lambda points: points.RecordedValues(
+                time_range, af_boundary, None, False, self._paging, max_count
+            ),
+        )
+
+    @overload
+    def interpolated_values(
+        self, tags: str, start: TimeInput, end: TimeInput, interval: IntervalInput
+    ) -> PointValues: ...
+    @overload
+    def interpolated_values(
+        self, tags: Tags, start: TimeInput, end: TimeInput, interval: IntervalInput
+    ) -> tuple[ValuesResult, ...]: ...
+    def interpolated_values(
+        self, tags: str | Tags, start: TimeInput, end: TimeInput, interval: IntervalInput
+    ) -> PointValues | tuple[ValuesResult, ...]:
+        """期間内を一定間隔で内挿した値。"""
+        time_range = convert.to_af_time_range(start, end)
+        span = convert.to_af_time_span(interval)
+        return self._values(
+            tags,
+            lambda point: point.InterpolatedValues(time_range, span, None, False),
+            lambda points: points.InterpolatedValues(time_range, span, None, False, self._paging),
+        )
+
+    @overload
+    def interpolated_values_at_times(
+        self, tags: str, times: Sequence[TimeInput]
+    ) -> PointValues: ...
+    @overload
+    def interpolated_values_at_times(
+        self, tags: Tags, times: Sequence[TimeInput]
+    ) -> tuple[ValuesResult, ...]: ...
+    def interpolated_values_at_times(
+        self, tags: str | Tags, times: Sequence[TimeInput]
+    ) -> PointValues | tuple[ValuesResult, ...]:
+        """指定した各時刻の内挿値。"""
+        af_times = convert.to_net_list(convert.to_af_time(time) for time in times)
+        return self._values(
+            tags,
+            lambda point: point.InterpolatedValuesAtTimes(af_times, None, False),
+            lambda points: points.InterpolatedValuesAtTimes(af_times, None, False, self._paging),
+        )
+
+    @overload
+    def summaries(
+        self,
+        tags: str,
+        start: TimeInput,
+        end: TimeInput,
+        duration: IntervalInput,
+        summary_types: Iterable[SummaryType],
+        basis: CalculationBasis = ...,
+        timestamp: TimestampCalculation = ...,
+    ) -> PointSummaries: ...
+    @overload
+    def summaries(
+        self,
+        tags: Tags,
+        start: TimeInput,
+        end: TimeInput,
+        duration: IntervalInput,
+        summary_types: Iterable[SummaryType],
+        basis: CalculationBasis = ...,
+        timestamp: TimestampCalculation = ...,
+    ) -> tuple[SummariesResult, ...]: ...
+    def summaries(
+        self,
+        tags: str | Tags,
+        start: TimeInput,
+        end: TimeInput,
+        duration: IntervalInput,
+        summary_types: Iterable[SummaryType],
+        basis: CalculationBasis = CalculationBasis.TIME_WEIGHTED,
+        timestamp: TimestampCalculation = TimestampCalculation.AUTO,
+    ) -> PointSummaries | tuple[SummariesResult, ...]:
+        """一定間隔の区間ごとのサマリー。"""
+        time_range = convert.to_af_time_range(start, end)
+        span = convert.to_af_time_span(duration)
+        af_types = convert.to_af_summary_types(summary_types)
+        af_basis = convert.to_af_calculation_basis(basis)
+        af_timestamp = convert.to_af_timestamp_calculation(timestamp)
+        if isinstance(tags, str):
+            point = self._find_one(tags)
+            with translate_errors():
+                result = point.Summaries(time_range, span, af_types, af_basis, af_timestamp)
+                return _to_summaries(point.Name, result)
+        found = self._find_many(tags)
+        results: list[SummariesResult] = []
+        if found:
+            with translate_errors():
+                bulk = PIPointList(found).Summaries(
+                    time_range, span, af_types, af_basis, af_timestamp, self._paging
+                )
+                results = [_bulk_summaries(result) for result in bulk]
+        return order_results(tags, results)
+
+    @overload
+    def summary(
+        self,
+        tags: str,
+        start: TimeInput,
+        end: TimeInput,
+        summary_types: Iterable[SummaryType],
+        basis: CalculationBasis = ...,
+        timestamp: TimestampCalculation = ...,
+    ) -> PointSummaries: ...
+    @overload
+    def summary(
+        self,
+        tags: Tags,
+        start: TimeInput,
+        end: TimeInput,
+        summary_types: Iterable[SummaryType],
+        basis: CalculationBasis = ...,
+        timestamp: TimestampCalculation = ...,
+    ) -> tuple[SummariesResult, ...]: ...
+    def summary(
+        self,
+        tags: str | Tags,
+        start: TimeInput,
+        end: TimeInput,
+        summary_types: Iterable[SummaryType],
+        basis: CalculationBasis = CalculationBasis.TIME_WEIGHTED,
+        timestamp: TimestampCalculation = TimestampCalculation.AUTO,
+    ) -> PointSummaries | tuple[SummariesResult, ...]:
+        """期間全体のサマリー。各種別の値は 1 件の列。
+
+        一括版は疑似 AF SDK の対象範囲に PIPointList.Summary がないため、
+        PI Point ごとに PIPoint.Summary を呼んで同じ形に揃える（リファレンスと異なる実装）。
+        """
+        time_range = convert.to_af_time_range(start, end)
+        af_types = convert.to_af_summary_types(summary_types)
+        af_basis = convert.to_af_calculation_basis(basis)
+        af_timestamp = convert.to_af_timestamp_calculation(timestamp)
+
+        def call(point: PIPoint) -> PointSummaries:
+            result = point.Summary(time_range, af_types, af_basis, af_timestamp)
+            return _to_summary(point.Name, result)
+
+        if isinstance(tags, str):
+            point = self._find_one(tags)
+            with translate_errors():
+                return call(point)
+        results: list[SummariesResult] = []
+        for point in self._find_many(tags):
+            try:
+                with translate_errors():
+                    results.append(call(point))
+            except PointDataError as error:
+                results.append(PointError(point.Name, PointErrorKind.DATA_ERROR, str(error)))
+        return order_results(tags, results)
+
+    def _find_one(self, tag: str) -> PIPoint:
+        found = self._find_many([tag])
+        if not found:
+            raise PointNotFoundError(tag)
+        return found[0]
+
+    def _find_many(self, tags: Iterable[str]) -> list[PIPoint]:
+        with translate_errors():
+            return PIPoint.FindPIPoints(self._server, convert.to_net_list(tags), None)
+
+    def _values(
+        self,
+        tags: str | Tags,
+        single: Callable[[PIPoint], AFValues],
+        bulk: Callable[[PIPointList], Iterable[AFValues]],
+    ) -> PointValues | tuple[ValuesResult, ...]:
+        if isinstance(tags, str):
+            point = self._find_one(tags)
+            with translate_errors():
+                values = single(point)
+                return PointValues(point.Name, convert.to_pi_values(values))
+        found = self._find_many(tags)
+        results: list[ValuesResult] = []
+        if found:
+            with translate_errors():
+                results = [_bulk_values(values) for values in bulk(PIPointList(found))]
+        return order_results(tags, results)
+
+
+def _bulk_values(values: AFValues) -> ValuesResult:
+    error = convert.wrapped_error(values)
+    if error is not None:
+        return error
+    return PointValues(convert.point_name(values), convert.to_pi_values(values))
+
+
+def _to_summaries(name: str, result: dict[AFSummaryTypes, AFValues]) -> PointSummaries:
+    return PointSummaries(
+        name,
+        {
+            convert.to_summary_type(af_type): convert.to_pi_values(values)
+            for af_type, values in result.items()
+        },
+    )
+
+
+def _to_summary(name: str, result: dict[AFSummaryTypes, AFValue]) -> PointSummaries:
+    summaries: dict[SummaryType, tuple[PIValue, ...]] = {
+        convert.to_summary_type(af_type): (convert.to_pi_value(value),)
+        for af_type, value in result.items()
+    }
+    return PointSummaries(name, summaries)
+
+
+def _bulk_summaries(result: dict[AFSummaryTypes, AFValues]) -> SummariesResult:
+    groups = list(result.values())
+    if not groups:
+        raise InvalidArgumentError("empty summaries result")
+    error = convert.wrapped_error(groups[0])
+    if error is not None:
+        return error
+    return _to_summaries(convert.point_name(groups[0]), result)
