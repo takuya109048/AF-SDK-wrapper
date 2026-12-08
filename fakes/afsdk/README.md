@@ -96,7 +96,8 @@
 - **内挿の間隔**: 正の間隔は開始側から、負の間隔は終了側から刻む。返す順序は `timeRange` の向きに従う
 - **内挿値の時刻**: `InterpolatedValue` の値のタイムスタンプは指定した時刻とする。`InterpolatedValues` は範囲の端を含み、間隔で割り切れない端は含めない（リファレンスの表: `Y`〜`T` を `5h` 間隔なら `Y`, `Y+5h`, …, `Y+20h`、`-5h` 間隔なら `T-20h`, …, `T`）
 - **指定時刻の内挿**: `InterpolatedValuesAtTimes` は `times` の順に値を返す。`times` が `None` の場合は `ArgumentNullException`、単調でない（昇順・降順のどちらでもない）場合は `ArgumentException`
-- **サマリー**: `summaryType` が `None` の場合は `ArgumentOutOfRangeException`。非数値の PI Point で使えるのは `Count` のみ
+- **サマリー**: `summaryType` が `None` の場合は `ArgumentOutOfRangeException`。計算できなかったサマリー種別は、例外ではなく、`Status=Bad` の `AFValue` をその種別の結果として返す（[Data Call Error Handling](https://docs.aveva.com/bundle/af-sdk/page/html/data-call-error-handling.htm) の Summary / Summaries の規則）
+- **サマリーの区間**: 正の間隔は早い方の端から、負の間隔は遅い方の端から刻み、範囲に収まらない端数の区間は返さない。返す順序は `timeRange` の向きに従う（Summaries のリファレンスの表: `Y`〜`T` を `5h` 間隔なら `Y`〜`Y+5h`, …, `Y+15h`〜`Y+20h`）。`h` 以下は UTC で等間隔、`d` 以上は現地時刻の暦
 - **一括取得**: 結果の順序は `PIPointList` の順序と一致する保証がなく、重複した PI Point は1回分しか返さない。各結果の `PIPoint` プロパティで対応づける。`pagingConfig` が `None` の場合は `ArgumentNullException`
 
 ## 当面の非対応
@@ -128,7 +129,7 @@
 - 疑似 PI Server に投入する記録値は、既定で `Good` とする
 - デジタルステート（SYSTEM デジタルステートを含む）の値は `AFEnumerationValue`（`Name`, `Value`）で表す
 - `AFValue` の `IsGood` / `Questionable` / `Substituted` / `Annotated` は `Status` から導出する。`IsGood` は品質ビットが `Bad` 以外、`Questionable` は品質ビットが `Questionable`、`Substituted` はサブステータスビットのいずれかが立っている、`Annotated` は `Annotated` ビットが立っている場合に真とする
-- SYSTEM デジタルステート（`No Data`=248、`Pt Created`=253、`I/O Timeout`=246、`Shutdown`=254、`Bad Input`=255 など）は Bad 値として扱う（[PI Server: SYSTEM digital state set](https://docs.aveva.com/bundle/pi-server-s-da-admin/page/1022870.html)）
+- SYSTEM デジタルステート（`No Data`=248、`Pt Created`=253、`I/O Timeout`=246、`Shutdown`=254、`Calc Failed`=249、`Bad Input`=255 など）は Bad 値として扱う（[PI Server: SYSTEM digital state set](https://docs.aveva.com/bundle/pi-server-s-da-admin/page/1022870.html)）
 - 一括取得で一部の PI Point だけが失敗した場合は、例外ではなく、`Status=Bad` でエラーを `Value` に持つ `AFValue` を、その PI Point の結果として返す（[Data Call Error Handling](https://docs.aveva.com/bundle/af-sdk/page/html/data-call-error-handling.htm)）
 
 ## 内挿
@@ -142,23 +143,34 @@
 ## サマリー
 
 - 時間重み付け（`TimeWeighted`）: 各値をその値が有効な時間で重み付けする。境界には必要に応じて内挿値を生成し、内挿方法は PI Point の Step 属性に従う。`TimeWeightedContinuous` は常に線形補間、`TimeWeightedDiscrete` は常に直前値保持（AFCalculationBasis のリファレンス）
-- イベント重み付け（`EventWeighted`）: 各記録値を等しく重み付けし、内挿しない。範囲内に記録値が 1 件以上必要（標準偏差は 2 件以上）。境界のイベントの扱いは AFCalculationBasis の各メンバーの記載に従う
+- イベント重み付け（`EventWeighted`）: 各記録値を等しく重み付けし、内挿しない。範囲内に記録値が 1 件以上必要（標準偏差は 2 件以上）。区間の端にちょうどあるイベントの扱いは AFCalculationBasis の記載に従う
+  - 区間が 1 つだけ（`Summary`、または区間が 1 つの `Summaries`）: どの `EventWeighted*` でも両端のイベントを含める
+  - 区間が複数の `EventWeighted`: 結果が昇順なら開始時刻のイベントを含めて終了時刻のイベントを除き、降順なら終了時刻のイベントを含めて開始時刻のイベントを除く
+  - 区間が複数の `EventWeightedExcludeMostRecentEvent` / `EventWeightedExcludeEarliestEvent` / `EventWeightedIncludeBothEnds`: それぞれ終了時刻のイベントを除く / 開始時刻のイベントを除く / 両端を含める
 - Bad 値は計算から除外する（[AF Analytics: StDev](https://docs.aveva.com/bundle/pi-server-l-af-analytics/page/1020809.html) など）
 - `PercentGood`: 時間重み付けでは Good だった時間の割合、イベント重み付けでは Good だったイベント数の割合
 - `Count`: イベント重み付けではイベント数、時間重み付けではイベントの有効時間の合計（秒）
 - `Total`（時間重み付け）: 値を「単位/日」とみなして時間積分する（[TagTot](https://docs.aveva.com/bundle/pi-server-l-da-smt/page/1021138.html)、[Conversion](https://docs.aveva.com/bundle/pi-server-s-da-admin/page/1019294.html)）。Bad 値を含む場合は、Good だった時間の割合で割って補正する（Summary のリファレンス）
 - `Range`: `Maximum - Minimum`
 - `StdDev` は標本標準偏差、`PopulationStdDev` は母標準偏差（AFSummaryTypes の記載と、AF Analytics の SStDev / PStDev）
-- 非数値の PI Point で使えるのは `Count` のみ
-- 戻り値のタイムスタンプは `AFTimestampCalculation` に従う（`Auto` は Minimum / Maximum ではその値の時刻、それ以外は区間の開始時刻）
+- 非数値の PI Point で使えるのは `Count` と `PercentGood`（`AFSummaryTypes.AllForNonNumeric` の定義に合わせる。Summary のリファレンスの Remarks は `Count` のみと記載）。それ以外の種別は `Calc Failed` の Bad 値を返す
+- `TotalWithUOM`: 単位（UOM）は対象外のため `Total` と同じ値を返す（リファレンスの「入力に単位がない場合は Total と同じ」）
+- 戻り値のタイムスタンプは `AFTimestampCalculation` に従う（`Auto` は Minimum / Maximum ではその値の時刻、それ以外は区間の開始時刻。`EarliestTime` は区間の開始時刻、`MostRecentTime` は区間の終了時刻）
 
 ## 未確定の事項（実機データで検証予定）
 
 公式の文書で確認できなかったため、以下は疑似 AF SDK の独自仕様として実装し、本物の PI 環境の入出力データと照合して修正する。
 
 - 内挿する時刻の前後どちらかの記録値が Bad の場合の結果（暫定: 直前の記録値が Bad ならその Bad 値、直後の記録値だけが Bad なら直前の値を保持）
-- 時間重み付け標準偏差の具体的な計算式（暫定: 有効時間を重みとした重み付き分散の平方根。時間重み付けでの `StdDev`（標本）と `PopulationStdDev`（母集団）の違いの扱いも要検証）
-- 時間重み付けサマリーで、区間の開始時刻より前に記録値がない場合の扱い
+- 時間重み付け標準偏差の具体的な計算式（暫定: 値の時間変化（線形補間または直前値保持）に沿って時間で積分した分散の平方根。時間重み付けでは `StdDev` と `PopulationStdDev` を同じ値とする）
+- 時間重み付けサマリーで、区間の開始時刻より前に記録値がない場合の扱い（暫定: 最初の記録値までは `No Data` の Bad 値として計算から除外する。`PercentGood` が下がり、`Total` は Good の割合で補正される）
+- サマリーを計算できない場合の Bad 値（暫定: Good な値・イベントがない場合は `No Data`、標準偏差でイベントが 2 件未満の場合と非数値の PI Point で非対応の種別を要求した場合は `Calc Failed`）。Good な値がなくても `Count` は 0、時間重み付けの `PercentGood` は 0 を返し、イベント重み付けで区間にイベントがない場合の `PercentGood` は `No Data`
+- `Count` と `PercentGood` の数え方（暫定: `Count` は Good なイベント数、または Good だった時間の合計（秒））
+- イベント重み付けの `Total`（暫定: Good なイベントの値の合計）
+- サマリーの値の型と状態（暫定: 計算できた値はすべて `float` で、状態は `Good`。`PercentGood` が 100 未満でも `Questionable` にしない）
+- 区間の「開始時刻」「終了時刻」（暫定: `timeRange` の向きによらず、早い方を開始時刻、遅い方を終了時刻とする）
+- `Minimum` / `Maximum` で同じ値が複数回現れる場合のタイムスタンプ（暫定: 最も早い時刻）
+- `Summaries` の間隔が 0（時刻が進まない間隔）の場合（暫定: `InterpolatedValues` と同じく `ArgumentException`）
 - `AFValue` の `IsGood` / `Questionable` / `Substituted` と `Status` の対応（特に `Questionable` の値を `IsGood` とみなすか）
 - PI Point 名の検索で大文字・小文字を区別するか（暫定: 区別しない）。ワイルドカード検索の結果の順序（暫定: 登録順）
 - 名前リストによる `FindPIPoints` で、存在しない名前を指定した場合（暫定: 結果から除外し、例外にしない）

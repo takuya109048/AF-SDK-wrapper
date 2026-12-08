@@ -39,26 +39,34 @@ class Archive:
         index = bisect_left(self._times, time)
         return index < len(self._times) and self._times[index] == time
 
-    def interpolate(self, time: datetime) -> FakeEvent:
-        """指定時刻の内挿値。"""
-        previous = self._at_or_before(time)
-        if previous is None:
-            return FakeEvent.system_state(time, "No Data")
-        if previous.timestamp == time or not previous.is_good:
-            return FakeEvent(time, previous.value, previous.status)
-        following = self._after(time)
-        start_value = _as_number(previous.value)
-        end_value = None if following is None else _as_number(following.value)
-        if (
-            following is None
-            or self._point.effective_step
-            or not following.is_good
-            or start_value is None
-            or end_value is None
-        ):
-            return FakeEvent(time, previous.value, previous.status)
-        ratio = (time - previous.timestamp) / (following.timestamp - previous.timestamp)
-        return FakeEvent(time, start_value + (end_value - start_value) * ratio, previous.status)
+    @property
+    def is_numeric(self) -> bool:
+        return self._point.is_numeric
+
+    @property
+    def effective_step(self) -> bool:
+        return self._point.effective_step
+
+    @property
+    def events(self) -> tuple[FakeEvent, ...]:
+        """時刻順の記録値。"""
+        return self._events
+
+    def _at_or_after(self, time: datetime) -> FakeEvent | None:
+        index = bisect_left(self._times, time)
+        return self._events[index] if index < len(self._events) else None
+
+    def interpolate(self, time: datetime, step: bool | None = None) -> FakeEvent:
+        """指定時刻の内挿値。step を省略した場合は PI Point の Step 属性に従う。"""
+        effective_step = self._point.effective_step if step is None else step
+        return _between(time, self._at_or_before(time), self._after(time), effective_step)
+
+    def left_limit(self, time: datetime, step: bool) -> FakeEvent:
+        """指定時刻の直前までの値の変化を延長した値（時刻ちょうどの記録値は使わない）。
+
+        時間重み付けサマリーで、区間の終端での値を求めるために使う。
+        """
+        return _between(time, self._before(time), self._at_or_after(time), step)
 
     def recorded(
         self,
@@ -96,6 +104,28 @@ class Archive:
         if start > end:
             result.reverse()
         return result[:max_count] if max_count > 0 else result
+
+
+def _between(
+    time: datetime, previous: FakeEvent | None, following: FakeEvent | None, step: bool
+) -> FakeEvent:
+    """前後の記録値から指定時刻の値を求める。"""
+    if previous is None:
+        return FakeEvent.system_state(time, "No Data")
+    if previous.timestamp == time or not previous.is_good:
+        return FakeEvent(time, previous.value, previous.status)
+    start_value = _as_number(previous.value)
+    end_value = None if following is None else _as_number(following.value)
+    if (
+        following is None
+        or step
+        or not following.is_good
+        or start_value is None
+        or end_value is None
+    ):
+        return FakeEvent(time, previous.value, previous.status)
+    ratio = (time - previous.timestamp) / (following.timestamp - previous.timestamp)
+    return FakeEvent(time, start_value + (end_value - start_value) * ratio, previous.status)
 
 
 def _as_number(value: object) -> float | None:
