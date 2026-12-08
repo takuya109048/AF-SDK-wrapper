@@ -17,6 +17,7 @@
 | パス | 内容 |
 | --- | --- |
 | `OSIsoft/AF/{Time,Data,Asset,PI}/` | 本物と同じ名前空間の疑似クラス。公開名は本物に存在するものだけにする |
+| `System/` | .NET の `System` 名前空間の疑似（例外クラスのみ） |
 | `afsdk_fake/` | 疑似専用の API（実行環境の設定、データ投入、例外クラス）と内部実装 |
 
 - テストでは `pyproject.toml` の pytest 設定で本ディレクトリを import パスに追加する
@@ -33,7 +34,7 @@
 | `IList<T>` / `IEnumerable<T>` | `list` / イテラブル |
 | `IDictionary<K, V>` | `dict` |
 
-- `System` 名前空間の例外は、.NET の例外名と同じ名前のクラスを `afsdk_fake.exceptions` に定義して送出する（`FormatException`、`ArgumentOutOfRangeException`、`ArgumentNullException` など）。AF SDK 自身の例外（`PIException` など）は本物と同じ名前空間に置く
+- `System` 名前空間の例外は、.NET の例外名と同じ名前のクラスを `afsdk_fake.exceptions` に定義して送出する（`FormatException`、`ArgumentOutOfRangeException`、`ArgumentNullException` など）。adapters が本物と同じ `from System import ArgumentException` で捕捉できるよう、疑似の `System` 名前空間からも同じクラスを公開する（例外クラスのみ）。AF SDK 自身の例外（`PIException` など）は本物と同じ名前空間に置く
 - .NET のオーバーロードは、1 つのメソッドで引数の型により分岐して再現する。型だけでは区別できないもの（`AFTime(Int64 ticks)` と `AFTime(Double seconds)` など）は、範囲外として明示的にエラーにする
 - 時刻の精度はマイクロ秒（.NET は 100 ナノ秒）
 - 列挙型のメンバー名が Python の予約語と重なる場合（`AFSummaryTypes.None`）は、本物の pythonnet と同様に `getattr(AFSummaryTypes, "None")` で参照する
