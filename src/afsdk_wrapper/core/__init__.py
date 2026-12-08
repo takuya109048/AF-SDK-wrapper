@@ -7,9 +7,12 @@ from afsdk_wrapper.core.errors import AfsdkWrapperError, InvalidArgumentError
 from afsdk_wrapper.core.ordering import order_results
 from afsdk_wrapper.core.status import quality_from_status
 from afsdk_wrapper.core.types import (
+    AttributeInfo,
+    AttributeValue,
     BoundaryType,
     CalculationBasis,
     DigitalState,
+    ElementInfo,
     PIValue,
     PIValueData,
     PointError,
@@ -31,9 +34,12 @@ from afsdk_wrapper.core.types import (
 
 __all__ = [
     "AfsdkWrapperError",
+    "AttributeInfo",
+    "AttributeValue",
     "BoundaryType",
     "CalculationBasis",
     "DigitalState",
+    "ElementInfo",
     "InvalidArgumentError",
     "PIValue",
     "PIValueData",

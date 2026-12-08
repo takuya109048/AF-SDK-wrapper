@@ -109,6 +109,32 @@ pub struct PointValue {
     pub value: PIValue,
 }
 
+/// AF の要素の情報（`path` は完全なパス）。
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ElementInfo {
+    pub name: String,
+    pub path: String,
+    pub description: String,
+    pub has_children: bool,
+}
+
+/// AF の属性の情報（`pi_point` は PI Point データ参照のタグ名）。
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct AttributeInfo {
+    pub name: String,
+    pub path: String,
+    pub description: String,
+    pub has_children: bool,
+    pub pi_point: Option<String>,
+}
+
+/// AF の属性の値（値が null の属性では `value` が `None`）。
+#[derive(Debug, Clone, PartialEq)]
+pub struct AttributeValue {
+    pub attribute_path: String,
+    pub value: Option<PIValue>,
+}
+
 /// 1 つの PI Point の値の列。
 #[derive(Debug, Clone, PartialEq)]
 pub struct PointValues {
@@ -257,5 +283,22 @@ mod tests {
             summaries: map,
         };
         assert!(summaries.summaries.contains_key(&SummaryType::Total));
+    }
+
+    #[test]
+    fn attribute_value_may_be_null() {
+        let info = AttributeInfo {
+            name: "Flow".to_owned(),
+            path: "\\\\AF01\\Plant\\Pump01|Flow".to_owned(),
+            description: String::new(),
+            has_children: false,
+            pi_point: Some("Plant.Flow".to_owned()),
+        };
+        let empty = AttributeValue {
+            attribute_path: info.path.clone(),
+            value: None,
+        };
+        assert!(empty.value.is_none());
+        assert_eq!(info.pi_point.as_deref(), Some("Plant.Flow"));
     }
 }

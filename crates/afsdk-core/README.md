@@ -22,6 +22,9 @@
 | `PointType` | `PointType` | `Null` 〜 `Blob` |
 | `PointInfo` | `PointInfo` | `name`, `point_type`, `step` |
 | `PointValue` | `PointValue` | `point_name`, `value: PIValue` |
+| `ElementInfo` | `ElementInfo` | `name`, `path`, `description`, `has_children` |
+| `AttributeInfo` | `AttributeInfo` | `name`, `path`, `description`, `has_children`, `pi_point: Option<String>` |
+| `AttributeValue` | `AttributeValue` | `attribute_path`, `value: Option<PIValue>` |
 | `PointValues` | `PointValues` | `point_name`, `values: Vec<PIValue>` |
 | `SummaryType` | `SummaryType` | `Ord` を実装し `BTreeMap` / `BTreeSet` のキーに使える |
 | `PointSummaries` | `PointSummaries` | `point_name`, `summaries: BTreeMap<SummaryType, Vec<PIValue>>` |

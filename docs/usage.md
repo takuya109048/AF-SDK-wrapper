@@ -208,6 +208,58 @@ Plant.Broken DATA_ERROR archive is offline
 Plant.Missing NOT_FOUND PI Point not found: Plant.Missing
 ```
 
+## AF の要素・属性を読み取る
+
+AF データベースの要素・属性の階層は `AFClient` で読み取る。`AFClient.connect(system_name, database_name)` で接続し（省略すると既定の PI System・既定の AF データベース）、パスは AF データベースからの相対パスで指定する。要素は `\` で区切り、属性は要素のパスに `|` で続ける。
+
+疑似 AF SDK では、AF の階層を次のように登録する（PI Point データ参照は、前に登録した疑似 PI Server の PI Point を参照する）。
+
+```python
+from afsdk_fake.assets import (
+    FakeAttribute,
+    FakeDatabase,
+    FakeElement,
+    PIPointReference,
+    register_pi_system,
+)
+
+pump = FakeElement(
+    "Pump01",
+    attributes=(
+        FakeAttribute("Flow", pi_point=PIPointReference("PIDA01", "Plant.Flow")),
+        FakeAttribute("Model", value="P-100"),
+    ),
+)
+area = FakeElement("Area1", elements=(pump,))
+register_pi_system("AF01", (FakeDatabase("Plant", elements=(area,)),), default=True)
+```
+
+```python
+from afsdk_wrapper.adapters.af_client import AFClient
+
+af = AFClient.connect()
+print(af.database_path)
+for element in af.elements("Area1"):
+    print(element.name, element.path)
+for attribute in af.attributes("Area1\\Pump01"):
+    print(attribute.name, attribute.pi_point)
+
+flow = af.attribute_value("Area1\\Pump01|Flow")
+print(flow.value.value if flow.value is not None else None)
+```
+
+```text
+\\AF01\Plant
+Pump01 \\AF01\Plant\Area1\Pump01
+Flow Plant.Flow
+Model None
+28.0
+```
+
+- PI Point データ参照の属性の値は、その PI Point のスナップショット（現在値）。`AttributeInfo.pi_point` のタグ名を `PIClient` に渡せば、同じ PI Point の時系列データを取得できる
+- 値が `null` の属性では `AttributeValue.value` が `None` になる
+- 要素・属性が見つからなければ `AssetNotFoundError`
+
 ## 時刻の指定
 
 - タイムゾーン付きの `datetime`、または PI 時刻文字列（`"*"`、`"*-1d"`、`"T+8h"`、`"Y"` など）。文字列の解釈は AF SDK に任せる
