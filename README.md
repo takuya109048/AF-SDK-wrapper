@@ -2,7 +2,7 @@
 
 AVEVA PI AF SDK を Python から扱うためのラッパーライブラリ。
 
-> ステータス: 初期設計段階（実装・パッケージ構成は未整備）
+> ステータス: 初期開発段階（パッケージの雛形のみ。機能は未実装）
 
 ## 概要
 
@@ -22,6 +22,18 @@ AF SDK (.NET) ── pythonnet ── adapters/（Python：接続・データ取
 
 - `core/` は AF SDK の型に依存せず、独自のデータ型のみを扱う
 - 開発・テスト時は adapters の接続先を疑似 AF SDK に差し替える
+
+## パッケージ構成
+
+| パス | 内容 |
+| --- | --- |
+| `src/afsdk_wrapper/core/` | 計算処理（純粋なドメインロジック、Rust 移行対象） |
+| `src/afsdk_wrapper/adapters/` | AF SDK との連携（I/O 層） |
+| `fakes/afsdk/` | 疑似 AF SDK（開発・テスト用） |
+| `tests/` | 仕様テスト、`tests/fixtures/` に言語非依存のテストデータ |
+
+- import 名: `afsdk_wrapper`（配布名: `afsdk-wrapper`）
+- Python 3.12 以上
 
 ## ドキュメント
 

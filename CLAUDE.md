@@ -40,8 +40,8 @@ python -m mypy src/
 ```
 
 ## アーキテクチャと境界（Rust 移行前提）
-- `src/<package>/core/`: 純粋なドメインロジック・アルゴリズム（I/O・外部依存禁止、Rust 移植の最優先対象）
-- `src/<package>/adapters/`: ファイル・ネットワーク・CLI 等の薄い I/O 層
+- `src/afsdk_wrapper/core/`: 純粋なドメインロジック・アルゴリズム（I/O・外部依存禁止、Rust 移植の最優先対象）
+- `src/afsdk_wrapper/adapters/`: ファイル・ネットワーク・CLI 等の薄い I/O 層
 - `tests/`: 公開インターフェース経由の仕様テスト、および `tests/fixtures/` に言語非依存の入出力テストデータを配置
 - `core/` から `adapters/` へのインポートは禁止し、層間の受け渡しは明示的なデータ型のみで行う
 
