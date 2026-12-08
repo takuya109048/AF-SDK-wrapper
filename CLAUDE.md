@@ -38,7 +38,7 @@ python -m ruff check --fix .
 python -m ruff format .
 
 # 型チェック
-python -m mypy src/ fakes/afsdk/
+python -m mypy src/ fakes/afsdk/ scripts/
 ```
 
 ## アーキテクチャと境界（Rust 移行前提）
@@ -61,7 +61,7 @@ python -m mypy src/ fakes/afsdk/
 - バグ修正時は、先にバグを再現する失敗テストを書いてから修正する
 - 単体テストでは外部ネットワークや実ファイルに依存させず、`tmp_path` や `monkeypatch` で分離する
 - 既存テストが失敗した場合、仕様変更でない限りテスト側を緩めず実装を修正する
-- PR 作成前に `python -m pytest`・`python -m ruff check .`・`python -m ruff format --check .`・`python -m mypy src/ fakes/afsdk/` がすべて通ることを確認する
+- PR 作成前に `python -m pytest`・`python -m ruff check .`・`python -m ruff format --check .`・`python -m mypy src/ fakes/afsdk/ scripts/` がすべて通ることを確認する
 
 ## Git・PR・リリース運用
 - ブランチ: GitHub Flow（`main` への直接コミット禁止）。作業開始前に `feat/`・`fix/`・`refactor/`・`docs/`・`chore/` でブランチを切る
