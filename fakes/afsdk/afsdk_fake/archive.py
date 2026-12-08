@@ -7,7 +7,7 @@
 from bisect import bisect_left, bisect_right
 from datetime import datetime, timedelta
 
-from OSIsoft.AF.Data import AFBoundaryType
+from OSIsoft.AF.Data import AFBoundaryType, AFRetrievalMode
 
 from afsdk_fake.exceptions import ArgumentException, ArgumentOutOfRangeException
 from afsdk_fake.model import FakeEvent, FakePoint
@@ -55,6 +55,33 @@ class Archive:
     def _at_or_after(self, time: datetime) -> FakeEvent | None:
         index = bisect_left(self._times, time)
         return self._events[index] if index < len(self._events) else None
+
+    def _exact(self, time: datetime) -> FakeEvent | None:
+        index = bisect_left(self._times, time)
+        if index < len(self._times) and self._times[index] == time:
+            return self._events[index]
+        return None
+
+    def current_value(self, now: datetime) -> FakeEvent:
+        """現在時刻以前の最新記録値。記録値がなければ now の No Data。"""
+        found = self._at_or_before(now)
+        return found if found is not None else FakeEvent.system_state(now, "No Data")
+
+    def recorded_value(self, time: datetime, mode: AFRetrievalMode) -> FakeEvent:
+        """AFRetrievalMode に従う単一記録値。該当しなければ指定時刻の No Data。"""
+        if mode in (AFRetrievalMode.Auto, AFRetrievalMode.AtOrBefore):
+            found = self._at_or_before(time)
+        elif mode == AFRetrievalMode.Before:
+            found = self._before(time)
+        elif mode == AFRetrievalMode.AtOrAfter:
+            found = self._at_or_after(time)
+        elif mode == AFRetrievalMode.After:
+            found = self._after(time)
+        elif mode == AFRetrievalMode.Exact:
+            found = self._exact(time)
+        else:
+            raise ArgumentException(f"unsupported AFRetrievalMode: {mode}")
+        return found if found is not None else FakeEvent.system_state(time, "No Data")
 
     def interpolate(self, time: datetime, step: bool | None = None) -> FakeEvent:
         """指定時刻の内挿値。step を省略した場合は PI Point の Step 属性に従う。"""

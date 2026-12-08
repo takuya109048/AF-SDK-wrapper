@@ -2,11 +2,17 @@
 
 use std::collections::HashMap;
 
-use crate::types::{PointError, PointErrorKind, PointSummaries, PointValues};
+use crate::types::{PointError, PointErrorKind, PointSummaries, PointValue, PointValues};
 
 /// タグ名を持つ一括取得の成功結果。
 pub trait HasPointName {
     fn point_name(&self) -> &str;
+}
+
+impl HasPointName for PointValue {
+    fn point_name(&self) -> &str {
+        &self.point_name
+    }
 }
 
 impl HasPointName for PointValues {

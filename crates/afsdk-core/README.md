@@ -21,13 +21,14 @@
 | `PIValue` | `PIValue` | `timestamp: UtcTimestamp`, `value`, `quality`, `substituted`, `annotated`。`PIValue::new` は既定値（`Good`, `false`, `false`）を設定 |
 | `PointType` | `PointType` | `Null` 〜 `Blob` |
 | `PointInfo` | `PointInfo` | `name`, `point_type`, `step` |
+| `PointValue` | `PointValue` | `point_name`, `value: PIValue` |
 | `PointValues` | `PointValues` | `point_name`, `values: Vec<PIValue>` |
 | `SummaryType` | `SummaryType` | `Ord` を実装し `BTreeMap` / `BTreeSet` のキーに使える |
 | `PointSummaries` | `PointSummaries` | `point_name`, `summaries: BTreeMap<SummaryType, Vec<PIValue>>` |
 | `PointErrorKind` | `PointErrorKind` | `NotFound` / `DataError` |
 | `PointError` | `PointError` | `point_name`, `kind`, `message` |
-| `ValuesResult` / `SummariesResult` | `ValuesResult` / `SummariesResult` | `Result<PointValues, PointError>` / `Result<PointSummaries, PointError>` |
-| `CalculationBasis` / `TimestampCalculation` / `BoundaryType` | 同名 `Enum` | メンバー構成は Python 版と同一 |
+| `ValueResult` / `ValuesResult` / `SummariesResult` | 同名型エイリアス | `Result<PointValue, PointError>` / `Result<PointValues, PointError>` / `Result<PointSummaries, PointError>` |
+| `CalculationBasis` / `TimestampCalculation` / `BoundaryType` / `RetrievalMode` | 同名 `Enum` | メンバー構成は Python 版と同一 |
 | `CoreError` | `AfsdkWrapperError` / `InvalidArgumentError` | `InvalidArgument(String)` |
 
 ## 実装済みの純粋関数

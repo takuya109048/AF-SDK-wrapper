@@ -102,6 +102,13 @@ pub struct PointInfo {
     pub step: bool,
 }
 
+/// 1 つの PI Point の単一値。
+#[derive(Debug, Clone, PartialEq)]
+pub struct PointValue {
+    pub point_name: String,
+    pub value: PIValue,
+}
+
 /// 1 つの PI Point の値の列。
 #[derive(Debug, Clone, PartialEq)]
 pub struct PointValues {
@@ -145,6 +152,9 @@ pub struct PointError {
     pub message: String,
 }
 
+/// 単一値の取得結果（Python 版の `PointValue | PointError` に対応）。
+pub type ValueResult = Result<PointValue, PointError>;
+
 /// 値の取得結果（Python 版の `PointValues | PointError` に対応）。
 pub type ValuesResult = Result<PointValues, PointError>;
 
@@ -177,6 +187,17 @@ pub enum BoundaryType {
     Inside,
     Outside,
     Interpolated,
+}
+
+/// 単一記録値の取得モード（AF SDK の `AFRetrievalMode` に対応）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RetrievalMode {
+    Auto,
+    AtOrBefore,
+    AtOrAfter,
+    Exact,
+    Before,
+    After,
 }
 
 #[cfg(test)]

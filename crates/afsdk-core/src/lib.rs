@@ -13,6 +13,7 @@ pub use ordering::{HasPointName, order_results};
 pub use status::quality_from_status;
 pub use types::{
     BoundaryType, CalculationBasis, DigitalState, PIValue, PIValueData, PointError, PointErrorKind,
-    PointInfo, PointSummaries, PointType, PointValues, Quality, StatusFlags, SummariesResult,
-    SummaryType, TimestampCalculation, UtcTimestamp, ValuesResult,
+    PointInfo, PointSummaries, PointType, PointValue, PointValues, Quality, RetrievalMode,
+    StatusFlags, SummariesResult, SummaryType, TimestampCalculation, UtcTimestamp, ValueResult,
+    ValuesResult,
 };

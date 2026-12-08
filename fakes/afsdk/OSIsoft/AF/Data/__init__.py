@@ -49,4 +49,19 @@ class AFBoundaryType(IntEnum):
     Interpolated = 2
 
 
-__all__ = ["AFBoundaryType", "AFCalculationBasis", "AFSummaryTypes", "AFTimestampCalculation"]
+class AFRetrievalMode(IntEnum):
+    Auto = 0
+    AtOrBefore = 1
+    AtOrAfter = 2
+    Exact = 4
+    Before = 6
+    After = 7
+
+
+__all__ = [
+    "AFBoundaryType",
+    "AFCalculationBasis",
+    "AFRetrievalMode",
+    "AFSummaryTypes",
+    "AFTimestampCalculation",
+]

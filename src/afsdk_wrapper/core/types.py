@@ -80,6 +80,14 @@ class PointInfo:
 
 
 @dataclass(frozen=True)
+class PointValue:
+    """1 つの PI Point の単一値。"""
+
+    point_name: str
+    value: PIValue
+
+
+@dataclass(frozen=True)
 class PointValues:
     """1 つの PI Point の値の列。"""
 
@@ -125,6 +133,9 @@ class PointError:
     message: str
 
 
+ValueResult = PointValue | PointError
+"""単一値の取得結果（Rust の Result<PointValue, PointError>）。"""
+
 ValuesResult = PointValues | PointError
 """値の取得結果（Rust の Result<PointValues, PointError>）。"""
 
@@ -158,3 +169,14 @@ class BoundaryType(Enum):
     INSIDE = "inside"
     OUTSIDE = "outside"
     INTERPOLATED = "interpolated"
+
+
+class RetrievalMode(Enum):
+    """単一記録値の取得モード（AF SDK の AFRetrievalMode に対応）。"""
+
+    AUTO = "auto"
+    AT_OR_BEFORE = "at_or_before"
+    AT_OR_AFTER = "at_or_after"
+    EXACT = "exact"
+    BEFORE = "before"
+    AFTER = "after"

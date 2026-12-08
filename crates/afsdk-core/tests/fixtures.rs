@@ -5,8 +5,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use afsdk_core::{
-    PointError, PointErrorKind, PointSummaries, PointValues, Quality, StatusFlags, order_results,
-    quality_from_status,
+    PIValue, PIValueData, PointError, PointErrorKind, PointSummaries, PointValue, PointValues,
+    Quality, StatusFlags, UtcTimestamp, order_results, quality_from_status,
 };
 use serde::Deserialize;
 
@@ -185,6 +185,53 @@ fn order_results_summaries_matches_shared_fixtures() {
             .map(|item| match item {
                 Ok(summaries) => OrderEntry {
                     point_name: summaries.point_name,
+                    result: "values".to_owned(),
+                },
+                Err(error) => OrderEntry {
+                    point_name: error.point_name,
+                    result: error_kind_str(error.kind).to_owned(),
+                },
+            })
+            .collect();
+
+        assert_eq!(described, case.expected, "mismatch in case '{}'", case.name);
+    }
+}
+
+#[test]
+fn order_results_value_matches_shared_fixtures() {
+    let content = fs::read_to_string(fixture_path("order_results"))
+        .expect("order_results.json must be readable");
+    let fixture: FixtureFile<OrderCase> =
+        serde_json::from_str(&content).expect("order_results.json must be valid JSON");
+
+    for case in fixture.cases {
+        let results: Vec<Result<PointValue, PointError>> = case
+            .input
+            .results
+            .iter()
+            .map(|entry| {
+                if entry.result == "values" {
+                    Ok(PointValue {
+                        point_name: entry.point_name.clone(),
+                        value: PIValue::new(UtcTimestamp::from_micros(0), PIValueData::Float(0.0)),
+                    })
+                } else {
+                    Err(PointError {
+                        point_name: entry.point_name.clone(),
+                        kind: parse_error_kind(&entry.result),
+                        message: "error".to_owned(),
+                    })
+                }
+            })
+            .collect();
+
+        let ordered = order_results(&case.input.requested, &results);
+        let described: Vec<OrderEntry> = ordered
+            .into_iter()
+            .map(|item| match item {
+                Ok(value) => OrderEntry {
+                    point_name: value.point_name,
                     result: "values".to_owned(),
                 },
                 Err(error) => OrderEntry {
