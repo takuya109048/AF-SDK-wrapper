@@ -22,8 +22,10 @@ from afsdk_wrapper.core import (
     PointInfo,
     PointSummaries,
     PointType,
+    PointValue,
     PointValues,
     Quality,
+    RetrievalMode,
     SummaryType,
     TimestampCalculation,
 )
@@ -131,6 +133,30 @@ class TestRecordedValues:
         with pytest.raises(InvalidArgumentError):
             client.recorded_values("Plant.Flow", "not a time", "*")
 
+    def test_by_count_single_and_bulk(self, client: PIClient) -> None:
+        single = client.recorded_values_by_count("Plant.Flow", t(4), 2, forward=False)
+        assert single == PointValues("Plant.Flow", (good(4, 40.0), good(2, 20.0)))
+
+        bulk = client.recorded_values_by_count(
+            ["Plant.Valve", "Missing", "Plant.Broken", "Plant.Flow"],
+            t(1),
+            2,
+            boundary=BoundaryType.INTERPOLATED,
+        )
+        assert bulk == (
+            PointValues("Plant.Valve", (good(1, 1),)),
+            PointError("Missing", PointErrorKind.NOT_FOUND, "PI Point not found: Missing"),
+            PointError("Plant.Broken", PointErrorKind.DATA_ERROR, "archive is offline"),
+            PointValues("Plant.Flow", (good(1, 10.0), good(2, 20.0))),
+        )
+
+    @pytest.mark.parametrize("count", [0, -1])
+    def test_by_count_non_positive(self, client: PIClient, count: int) -> None:
+        with pytest.raises(InvalidArgumentError):
+            client.recorded_values_by_count("Plant.Flow", t(1), count)
+        with pytest.raises(InvalidArgumentError):
+            client.recorded_values_by_count(["Missing"], t(1), count)
+
 
 class TestInterpolated:
     def test_interpolated_values(self, client: PIClient) -> None:
@@ -146,6 +172,26 @@ class TestInterpolated:
     def test_zero_interval(self, client: PIClient) -> None:
         with pytest.raises(InvalidArgumentError):
             client.interpolated_values(["Plant.Flow"], t(1), t(3), "0s")
+
+    def test_by_count_single_and_bulk(self, client: PIClient) -> None:
+        single = client.interpolated_values_by_count("Plant.Flow", t(1), t(4), 4)
+        assert [v.value for v in single.values] == [10.0, 20.0, 30.0, 40.0]
+
+        valve, missing, broken = client.interpolated_values_by_count(
+            ["Plant.Valve", "Missing", "Plant.Broken"], t(1), t(3), 3
+        )
+        assert isinstance(valve, PointValues) and [v.value for v in valve.values] == [1, 1, 1]
+        assert missing == PointError(
+            "Missing", PointErrorKind.NOT_FOUND, "PI Point not found: Missing"
+        )
+        assert broken == PointError("Plant.Broken", PointErrorKind.DATA_ERROR, "archive is offline")
+
+    @pytest.mark.parametrize("count", [0, -1])
+    def test_by_count_non_positive(self, client: PIClient, count: int) -> None:
+        with pytest.raises(InvalidArgumentError):
+            client.interpolated_values_by_count("Plant.Flow", t(1), t(4), count)
+        with pytest.raises(InvalidArgumentError):
+            client.interpolated_values_by_count(["Missing"], t(1), t(4), count)
 
     def test_at_times(self, client: PIClient) -> None:
         result = client.interpolated_values_at_times("Plant.Flow", [t(3), "2026-01-01T01:30:00Z"])
@@ -200,3 +246,58 @@ class TestSummaries:
     def test_empty_summary_types(self, client: PIClient) -> None:
         with pytest.raises(InvalidArgumentError):
             client.summary("Plant.Flow", t(1), t(3), set())
+
+
+class TestSingleValues:
+    def test_current_value_single_and_bulk(self, client: PIClient) -> None:
+        with set_environment(now=t(3)):
+            assert client.current_value("plant.flow") == PointValue("Plant.Flow", good(2, 20.0))
+            results = client.current_value(["Plant.Valve", "Missing", "Plant.Broken", "Plant.Flow"])
+        assert results == (
+            PointValue("Plant.Valve", good(1, 1)),
+            PointError("Missing", PointErrorKind.NOT_FOUND, "PI Point not found: Missing"),
+            PointError("Plant.Broken", PointErrorKind.DATA_ERROR, "archive is offline"),
+            PointValue("Plant.Flow", good(2, 20.0)),
+        )
+
+    def test_recorded_value_single_and_bulk(self, client: PIClient) -> None:
+        assert client.recorded_value("Plant.Flow", t(2), RetrievalMode.BEFORE) == PointValue(
+            "Plant.Flow", good(1, 10.0)
+        )
+        assert client.recorded_value("Plant.Flow", t(2), RetrievalMode.AFTER) == PointValue(
+            "Plant.Flow", good(4, 40.0)
+        )
+        missing_exact = client.recorded_value("Plant.Flow", t(3), RetrievalMode.EXACT)
+        assert missing_exact == PointValue(
+            "Plant.Flow", PIValue(t(3), DigitalState("No Data", 248), Quality.BAD)
+        )
+
+        valve, broken, missing = client.recorded_value(
+            ["Plant.Valve", "Plant.Broken", "Missing"], t(2), RetrievalMode.AT_OR_BEFORE
+        )
+        assert valve == PointValue("Plant.Valve", good(1, 1))
+        assert broken == PointError("Plant.Broken", PointErrorKind.DATA_ERROR, "archive is offline")
+        assert missing == PointError(
+            "Missing", PointErrorKind.NOT_FOUND, "PI Point not found: Missing"
+        )
+
+    def test_interpolated_value_single_and_bulk(self, client: PIClient) -> None:
+        assert client.interpolated_value("Plant.Flow", "2026-01-01T01:30:00Z") == PointValue(
+            "Plant.Flow", PIValue(datetime(2026, 1, 1, 1, 30, tzinfo=UTC), 15.0)
+        )
+        flow, valve, broken = client.interpolated_value(
+            ["Plant.Flow", "Plant.Valve", "Plant.Broken"], t(3)
+        )
+        assert flow == PointValue("Plant.Flow", good(3, 30.0))
+        assert valve == PointValue("Plant.Valve", good(3, 1))
+        assert broken == PointError("Plant.Broken", PointErrorKind.DATA_ERROR, "archive is offline")
+
+    def test_single_value_errors(self, client: PIClient) -> None:
+        with pytest.raises(PointNotFoundError):
+            client.current_value("Missing")
+        with pytest.raises(PointDataError, match="archive is offline"):
+            client.current_value("Plant.Broken")
+        with pytest.raises(InvalidArgumentError):
+            client.recorded_value("Plant.Flow", datetime(2026, 1, 1))
+        with pytest.raises(InvalidArgumentError):
+            client.interpolated_value("Plant.Flow", "not a time")

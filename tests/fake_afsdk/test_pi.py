@@ -11,7 +11,7 @@ from afsdk_fake.exceptions import (
 )
 from afsdk_fake.server import FakeEvent, FakePoint, register_server
 from OSIsoft.AF.Asset import AFEnumerationValue, AFValues, AFValueStatus
-from OSIsoft.AF.Data import AFBoundaryType
+from OSIsoft.AF.Data import AFBoundaryType, AFRetrievalMode
 from OSIsoft.AF.PI import PIException, PIPoint, PIPointType, PIServer, PIServers
 from OSIsoft.AF.Time import AFTime, AFTimeRange, AFTimeSpan
 from System.Collections.Generic import List
@@ -413,3 +413,181 @@ class TestInterpolatedValuesAtTimes:
     def test_filter_expression_is_not_supported(self, server: PIServer) -> None:
         with pytest.raises(FakeNotSupportedError):
             find(server, "Plant.Flow").InterpolatedValuesAtTimes(List([AFTime(t(1))]), "x", False)
+
+
+class TestRecordedValuesByCount:
+    def by_count(
+        self,
+        server: PIServer,
+        start: datetime,
+        count: int,
+        forward: bool = True,
+        boundary: AFBoundaryType = AFBoundaryType.Inside,
+    ) -> list[tuple[datetime, object, AFValueStatus]]:
+        values = find(server, "Plant.Flow").RecordedValuesByCount(
+            AFTime(start), count, forward, boundary, None, False
+        )
+        return snapshot(values)
+
+    def test_forward_and_backward_inside(self, server: PIServer) -> None:
+        assert self.by_count(server, t(1), 2, forward=True) == [
+            (t(1), 10.0, GOOD),
+            (t(2), 20.0, GOOD),
+        ]
+        assert self.by_count(server, t(4), 2, forward=False) == [
+            (t(4), 40.0, GOOD),
+            (t(2), 20.0, GOOD),
+        ]
+        assert self.by_count(server, t(5), 5, forward=True) == []
+        assert self.by_count(server, t(0), 5, forward=False) == []
+
+    def test_outside_and_interpolated_boundaries(self, server: PIServer) -> None:
+        assert self.by_count(server, t(1, 30), 2, True, AFBoundaryType.Outside) == [
+            (t(1), 10.0, GOOD),
+            (t(2), 20.0, GOOD),
+        ]
+        assert self.by_count(server, t(1, 30), 2, False, AFBoundaryType.Outside) == [
+            (t(2), 20.0, GOOD),
+            (t(1), 10.0, GOOD),
+        ]
+        assert self.by_count(server, t(1, 30), 2, True, AFBoundaryType.Interpolated) == [
+            (t(1, 30), 15.0, GOOD),
+            (t(2), 20.0, GOOD),
+        ]
+        assert self.by_count(server, t(1, 30), 2, False, AFBoundaryType.Interpolated) == [
+            (t(1, 30), 15.0, GOOD),
+            (t(1), 10.0, GOOD),
+        ]
+        # 開始時刻ちょうどに記録値がある場合は外側の値・内挿値を追加しない
+        assert self.by_count(server, t(2), 2, True, AFBoundaryType.Outside) == [
+            (t(2), 20.0, GOOD),
+            (t(4), 40.0, GOOD),
+        ]
+        assert self.by_count(server, t(2), 2, False, AFBoundaryType.Interpolated) == [
+            (t(2), 20.0, GOOD),
+            (t(1), 10.0, GOOD),
+        ]
+
+    @pytest.mark.parametrize("count", [0, -1])
+    def test_non_positive_count_raises(self, server: PIServer, count: int) -> None:
+        with pytest.raises(ArgumentException):
+            self.by_count(server, t(1), count)
+
+    def test_filter_expression_is_not_supported(self, server: PIServer) -> None:
+        with pytest.raises(FakeNotSupportedError):
+            find(server, "Plant.Flow").RecordedValuesByCount(
+                AFTime(t(1)), 2, True, AFBoundaryType.Inside, "'Plant.Flow' > 0", False
+            )
+
+    def test_values_are_linked_to_point(self, server: PIServer) -> None:
+        point = find(server, "Plant.Flow")
+        values = point.RecordedValuesByCount(
+            AFTime(t(1)), 2, True, AFBoundaryType.Inside, "", False
+        )
+        assert values.PIPoint == point
+        assert all(value.PIPoint == point for value in values)
+
+
+class TestInterpolatedValuesByCount:
+    def by_count(
+        self, server: PIServer, start: datetime, end: datetime, count: int
+    ) -> list[tuple[datetime, object, AFValueStatus]]:
+        values = find(server, "Plant.Flow").InterpolatedValuesByCount(
+            time_range(start, end), count, None, False
+        )
+        return snapshot(values)
+
+    def test_evenly_spaced_ascending_and_descending(self, server: PIServer) -> None:
+        assert self.by_count(server, t(1), t(4), 4) == [
+            (t(1), 10.0, GOOD),
+            (t(2), 20.0, GOOD),
+            (t(3), 30.0, GOOD),
+            (t(4), 40.0, GOOD),
+        ]
+        assert self.by_count(server, t(4), t(1), 4) == [
+            (t(4), 40.0, GOOD),
+            (t(3), 30.0, GOOD),
+            (t(2), 20.0, GOOD),
+            (t(1), 10.0, GOOD),
+        ]
+
+    def test_single_value_and_zero_span(self, server: PIServer) -> None:
+        assert self.by_count(server, t(1, 30), t(4), 1) == [(t(1, 30), 15.0, GOOD)]
+        assert self.by_count(server, t(2), t(2), 3) == [
+            (t(2), 20.0, GOOD),
+            (t(2), 20.0, GOOD),
+            (t(2), 20.0, GOOD),
+        ]
+
+    @pytest.mark.parametrize("count", [0, -2])
+    def test_non_positive_count_raises(self, server: PIServer, count: int) -> None:
+        with pytest.raises(ArgumentException):
+            self.by_count(server, t(1), t(4), count)
+
+    def test_filter_expression_is_not_supported(self, server: PIServer) -> None:
+        with pytest.raises(FakeNotSupportedError):
+            find(server, "Plant.Flow").InterpolatedValuesByCount(
+                time_range(t(1), t(4)), 3, "'Plant.Flow' > 0", False
+            )
+
+    def test_values_are_linked_to_point(self, server: PIServer) -> None:
+        point = find(server, "Plant.Flow")
+        values = point.InterpolatedValuesByCount(time_range(t(1), t(2)), 2, "", False)
+        assert values.PIPoint == point
+        assert all(value.PIPoint == point for value in values)
+
+
+class TestCurrentValue:
+    def test_returns_latest_event_at_or_before_now(self, server: PIServer) -> None:
+        point = find(server, "Plant.Flow")
+        with set_environment(now=t(3)):
+            value = point.CurrentValue()
+        assert value.Timestamp == AFTime(t(2))
+        assert (value.Value, value.Status) == (20.0, GOOD)
+        assert value.PIPoint == point
+
+    def test_no_data_when_no_event_before_now(self, server: PIServer) -> None:
+        point = find(server, "Plant.Flow")
+        with set_environment(now=t(0)):
+            value = point.CurrentValue()
+        assert value.Timestamp == AFTime(t(0))
+        assert (value.Value, value.Status) == (NO_DATA, BAD)
+
+
+class TestRecordedValue:
+    def test_retrieval_mode_values_match_reference(self) -> None:
+        assert [int(mode) for mode in AFRetrievalMode] == [0, 1, 2, 4, 6, 7]
+
+    @pytest.mark.parametrize(
+        ("time", "mode", "expected_time", "expected_value", "expected_status"),
+        [
+            (t(2), AFRetrievalMode.Auto, t(2), 20.0, GOOD),
+            (t(2, 30), AFRetrievalMode.Auto, t(2), 20.0, GOOD),
+            (t(2), AFRetrievalMode.AtOrBefore, t(2), 20.0, GOOD),
+            (t(2, 30), AFRetrievalMode.AtOrBefore, t(2), 20.0, GOOD),
+            (t(2), AFRetrievalMode.Before, t(1), 10.0, GOOD),
+            (t(2, 30), AFRetrievalMode.Before, t(2), 20.0, GOOD),
+            (t(2), AFRetrievalMode.AtOrAfter, t(2), 20.0, GOOD),
+            (t(2, 30), AFRetrievalMode.AtOrAfter, t(4), 40.0, GOOD),
+            (t(2), AFRetrievalMode.After, t(4), 40.0, GOOD),
+            (t(2, 30), AFRetrievalMode.After, t(4), 40.0, GOOD),
+            (t(2), AFRetrievalMode.Exact, t(2), 20.0, GOOD),
+            (t(2, 30), AFRetrievalMode.Exact, t(2, 30), NO_DATA, BAD),
+            (t(0), AFRetrievalMode.AtOrBefore, t(0), NO_DATA, BAD),
+            (t(5), AFRetrievalMode.AtOrAfter, t(5), NO_DATA, BAD),
+        ],
+    )
+    def test_modes(
+        self,
+        server: PIServer,
+        time: datetime,
+        mode: AFRetrievalMode,
+        expected_time: datetime,
+        expected_value: object,
+        expected_status: AFValueStatus,
+    ) -> None:
+        point = find(server, "Plant.Flow")
+        value = point.RecordedValue(AFTime(time), mode)
+        assert value.Timestamp == AFTime(expected_time)
+        assert (value.Value, value.Status) == (expected_value, expected_status)
+        assert value.PIPoint == point

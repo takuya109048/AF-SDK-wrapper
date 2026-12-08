@@ -51,10 +51,17 @@ python -m ruff format .
 
 # 型チェック
 python -m mypy src/ fakes/afsdk/
+
+# Rust（crates/）
+cargo test
+cargo clippy --all-targets -- -D warnings
+cargo fmt --check
 ```
 
 ## アーキテクチャと境界（Rust 移行前提）
-- `src/afsdk_wrapper/core/`: 純粋なドメインロジック・アルゴリズム（I/O・外部依存禁止、Rust 移植の最優先対象）
+- `src/afsdk_wrapper/core/`: 純粋なドメインロジック・データ型の公開インターフェース（I/O・外部依存禁止、移行済み関数は `afsdk_wrapper._rust` へ委譲）
+- `crates/afsdk-core/`: `core` の純粋な Rust 実装（I/O・ランタイム外部依存禁止）
+- `crates/afsdk-python/`: `afsdk-core` を `afsdk_wrapper._rust` として公開する薄い PyO3 バインディング層（ドメインロジックを持たない）
 - `src/afsdk_wrapper/adapters/`: ファイル・ネットワーク・CLI 等の薄い I/O 層
 - `tests/`: 公開インターフェース経由の仕様テスト、および `tests/fixtures/` に言語非依存の入出力テストデータを配置
 - `core/` から `adapters/` へのインポートは禁止し、層間の受け渡しは明示的なデータ型のみで行う
@@ -73,7 +80,7 @@ python -m mypy src/ fakes/afsdk/
 - バグ修正時は、先にバグを再現する失敗テストを書いてから修正する
 - 単体テストでは外部ネットワークや実ファイルに依存させず、`tmp_path` や `monkeypatch` で分離する
 - 既存テストが失敗した場合、仕様変更でない限りテスト側を緩めず実装を修正する
-- PR 作成前に `python -m pytest`・`python -m ruff check .`・`python -m ruff format --check .`・`python -m mypy src/ fakes/afsdk/` がすべて通ることを確認する
+- PR 作成前に `python -m pytest`・`python -m ruff check .`・`python -m ruff format --check .`・`python -m mypy src/ fakes/afsdk/`・`cargo test`・`cargo clippy --all-targets -- -D warnings`・`cargo fmt --check` がすべて通ることを確認する
 
 ## Git・PR・リリース運用
 - ブランチ: GitHub Flow（`main` への直接コミット禁止）。作業開始前に `feat/`・`fix/`・`refactor/`・`docs/`・`chore/` でブランチを切る
@@ -84,4 +91,5 @@ python -m mypy src/ fakes/afsdk/
 ## 注意点（Gotchas）
 - グローバルの Python 環境には `pip install` しないこと（必ず `.venv` 内で実行）
 - 依存関係を追加したら `pyproject.toml` も同時に更新すること
+- `CLAUDE.md` を更新する際は `AGENTS.md` も同様に更新すること（逆も同様。ツール固有の記述を除き内容を同期させる）
 - Python 固有の表現に依存し Rust 化が困難になる設計に気づいた場合は、実装前に指摘・提案すること

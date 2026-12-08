@@ -1,0 +1,246 @@
+//! `tests/fixtures/core/` の言語非依存 JSON による等価性検証テスト。
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use afsdk_core::{
+    PIValue, PIValueData, PointError, PointErrorKind, PointSummaries, PointValue, PointValues,
+    Quality, StatusFlags, UtcTimestamp, order_results, quality_from_status,
+};
+use serde::Deserialize;
+
+fn fixture_path(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/fixtures/core")
+        .join(format!("{name}.json"))
+}
+
+#[derive(Deserialize)]
+struct FixtureFile<T> {
+    cases: Vec<T>,
+}
+
+#[derive(Deserialize)]
+struct QualityCase {
+    name: String,
+    input: QualityInput,
+    expected: QualityExpected,
+}
+
+#[derive(Deserialize)]
+struct QualityInput {
+    status: i64,
+}
+
+#[derive(Deserialize)]
+struct QualityExpected {
+    quality: String,
+    substituted: bool,
+    annotated: bool,
+}
+
+fn parse_quality(value: &str) -> Quality {
+    match value {
+        "good" => Quality::Good,
+        "questionable" => Quality::Questionable,
+        "bad" => Quality::Bad,
+        other => panic!("unexpected quality in fixture: {other}"),
+    }
+}
+
+#[test]
+fn quality_from_status_matches_shared_fixtures() {
+    let content = fs::read_to_string(fixture_path("quality_from_status"))
+        .expect("quality_from_status.json must be readable");
+    let fixture: FixtureFile<QualityCase> =
+        serde_json::from_str(&content).expect("quality_from_status.json must be valid JSON");
+    assert!(!fixture.cases.is_empty(), "fixture cases must not be empty");
+
+    for case in fixture.cases {
+        let actual = quality_from_status(case.input.status)
+            .unwrap_or_else(|err| panic!("case '{}' failed unexpectedly: {err}", case.name));
+        let expected = StatusFlags {
+            quality: parse_quality(&case.expected.quality),
+            substituted: case.expected.substituted,
+            annotated: case.expected.annotated,
+        };
+        assert_eq!(actual, expected, "mismatch in case '{}'", case.name);
+    }
+}
+
+#[derive(Deserialize)]
+struct OrderCase {
+    name: String,
+    input: OrderInput,
+    expected: Vec<OrderEntry>,
+}
+
+#[derive(Deserialize)]
+struct OrderInput {
+    requested: Vec<String>,
+    results: Vec<OrderEntry>,
+}
+
+#[derive(Debug, PartialEq, Eq, Deserialize)]
+struct OrderEntry {
+    point_name: String,
+    result: String,
+}
+
+fn parse_error_kind(value: &str) -> PointErrorKind {
+    match value {
+        "not_found" => PointErrorKind::NotFound,
+        "data_error" => PointErrorKind::DataError,
+        other => panic!("unexpected error kind in fixture: {other}"),
+    }
+}
+
+fn error_kind_str(kind: PointErrorKind) -> &'static str {
+    match kind {
+        PointErrorKind::NotFound => "not_found",
+        PointErrorKind::DataError => "data_error",
+    }
+}
+
+#[test]
+fn order_results_values_matches_shared_fixtures() {
+    let content = fs::read_to_string(fixture_path("order_results"))
+        .expect("order_results.json must be readable");
+    let fixture: FixtureFile<OrderCase> =
+        serde_json::from_str(&content).expect("order_results.json must be valid JSON");
+    assert!(!fixture.cases.is_empty(), "fixture cases must not be empty");
+
+    for case in fixture.cases {
+        let results: Vec<Result<PointValues, PointError>> = case
+            .input
+            .results
+            .iter()
+            .map(|entry| {
+                if entry.result == "values" {
+                    Ok(PointValues {
+                        point_name: entry.point_name.clone(),
+                        values: vec![],
+                    })
+                } else {
+                    Err(PointError {
+                        point_name: entry.point_name.clone(),
+                        kind: parse_error_kind(&entry.result),
+                        message: "error".to_owned(),
+                    })
+                }
+            })
+            .collect();
+
+        let ordered = order_results(&case.input.requested, &results);
+        let described: Vec<OrderEntry> = ordered
+            .into_iter()
+            .map(|item| match item {
+                Ok(values) => OrderEntry {
+                    point_name: values.point_name,
+                    result: "values".to_owned(),
+                },
+                Err(error) => OrderEntry {
+                    point_name: error.point_name,
+                    result: error_kind_str(error.kind).to_owned(),
+                },
+            })
+            .collect();
+
+        assert_eq!(described, case.expected, "mismatch in case '{}'", case.name);
+    }
+}
+
+#[test]
+fn order_results_summaries_matches_shared_fixtures() {
+    let content = fs::read_to_string(fixture_path("order_results"))
+        .expect("order_results.json must be readable");
+    let fixture: FixtureFile<OrderCase> =
+        serde_json::from_str(&content).expect("order_results.json must be valid JSON");
+
+    for case in fixture.cases {
+        let results: Vec<Result<PointSummaries, PointError>> = case
+            .input
+            .results
+            .iter()
+            .map(|entry| {
+                if entry.result == "values" {
+                    Ok(PointSummaries {
+                        point_name: entry.point_name.clone(),
+                        summaries: BTreeMap::new(),
+                    })
+                } else {
+                    Err(PointError {
+                        point_name: entry.point_name.clone(),
+                        kind: parse_error_kind(&entry.result),
+                        message: "error".to_owned(),
+                    })
+                }
+            })
+            .collect();
+
+        let ordered = order_results(&case.input.requested, &results);
+        let described: Vec<OrderEntry> = ordered
+            .into_iter()
+            .map(|item| match item {
+                Ok(summaries) => OrderEntry {
+                    point_name: summaries.point_name,
+                    result: "values".to_owned(),
+                },
+                Err(error) => OrderEntry {
+                    point_name: error.point_name,
+                    result: error_kind_str(error.kind).to_owned(),
+                },
+            })
+            .collect();
+
+        assert_eq!(described, case.expected, "mismatch in case '{}'", case.name);
+    }
+}
+
+#[test]
+fn order_results_value_matches_shared_fixtures() {
+    let content = fs::read_to_string(fixture_path("order_results"))
+        .expect("order_results.json must be readable");
+    let fixture: FixtureFile<OrderCase> =
+        serde_json::from_str(&content).expect("order_results.json must be valid JSON");
+
+    for case in fixture.cases {
+        let results: Vec<Result<PointValue, PointError>> = case
+            .input
+            .results
+            .iter()
+            .map(|entry| {
+                if entry.result == "values" {
+                    Ok(PointValue {
+                        point_name: entry.point_name.clone(),
+                        value: PIValue::new(UtcTimestamp::from_micros(0), PIValueData::Float(0.0)),
+                    })
+                } else {
+                    Err(PointError {
+                        point_name: entry.point_name.clone(),
+                        kind: parse_error_kind(&entry.result),
+                        message: "error".to_owned(),
+                    })
+                }
+            })
+            .collect();
+
+        let ordered = order_results(&case.input.requested, &results);
+        let described: Vec<OrderEntry> = ordered
+            .into_iter()
+            .map(|item| match item {
+                Ok(value) => OrderEntry {
+                    point_name: value.point_name,
+                    result: "values".to_owned(),
+                },
+                Err(error) => OrderEntry {
+                    point_name: error.point_name,
+                    result: error_kind_str(error.kind).to_owned(),
+                },
+            })
+            .collect();
+
+        assert_eq!(described, case.expected, "mismatch in case '{}'", case.name);
+    }
+}

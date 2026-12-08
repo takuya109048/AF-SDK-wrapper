@@ -2,13 +2,13 @@
 
 AVEVA PI AF SDK を Python から扱うためのラッパーライブラリ。
 
-> ステータス: 初期開発段階（疑似 AF SDK は実装済み。ラッパー本体は設計段階）
+> ステータス: 初期開発段階（疑似 AF SDK・ラッパー本体・core の Rust 実装および PyO3 連携が稼働中）
 
 ## 概要
 
 - **目的**: AF SDK（.NET）へのアクセスを Python から簡潔かつ型安全に行えるようにする
 - **AF SDK との連携**: Python（pythonnet 経由）で行い、Windows / .NET 固有の事情は I/O 層（adapters）に閉じ込める
-- **計算処理**: 純粋なドメインロジック（core）として Python で仕様・参照実装を構築し、性能が必要な部分から段階的に Rust へ移行する
+- **計算処理**: 純粋なドメインロジック（core）として Python で仕様を構築し、段階的に Rust（PyO3 拡張モジュール）へ移行する
 - **検証環境**: 本物の AF SDK はリポジトリ・開発環境に含まれないため、リファレンスに基づいて作成する疑似 AF SDK に対して開発・テストを行う
 
 ## アーキテクチャ
@@ -17,7 +17,7 @@ AVEVA PI AF SDK を Python から扱うためのラッパーライブラリ。
 AF SDK (.NET) ── pythonnet ── adapters/（Python：接続・データ取得）
                                    │ 独自のデータ型で受け渡し
                                    ▼
-                              core/（Python → 段階的に Rust へ）
+                              core/（Python 公開 API ── PyO3 ── afsdk-core (Rust)）
 ```
 
 - `core/` は AF SDK の型に依存せず、独自のデータ型のみを扱う
@@ -27,13 +27,15 @@ AF SDK (.NET) ── pythonnet ── adapters/（Python：接続・データ取
 
 | パス | 内容 |
 | --- | --- |
-| `src/afsdk_wrapper/core/` | 計算処理（純粋なドメインロジック、Rust 移行対象） |
+| `src/afsdk_wrapper/core/` | 計算処理の公開インターフェース・データ型 |
+| `crates/afsdk-core/` | 計算処理の Rust 実装（純粋なドメインロジック） |
+| `crates/afsdk-python/` | `afsdk-core` の PyO3 / maturin バインディング（`afsdk_wrapper._rust`） |
 | `src/afsdk_wrapper/adapters/` | AF SDK との連携（I/O 層） |
 | `fakes/afsdk/` | 疑似 AF SDK（開発・テスト用） |
 | `tests/` | 仕様テスト、`tests/fixtures/` に言語非依存のテストデータ |
 
 - import 名: `afsdk_wrapper`（配布名: `afsdk-wrapper`）
-- Python 3.12 以上
+- Python 3.12 以上（ソースからのビルドには Rust ツールチェーンが必要）
 
 ## ドキュメント
 
@@ -42,6 +44,8 @@ AF SDK (.NET) ── pythonnet ── adapters/（Python：接続・データ取
 | 対象 | 内容 | ドキュメント |
 | --- | --- | --- |
 | core | データ型・純粋関数の仕様、Rust 移行方針 | [src/afsdk_wrapper/core/README.md](src/afsdk_wrapper/core/README.md) |
+| core（Rust） | Rust クレート `afsdk-core` の構成・型対応・検証コマンド | [crates/afsdk-core/README.md](crates/afsdk-core/README.md) |
+| PyO3 バインディング | `afsdk-python` の構成・内部 API・ビルド方法 | [crates/afsdk-python/README.md](crates/afsdk-python/README.md) |
 | adapters | AF SDK との連携方針、公開 API（`PIClient`）、例外 | [src/afsdk_wrapper/adapters/README.md](src/afsdk_wrapper/adapters/README.md) |
 | 疑似 AF SDK | 再現範囲、リファレンスとの対応 | [fakes/afsdk/README.md](fakes/afsdk/README.md) |
 | テストデータ | 言語非依存の入出力データ形式 | [tests/fixtures/README.md](tests/fixtures/README.md) |
@@ -53,6 +57,6 @@ AF SDK (.NET) ── pythonnet ── adapters/（Python：接続・データ取
 
 ## 開発者向け
 
-開発ルール（コマンド、コーディング規約、テスト方針、Git 運用）は [CLAUDE.md](CLAUDE.md) を参照。
+開発ルール（コマンド、コーディング規約、テスト方針、Git 運用）は [AGENTS.md](AGENTS.md) / [CLAUDE.md](CLAUDE.md) を参照。
 
-- CI: GitHub Actions（[.github/workflows/ci.yml](.github/workflows/ci.yml)）が、PR と `main` への push で `pytest`・`ruff check`・`ruff format --check`・`mypy` を Python 3.12 / 3.13 で実行する。疑似 AF SDK で検証するため、Linux のみで実行する
+- CI: GitHub Actions（[.github/workflows/ci.yml](.github/workflows/ci.yml)）が、PR と `main` への push で Python（3.12 / 3.13: maturin ビルド・`pytest`・`ruff check`・`ruff format --check`・`mypy`）および Rust（`cargo test`・`cargo clippy`・`cargo fmt --check`）を実行する。疑似 AF SDK で検証するため、Linux のみで実行する

@@ -1,0 +1,261 @@
+//! ラッパーのデータ型（AF SDK に依存しない値オブジェクト）。
+//!
+//! `src/afsdk_wrapper/core/types.py` と 1 対 1 に対応する。
+
+use std::collections::BTreeMap;
+
+/// UNIX エポック（1970-01-01T00:00:00Z）からの経過マイクロ秒で表す UTC 時刻。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct UtcTimestamp(i64);
+
+impl UtcTimestamp {
+    /// UNIX エポックからのマイクロ秒から UTC 時刻を作る。
+    #[must_use]
+    pub const fn from_micros(micros_since_epoch: i64) -> Self {
+        Self(micros_since_epoch)
+    }
+
+    /// UNIX エポックからの経過マイクロ秒を返す。
+    #[must_use]
+    pub const fn as_micros(self) -> i64 {
+        self.0
+    }
+}
+
+/// 値の品質。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Quality {
+    Good,
+    Questionable,
+    Bad,
+}
+
+/// 値の状態から求めた品質とフラグ。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct StatusFlags {
+    pub quality: Quality,
+    pub substituted: bool,
+    pub annotated: bool,
+}
+
+/// デジタルステート（SYSTEM デジタルステートを含む）。
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct DigitalState {
+    pub name: String,
+    pub code: i64,
+}
+
+/// `PIValue.value` が取りうる値の型。
+#[derive(Debug, Clone, PartialEq)]
+pub enum PIValueData {
+    Float(f64),
+    Int(i64),
+    String(String),
+    Bool(bool),
+    DigitalState(DigitalState),
+}
+
+/// 時系列の 1 値。
+#[derive(Debug, Clone, PartialEq)]
+pub struct PIValue {
+    pub timestamp: UtcTimestamp,
+    pub value: PIValueData,
+    pub quality: Quality,
+    pub substituted: bool,
+    pub annotated: bool,
+}
+
+impl PIValue {
+    /// 既定の状態（`Quality::Good`, `substituted: false`, `annotated: false`）で `PIValue` を作る。
+    #[must_use]
+    pub const fn new(timestamp: UtcTimestamp, value: PIValueData) -> Self {
+        Self {
+            timestamp,
+            value,
+            quality: Quality::Good,
+            substituted: false,
+            annotated: false,
+        }
+    }
+}
+
+/// PI Point のデータ型（AF SDK の `PIPointType` に対応）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PointType {
+    Null,
+    Int16,
+    Int32,
+    Float16,
+    Float32,
+    Float64,
+    Digital,
+    Timestamp,
+    String,
+    Blob,
+}
+
+/// PI Point の情報。
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct PointInfo {
+    pub name: String,
+    pub point_type: PointType,
+    pub step: bool,
+}
+
+/// 1 つの PI Point の単一値。
+#[derive(Debug, Clone, PartialEq)]
+pub struct PointValue {
+    pub point_name: String,
+    pub value: PIValue,
+}
+
+/// 1 つの PI Point の値の列。
+#[derive(Debug, Clone, PartialEq)]
+pub struct PointValues {
+    pub point_name: String,
+    pub values: Vec<PIValue>,
+}
+
+/// サマリーの種別。複数指定は `BTreeSet<SummaryType>` で表す。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum SummaryType {
+    Total,
+    Average,
+    Minimum,
+    Maximum,
+    Range,
+    StdDev,
+    PopulationStdDev,
+    Count,
+    PercentGood,
+}
+
+/// 1 つの PI Point のサマリー。`summaries` は種別ごとの値の列。
+#[derive(Debug, Clone, PartialEq)]
+pub struct PointSummaries {
+    pub point_name: String,
+    pub summaries: BTreeMap<SummaryType, Vec<PIValue>>,
+}
+
+/// PI Point 単位の失敗の種類。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PointErrorKind {
+    NotFound,
+    DataError,
+}
+
+/// PI Point 単位の失敗。
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct PointError {
+    pub point_name: String,
+    pub kind: PointErrorKind,
+    pub message: String,
+}
+
+/// 単一値の取得結果（Python 版の `PointValue | PointError` に対応）。
+pub type ValueResult = Result<PointValue, PointError>;
+
+/// 値の取得結果（Python 版の `PointValues | PointError` に対応）。
+pub type ValuesResult = Result<PointValues, PointError>;
+
+/// サマリーの取得結果（Python 版の `PointSummaries | PointError` に対応）。
+pub type SummariesResult = Result<PointSummaries, PointError>;
+
+/// サマリーの計算方法（AF SDK の `AFCalculationBasis` に対応）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum CalculationBasis {
+    TimeWeighted,
+    EventWeighted,
+    TimeWeightedContinuous,
+    TimeWeightedDiscrete,
+    EventWeightedExcludeMostRecentEvent,
+    EventWeightedExcludeEarliestEvent,
+    EventWeightedIncludeBothEnds,
+}
+
+/// サマリーのタイムスタンプの決め方（AF SDK の `AFTimestampCalculation` に対応）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TimestampCalculation {
+    Auto,
+    EarliestTime,
+    MostRecentTime,
+}
+
+/// 記録値の範囲の端の扱い（AF SDK の `AFBoundaryType` に対応）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum BoundaryType {
+    Inside,
+    Outside,
+    Interpolated,
+}
+
+/// 単一記録値の取得モード（AF SDK の `AFRetrievalMode` に対応）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RetrievalMode {
+    Auto,
+    AtOrBefore,
+    AtOrAfter,
+    Exact,
+    Before,
+    After,
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use super::*;
+
+    #[test]
+    fn pi_value_new_sets_defaults() {
+        let ts = UtcTimestamp::from_micros(1_767_225_600_000_000);
+        let value = PIValue::new(ts, PIValueData::Float(1.5));
+        assert_eq!(value.timestamp.as_micros(), 1_767_225_600_000_000);
+        assert_eq!(value.quality, Quality::Good);
+        assert!(!value.substituted);
+        assert!(!value.annotated);
+    }
+
+    #[test]
+    fn digital_state_value_equality() {
+        let ts = UtcTimestamp::from_micros(0);
+        let a = PIValue {
+            timestamp: ts,
+            value: PIValueData::DigitalState(DigitalState {
+                name: "No Data".to_owned(),
+                code: 248,
+            }),
+            quality: Quality::Bad,
+            substituted: false,
+            annotated: false,
+        };
+        let b = PIValue {
+            timestamp: ts,
+            value: PIValueData::DigitalState(DigitalState {
+                name: "No Data".to_owned(),
+                code: 248,
+            }),
+            quality: Quality::Bad,
+            substituted: false,
+            annotated: false,
+        };
+        assert_eq!(a, b);
+    }
+
+    #[test]
+    fn summary_type_works_in_btreeset_and_btreemap() {
+        let mut set = BTreeSet::new();
+        set.insert(SummaryType::Maximum);
+        set.insert(SummaryType::Average);
+        set.insert(SummaryType::Average);
+        assert_eq!(set.len(), 2);
+
+        let mut map = BTreeMap::new();
+        map.insert(SummaryType::Total, vec![]);
+        let summaries = PointSummaries {
+            point_name: "Plant.Flow".to_owned(),
+            summaries: map,
+        };
+        assert!(summaries.summaries.contains_key(&SummaryType::Total));
+    }
+}

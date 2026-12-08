@@ -6,6 +6,7 @@ import 時に OSIsoft.AF を読み込むため、本番では先に load_afsdk()
 from collections.abc import Callable, Iterable, Sequence
 from typing import overload
 
+from OSIsoft.AF import AFListResults
 from OSIsoft.AF.Asset import AFValue, AFValues
 from OSIsoft.AF.Data import AFSummaryTypes
 from OSIsoft.AF.PI import (
@@ -35,10 +36,13 @@ from afsdk_wrapper.core import (
     PointErrorKind,
     PointInfo,
     PointSummaries,
+    PointValue,
     PointValues,
+    RetrievalMode,
     SummariesResult,
     SummaryType,
     TimestampCalculation,
+    ValueResult,
     ValuesResult,
     order_results,
 )
@@ -84,6 +88,38 @@ class PIClient:
             return tuple(convert.to_point_info(point) for point in points)
 
     @overload
+    def current_value(self, tags: str) -> PointValue: ...
+    @overload
+    def current_value(self, tags: Tags) -> tuple[ValueResult, ...]: ...
+    def current_value(self, tags: str | Tags) -> PointValue | tuple[ValueResult, ...]:
+        """現在値。"""
+        return self._single_value(
+            tags,
+            lambda point: point.CurrentValue(),
+            lambda points: points.CurrentValue(),
+        )
+
+    @overload
+    def recorded_value(
+        self, tags: str, time: TimeInput, mode: RetrievalMode = ...
+    ) -> PointValue: ...
+    @overload
+    def recorded_value(
+        self, tags: Tags, time: TimeInput, mode: RetrievalMode = ...
+    ) -> tuple[ValueResult, ...]: ...
+    def recorded_value(
+        self, tags: str | Tags, time: TimeInput, mode: RetrievalMode = RetrievalMode.AUTO
+    ) -> PointValue | tuple[ValueResult, ...]:
+        """指定時刻と取得モードに基づく 1 件の記録値。"""
+        af_time = convert.to_af_time(time)
+        af_mode = convert.to_af_retrieval_mode(mode)
+        return self._single_value(
+            tags,
+            lambda point: point.RecordedValue(af_time, af_mode),
+            lambda points: points.RecordedValue(af_time, af_mode),
+        )
+
+    @overload
     def recorded_values(
         self,
         tags: str,
@@ -121,6 +157,62 @@ class PIClient:
         )
 
     @overload
+    def recorded_values_by_count(
+        self,
+        tags: str,
+        start: TimeInput,
+        count: int,
+        forward: bool = ...,
+        boundary: BoundaryType = ...,
+    ) -> PointValues: ...
+    @overload
+    def recorded_values_by_count(
+        self,
+        tags: Tags,
+        start: TimeInput,
+        count: int,
+        forward: bool = ...,
+        boundary: BoundaryType = ...,
+    ) -> tuple[ValuesResult, ...]: ...
+    def recorded_values_by_count(
+        self,
+        tags: str | Tags,
+        start: TimeInput,
+        count: int,
+        forward: bool = True,
+        boundary: BoundaryType = BoundaryType.INSIDE,
+    ) -> PointValues | tuple[ValuesResult, ...]:
+        """開始時刻から指定件数の記録値。"""
+        if count <= 0:
+            raise InvalidArgumentError("count must be positive")
+        af_start = convert.to_af_time(start)
+        af_boundary = convert.to_af_boundary_type(boundary)
+        return self._values(
+            tags,
+            lambda point: point.RecordedValuesByCount(
+                af_start, count, forward, af_boundary, None, False
+            ),
+            lambda points: points.RecordedValuesByCount(
+                af_start, count, forward, af_boundary, None, False, self._paging
+            ),
+        )
+
+    @overload
+    def interpolated_value(self, tags: str, time: TimeInput) -> PointValue: ...
+    @overload
+    def interpolated_value(self, tags: Tags, time: TimeInput) -> tuple[ValueResult, ...]: ...
+    def interpolated_value(
+        self, tags: str | Tags, time: TimeInput
+    ) -> PointValue | tuple[ValueResult, ...]:
+        """指定時刻の 1 件の内挿値。"""
+        af_time = convert.to_af_time(time)
+        return self._single_value(
+            tags,
+            lambda point: point.InterpolatedValue(af_time),
+            lambda points: points.InterpolatedValue(af_time),
+        )
+
+    @overload
     def interpolated_values(
         self, tags: str, start: TimeInput, end: TimeInput, interval: IntervalInput
     ) -> PointValues: ...
@@ -138,6 +230,29 @@ class PIClient:
             tags,
             lambda point: point.InterpolatedValues(time_range, span, None, False),
             lambda points: points.InterpolatedValues(time_range, span, None, False, self._paging),
+        )
+
+    @overload
+    def interpolated_values_by_count(
+        self, tags: str, start: TimeInput, end: TimeInput, count: int
+    ) -> PointValues: ...
+    @overload
+    def interpolated_values_by_count(
+        self, tags: Tags, start: TimeInput, end: TimeInput, count: int
+    ) -> tuple[ValuesResult, ...]: ...
+    def interpolated_values_by_count(
+        self, tags: str | Tags, start: TimeInput, end: TimeInput, count: int
+    ) -> PointValues | tuple[ValuesResult, ...]:
+        """期間内を等間隔に指定件数で内挿した値。"""
+        if count <= 0:
+            raise InvalidArgumentError("count must be positive")
+        time_range = convert.to_af_time_range(start, end)
+        return self._values(
+            tags,
+            lambda point: point.InterpolatedValuesByCount(time_range, count, None, False),
+            lambda points: points.InterpolatedValuesByCount(
+                time_range, count, None, False, self._paging
+            ),
         )
 
     @overload
@@ -278,6 +393,24 @@ class PIClient:
         with translate_errors():
             return list(PIPoint.FindPIPoints(self._server, convert.to_string_list(tags), None))
 
+    def _single_value(
+        self,
+        tags: str | Tags,
+        single: Callable[[PIPoint], AFValue],
+        bulk: Callable[[PIPointList], AFListResults[PIPoint, AFValue]],
+    ) -> PointValue | tuple[ValueResult, ...]:
+        if isinstance(tags, str):
+            point = self._find_one(tags)
+            with translate_errors():
+                return PointValue(point.Name, convert.to_pi_value(single(point)))
+        found = self._find_many(tags)
+        results: list[ValueResult] = []
+        if found:
+            with translate_errors():
+                list_results = bulk(_point_list(found))
+                results = [_bulk_value(value) for value in list_results.Results]
+        return order_results(tags, results)
+
     def _values(
         self,
         tags: str | Tags,
@@ -303,6 +436,13 @@ def _point_list(points: Iterable[PIPoint]) -> PIPointList:
     for point in points:
         point_list.Add(point)
     return point_list
+
+
+def _bulk_value(value: AFValue) -> ValueResult:
+    error = convert.wrapped_value_error(value)
+    if error is not None:
+        return error
+    return PointValue(convert.value_point_name(value), convert.to_pi_value(value))
 
 
 def _bulk_values(values: AFValues) -> ValuesResult:

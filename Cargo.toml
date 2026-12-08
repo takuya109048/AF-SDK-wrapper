@@ -1,0 +1,3 @@
+[workspace]
+members = ["crates/afsdk-core", "crates/afsdk-python"]
+resolver = "2"

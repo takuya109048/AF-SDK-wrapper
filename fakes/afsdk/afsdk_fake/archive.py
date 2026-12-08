@@ -7,9 +7,9 @@
 from bisect import bisect_left, bisect_right
 from datetime import datetime, timedelta
 
-from OSIsoft.AF.Data import AFBoundaryType
+from OSIsoft.AF.Data import AFBoundaryType, AFRetrievalMode
 
-from afsdk_fake.exceptions import ArgumentOutOfRangeException
+from afsdk_fake.exceptions import ArgumentException, ArgumentOutOfRangeException
 from afsdk_fake.model import FakeEvent, FakePoint
 
 _NO_DATA_OFFSET = timedelta(seconds=1)
@@ -55,6 +55,33 @@ class Archive:
     def _at_or_after(self, time: datetime) -> FakeEvent | None:
         index = bisect_left(self._times, time)
         return self._events[index] if index < len(self._events) else None
+
+    def _exact(self, time: datetime) -> FakeEvent | None:
+        index = bisect_left(self._times, time)
+        if index < len(self._times) and self._times[index] == time:
+            return self._events[index]
+        return None
+
+    def current_value(self, now: datetime) -> FakeEvent:
+        """現在時刻以前の最新記録値。記録値がなければ now の No Data。"""
+        found = self._at_or_before(now)
+        return found if found is not None else FakeEvent.system_state(now, "No Data")
+
+    def recorded_value(self, time: datetime, mode: AFRetrievalMode) -> FakeEvent:
+        """AFRetrievalMode に従う単一記録値。該当しなければ指定時刻の No Data。"""
+        if mode in (AFRetrievalMode.Auto, AFRetrievalMode.AtOrBefore):
+            found = self._at_or_before(time)
+        elif mode == AFRetrievalMode.Before:
+            found = self._before(time)
+        elif mode == AFRetrievalMode.AtOrAfter:
+            found = self._at_or_after(time)
+        elif mode == AFRetrievalMode.After:
+            found = self._after(time)
+        elif mode == AFRetrievalMode.Exact:
+            found = self._exact(time)
+        else:
+            raise ArgumentException(f"unsupported AFRetrievalMode: {mode}")
+        return found if found is not None else FakeEvent.system_state(time, "No Data")
 
     def interpolate(self, time: datetime, step: bool | None = None) -> FakeEvent:
         """指定時刻の内挿値。step を省略した場合は PI Point の Step 属性に従う。"""
@@ -104,6 +131,36 @@ class Archive:
         if start > end:
             result.reverse()
         return result[:max_count] if max_count > 0 else result
+
+    def recorded_by_count(
+        self,
+        start: datetime,
+        count: int,
+        forward: bool,
+        boundary: AFBoundaryType,
+    ) -> list[FakeEvent]:
+        """RecordedValuesByCount の結果。forward=False の場合は時刻の降順。"""
+        if count <= 0:
+            raise ArgumentException("count must be greater than zero")
+        if forward:
+            result = [event for event in self._events if event.timestamp >= start]
+            if not self._has_event_at(start):
+                if boundary == AFBoundaryType.Outside:
+                    outer = self._before(start)
+                    if outer is not None:
+                        result.insert(0, outer)
+                elif boundary == AFBoundaryType.Interpolated:
+                    result.insert(0, self.interpolate(start))
+        else:
+            result = [event for event in reversed(self._events) if event.timestamp <= start]
+            if not self._has_event_at(start):
+                if boundary == AFBoundaryType.Outside:
+                    outer = self._after(start)
+                    if outer is not None:
+                        result.insert(0, outer)
+                elif boundary == AFBoundaryType.Interpolated:
+                    result.insert(0, self.interpolate(start))
+        return result[:count]
 
 
 def _between(

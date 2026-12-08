@@ -34,14 +34,19 @@ values = client.recorded_values(["Plant.Flow", "Plant.Valve"], "*-1d", "*")
 | メソッド | AF SDK の呼び出し | 戻り値 |
 | --- | --- | --- |
 | `find_points(name_filter, source_filter=None)` | `PIPoint.FindPIPoints` | `tuple[PointInfo, ...]` |
+| `current_value(tags)` | `PIPoint` / `PIPointList` の `CurrentValue` | 下記 |
+| `recorded_value(tags, time, mode=RetrievalMode.AUTO)` | `PIPoint` / `PIPointList` の `RecordedValue` | 下記 |
 | `recorded_values(tags, start, end, boundary=BoundaryType.INSIDE, max_count=0)` | `PIPoint` / `PIPointList` の `RecordedValues` | 下記 |
+| `recorded_values_by_count(tags, start, count, forward=True, boundary=BoundaryType.INSIDE)` | `PIPoint` / `PIPointList` の `RecordedValuesByCount` | 下記 |
+| `interpolated_value(tags, time)` | `PIPoint` / `PIPointList` の `InterpolatedValue` | 下記 |
 | `interpolated_values(tags, start, end, interval)` | `InterpolatedValues` | 下記 |
+| `interpolated_values_by_count(tags, start, end, count)` | `InterpolatedValuesByCount` | 下記 |
 | `interpolated_values_at_times(tags, times)` | `InterpolatedValuesAtTimes` | 下記 |
 | `summaries(tags, start, end, duration, summary_types, basis=CalculationBasis.TIME_WEIGHTED, timestamp=TimestampCalculation.AUTO)` | `Summaries` | 下記 |
 | `summary(tags, start, end, summary_types, basis=..., timestamp=...)` | `PIPoint.Summary` | 下記 |
 
-- `tags` にタグ名を 1 つ（`str`）渡した場合は、その PI Point の結果（`PointValues` / `PointSummaries`）を返し、PI Point 単位の失敗は例外にする
-- `tags` にタグ名の列を渡した場合は、`PIPointList` で一括取得し、要求した順の `tuple[ValuesResult, ...]` / `tuple[SummariesResult, ...]` を返す（並べ替えは core の `order_results`）。PI Point 単位の失敗は例外にせず `PointError` として返す
+- `tags` にタグ名を 1 つ（`str`）渡した場合は、その PI Point の結果（`PointValue` / `PointValues` / `PointSummaries`）を返し、PI Point 単位の失敗は例外にする
+- `tags` にタグ名の列を渡した場合は、`PIPointList` で一括取得し、要求した順の `tuple[ValueResult, ...]` / `tuple[ValuesResult, ...]` / `tuple[SummariesResult, ...]` を返す（並べ替えは core の `order_results`）。PI Point 単位の失敗は例外にせず `PointError` として返す
 - `summary` の一括版は、疑似 AF SDK の対象範囲に `PIPointList.Summary` がないため、PI Point ごとに `PIPoint.Summary` を呼んで同じ形に揃える（リファレンスと異なる実装）
 - 一括取得のページング設定は `PIClient.connect(..., page_size=1000)` で指定する（`PIPageType.TagCount`）
 
@@ -72,7 +77,7 @@ values = client.recorded_values(["Plant.Flow", "Plant.Valve"], "*-1d", "*")
 | 変換 | 内容 |
 | --- | --- |
 | `AFValue` → `PIValue` | 時刻は `AFTime.UtcSeconds`（本物・疑似とも `float`）から UTC の `datetime` を作る（マイクロ秒に丸める）。`DateTime` を介さないのは、pythonnet 3 では .NET の `DateTime` が Python の `datetime` に自動変換されないため。品質は `Status` のビット値を core の `quality_from_status` で変換、`AFEnumerationValue` は `DigitalState` に変換 |
-| エラーを包んだ `AFValues` → `PointError` | 一括取得で `Status=Bad` かつ `Value` が例外の値 1 件だけの結果を `PointError(kind=DATA_ERROR)` にする |
+| エラーを包んだ `AFValue` / `AFValues` → `PointError` | 一括取得で `Status=Bad` かつ `Value` が例外の `AFValue`（またはその 1 件だけの `AFValues`）を `PointError(kind=DATA_ERROR)` にする |
 | `PIPoint` → `PointInfo` | `Name`, `PointType`, `Step` |
 | core の列挙型 → AF SDK の列挙型 | `SummaryType` の集合は `AFSummaryTypes` のフラグに合成する |
 | `datetime` → `AFTime` | UTC の 1970-01-01 からの秒数（`float`）を `AFTime(Double)` に渡す（`AFTime(DateTime)` は pythonnet の型変換に依存するため使わない） |

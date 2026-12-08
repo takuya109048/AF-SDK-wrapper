@@ -1,0 +1,16 @@
+[package]
+name = "afsdk-python"
+version = "0.1.0"
+edition = "2024"
+description = "PyO3 bindings exposing afsdk-core to afsdk_wrapper"
+
+[lib]
+name = "_rust"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+afsdk-core = { path = "../afsdk-core" }
+pyo3 = { version = "0.30", features = ["abi3-py312"] }
+
+[features]
+extension-module = ["pyo3/extension-module"]

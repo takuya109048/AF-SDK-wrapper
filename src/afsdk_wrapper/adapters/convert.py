@@ -11,6 +11,7 @@ from OSIsoft.AF.Asset import AFEnumerationValue, AFValue, AFValues
 from OSIsoft.AF.Data import (
     AFBoundaryType,
     AFCalculationBasis,
+    AFRetrievalMode,
     AFSummaryTypes,
     AFTimestampCalculation,
 )
@@ -32,6 +33,7 @@ from afsdk_wrapper.core import (
     PointErrorKind,
     PointInfo,
     PointType,
+    RetrievalMode,
     SummaryType,
     TimestampCalculation,
     quality_from_status,
@@ -113,6 +115,15 @@ _BOUNDARY_TYPES: dict[BoundaryType, AFBoundaryType] = {
     BoundaryType.INTERPOLATED: AFBoundaryType.Interpolated,
 }
 
+_RETRIEVAL_MODES: dict[RetrievalMode, AFRetrievalMode] = {
+    RetrievalMode.AUTO: AFRetrievalMode.Auto,
+    RetrievalMode.AT_OR_BEFORE: AFRetrievalMode.AtOrBefore,
+    RetrievalMode.AT_OR_AFTER: AFRetrievalMode.AtOrAfter,
+    RetrievalMode.EXACT: AFRetrievalMode.Exact,
+    RetrievalMode.BEFORE: AFRetrievalMode.Before,
+    RetrievalMode.AFTER: AFRetrievalMode.After,
+}
+
 
 def to_af_time(time: TimeInput) -> AFTime:
     """時刻を AFTime にする。datetime はタイムゾーン付きに限る。"""
@@ -185,6 +196,10 @@ def to_af_boundary_type(boundary: BoundaryType) -> AFBoundaryType:
     return _BOUNDARY_TYPES[boundary]
 
 
+def to_af_retrieval_mode(mode: RetrievalMode) -> AFRetrievalMode:
+    return _RETRIEVAL_MODES[mode]
+
+
 def to_datetime(time: AFTime) -> datetime:
     """AFTime を UTC の datetime にする（UtcSeconds をマイクロ秒に丸める）。"""
     microseconds = round(time.UtcSeconds * 1_000_000)
@@ -223,17 +238,29 @@ def to_pi_values(values: AFValues) -> tuple[PIValue, ...]:
     return tuple(to_pi_value(value) for value in values)
 
 
+def wrapped_value_error(value: AFValue, point: PIPoint | None = None) -> PointError | None:
+    """一括取得でエラーを包んだ AFValue なら PointError にする。"""
+    error = value.Value
+    if not isinstance(error, NetException) or value.IsGood:
+        return None
+    owner = point if point is not None else value.PIPoint
+    name = "" if owner is None else owner.Name
+    return PointError(point_name=name, kind=PointErrorKind.DATA_ERROR, message=str(error))
+
+
 def wrapped_error(values: AFValues) -> PointError | None:
     """一括取得でエラーを包んだ AFValues（例外の値 1 件だけ）なら PointError にする。"""
     if values.Count != 1:
         return None
     (value,) = values
-    error = value.Value
-    if not isinstance(error, NetException) or value.IsGood:
-        return None
-    point = values.PIPoint if values.PIPoint is not None else value.PIPoint
-    name = "" if point is None else point.Name
-    return PointError(point_name=name, kind=PointErrorKind.DATA_ERROR, message=str(error))
+    return wrapped_value_error(value, values.PIPoint)
+
+
+def value_point_name(value: AFValue) -> str:
+    """AFValue に対応する PI Point の名前。"""
+    if value.PIPoint is None:
+        raise InvalidArgumentError("AFValue is not linked to a PI Point")
+    return value.PIPoint.Name
 
 
 def point_name(values: AFValues) -> str:
