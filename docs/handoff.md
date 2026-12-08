@@ -5,7 +5,7 @@
 ```text
 CLAUDE.md、README.md、src/afsdk_wrapper/core/README.md、src/afsdk_wrapper/adapters/README.md、fakes/afsdk/README.md を読んでから作業を再開してください。
 
-## 現在の状態（main は #21 まで）
+## 現在の状態（main は #23 まで）
 - 疑似 AF SDK（fakes/afsdk）: PIServers・PIServer・PIPoint（FindPIPoints、RecordedValues、InterpolatedValue(s)、InterpolatedValuesAtTimes、Summary、Summaries）と PIPointList の一括取得（PIPagingConfiguration / PIPageType）を再現済み
 - .NET の System 名前空間の疑似:
   - 例外の基底 Exception、String、Convert.ToInt32
@@ -24,6 +24,7 @@ CLAUDE.md、README.md、src/afsdk_wrapper/core/README.md、src/afsdk_wrapper/ada
   - 唯一の推論: エラーを包んだ値の判定に使う isinstance(値, System.Exception)
 - 疑似 AF SDK の「未確定の事項」は、公式の文書で確定できたものから反映し、ラッパーはこれらに依存しない（#21 で 4 件を確定）
   - 残りは時間重み付け標準偏差の式、Bad 値をはさむ内挿、計算できないサマリーの Bad 値の種類など。PI Server の PE 関数の文書にも記載がなかった
+- セッションの引き継ぎは CLAUDE.md の「セッションの引き継ぎ」に従う。開始時に docs/handoff.md を読み、引き継ぎを求められたら docs/handoff.md を書き換えて PR にする（#22 でファイルを追加、#23 で手順を CLAUDE.md に記載）
 
 ## 次の作業の候補（未決定。ユーザーに確認する）
 1. core の Rust 移行を開始する（quality_from_status、order_results を Rust で実装し、tests/fixtures の JSON で Python 版との等価性を検証する）
