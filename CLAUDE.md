@@ -1,7 +1,8 @@
 # CLAUDE.md
 
 ## プロジェクト概要
-- 本リポジトリは、まず Python で仕様と参照実装を構築し、最終的に Rust へ段階的に移行することを前提とする
+- 本リポジトリは AVEVA PI AF SDK の Python ラッパーである。AF SDK との連携（adapters）は Python に残し、計算処理（core）を Python で仕様・参照実装として構築したうえで、段階的に Rust へ移行する
+- 本物の AF SDK はリポジトリ・開発環境に存在しないため、開発・テストはリファレンスに基づいて作成した疑似 AF SDK に対して行う
 - Python 3.12+ / パッケージ管理: `pip`（仮想環境 `.venv` を使用、設定は `pyproject.toml` に集約）
 
 ## リファレンス
