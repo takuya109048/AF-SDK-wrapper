@@ -7,7 +7,7 @@
 from collections.abc import Iterable
 from datetime import UTC, datetime, timedelta
 
-from OSIsoft.AF.Asset import AFEnumerationValue, AFValue, AFValues
+from OSIsoft.AF.Asset import AFAttribute, AFElement, AFEnumerationValue, AFValue, AFValues
 from OSIsoft.AF.Data import (
     AFBoundaryType,
     AFCalculationBasis,
@@ -23,9 +23,12 @@ from System.Collections.Generic import List
 
 from afsdk_wrapper.adapters.net_errors import translate_errors
 from afsdk_wrapper.core import (
+    AttributeInfo,
+    AttributeValue,
     BoundaryType,
     CalculationBasis,
     DigitalState,
+    ElementInfo,
     InvalidArgumentError,
     PIValue,
     PIValueData,
@@ -268,3 +271,32 @@ def point_name(values: AFValues) -> str:
     if values.PIPoint is None:
         raise InvalidArgumentError("AFValues is not linked to a PI Point")
     return values.PIPoint.Name
+
+
+def to_element_info(element: AFElement) -> ElementInfo:
+    return ElementInfo(
+        name=element.Name,
+        path=element.GetPath(),
+        description=element.Description,
+        has_children=element.HasChildren,
+    )
+
+
+def to_attribute_info(attribute: AFAttribute) -> AttributeInfo:
+    """AFAttribute を AttributeInfo にする。PI Point を解決できなければ AF SDK の例外が伝わる。"""
+    point = attribute.PIPoint
+    return AttributeInfo(
+        name=attribute.Name,
+        path=attribute.GetPath(),
+        description=attribute.Description,
+        has_children=attribute.HasChildren,
+        pi_point=None if point is None else point.Name,
+    )
+
+
+def to_attribute_value(attribute: AFAttribute, value: AFValue) -> AttributeValue:
+    """属性の値を AttributeValue にする。値が null なら value は None。"""
+    return AttributeValue(
+        attribute_path=attribute.GetPath(),
+        value=None if value.Value is None else to_pi_value(value),
+    )

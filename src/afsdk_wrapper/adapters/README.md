@@ -7,7 +7,7 @@ AF SDK を呼び出し、結果を [core](../core/README.md) のデータ型に�
 - AF SDK の API は `OSIsoft.AF.*` から import して直接呼び出す。本物（pythonnet 経由）と [疑似 AF SDK](../../../fakes/afsdk/README.md) で import 文と呼び出しコードを同一にする
 - .NET の型と Python の型の差（[疑似 AF SDK の「本物との差異」](../../../fakes/afsdk/README.md)）は、両方を受け付ける変換関数に閉じ込める
 - 計算・並べ替えなど AF SDK に依存しない処理は core に置き、adapters には置かない
-- 対象の機能は疑似 AF SDK の対象範囲（PI タグ検索・生データ・内挿値・サマリー・一括取得の読み取り）に限る
+- 対象の機能は疑似 AF SDK の対象範囲（PI タグ検索・生データ・内挿値・サマリー・一括取得の読み取り、AF の階層と属性の現在値の読み取り）に限る
 
 ## AF SDK の読み込み
 
@@ -57,6 +57,23 @@ values = client.recorded_values(["Plant.Flow", "Plant.Valve"], "*-1d", "*")
   - タイムゾーンのない `datetime` は受け付けない（`InvalidArgumentError`）
 - 間隔（`interval` / `duration`）: `timedelta`（UTC で等間隔）、または AF SDK の間隔文字列（`"1h"`、`"1d"` など。`d` 以上は現地時刻の暦）
 
+## 公開 API: `AFClient`
+
+`AFClient.connect(system_name=None, database_name=None)` で AF データベースに接続する（`None` は既定の PI System・既定の AF データベース）。PI System が見つからなければ `ServerNotFoundError`、AF データベースが見つからなければ `DatabaseNotFoundError`。
+
+| メソッド | AF SDK の呼び出し | 戻り値 |
+| --- | --- | --- |
+| `elements(parent_path="")` | `AFDatabase.Elements` / `AFElement.Elements` | 子要素の `tuple[ElementInfo, ...]`（`""` は AF データベース直下） |
+| `element(path)` | `AFElements[パス]` | `ElementInfo` |
+| `attributes(path)` | `AFElement.Attributes` / `AFAttribute.Attributes` | 要素の属性、または属性の子属性の `tuple[AttributeInfo, ...]` |
+| `attribute(path)` | `AFAttributes[パス]` | `AttributeInfo` |
+| `attribute_value(path)` | `AFAttribute.GetValue()` | `AttributeValue`（PI Point データ参照ではスナップショット） |
+
+- パスは AF データベースからの相対パスで指定する。要素は `\` で区切り（`Area1\Pump01`）、属性は要素のパスに `|` で続ける（`Area1\Pump01|Flow|High Limit`）。`attributes(path)` は `|` を含めば属性の子属性、含まなければ要素の属性を返す
+- 結果の `path` は AF SDK の `GetPath()` の完全なパス（`\\PI System\データベース\…`）
+- 要素・属性が見つからなければ `AssetNotFoundError`。属性の PI Point を解決できなければ `PointDataError`
+- `AttributeInfo.pi_point` は `AFAttribute.PIPoint` のタグ名。そのため PI Point データ参照の属性を一覧するときにも PI Point の解決が行われる
+
 ## 例外
 
 すべて `AfsdkWrapperError` の派生とし、AF SDK・.NET の例外は境界で変換する。
@@ -66,6 +83,8 @@ values = client.recorded_values(["Plant.Flow", "Plant.Valve"], "*-1d", "*")
 | `AfsdkNotAvailableError` | AF SDK を読み込めない |
 | `ServerNotFoundError` | 指定した PI Data Archive がない、または既定のサーバーがない |
 | `PointNotFoundError` | 単一のタグ名の呼び出しで PI Point が存在しない |
+| `DatabaseNotFoundError` | 指定した AF データベースがない、または既定の AF データベースがない |
+| `AssetNotFoundError` | `AFClient` で指定したパスの要素・属性がない |
 | `PointDataError` | 単一のタグ名の呼び出しで PI Data Archive がエラーを返した（`PIException`） |
 | `InvalidArgumentError` | 引数の不正（AF SDK の `ArgumentException` 系・`FormatException`、タイムゾーンのない `datetime` など） |
 
@@ -94,6 +113,7 @@ values = client.recorded_values(["Plant.Flow", "Plant.Valve"], "*-1d", "*")
 | `IEnumerable` / `IEnumerable<T>` を Python の `for` で反復する | python.rst（Managed arrays and managed objects that implement the IEnumerable ... can be iterated over） |
 | 列挙型を値から `AFSummaryTypes(ビット値)` のようにコンストラクターで作る | CHANGELOG 3.0.0（use enum members or enum constructor） |
 | 静的メソッド（`System.Convert.ToInt32`）を呼ぶ | python.rst（Static methods may be called ... through the class） |
+| インデクサー（`PIServers()[name]`、`AFElements[path]` など）を `[]` で呼ぶ | python.rst（Using Indexers: one can call the indexer using standard Python indexing syntax） |
 | .NET の例外を `except` で捕捉する | python.rst（Managed exceptions can be raised and caught in the same way as ordinary Python exceptions） |
 
 | 使わない挙動（文書で確認できない） | 代わりの方法 |

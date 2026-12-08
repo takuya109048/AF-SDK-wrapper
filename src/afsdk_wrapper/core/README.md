@@ -20,6 +20,9 @@ AF SDK に依存しない、ラッパーのデータ型と純粋関数。Rust �
 | `PointType` | PI Point のデータ型（`PIPointType` のうちラッパーが扱うもの） | `enum` |
 | `PointInfo` | PI Point の情報: `name`, `point_type`, `step` | `struct` |
 | `PointValue` | 1 つの PI Point の単一値: `point_name`, `value: PIValue` | `struct` |
+| `ElementInfo` | AF の要素の情報: `name`, `path`（`\\PI System\データベース\要素` の完全なパス）, `description`, `has_children` | `struct` |
+| `AttributeInfo` | AF の属性の情報: `name`, `path`（要素のパスに `\|属性` を続けた完全なパス）, `description`, `has_children`, `pi_point`（PI Point データ参照のタグ名。なければ `None`） | `struct`（`pi_point` は `Option<String>`） |
+| `AttributeValue` | AF の属性の値: `attribute_path`, `value: PIValue \| None`（値が `null` の属性は `None`） | `struct`（`value` は `Option<PIValue>`） |
 | `PointValues` | 1 つの PI Point の値の列: `point_name`, `values: tuple[PIValue, ...]` | `struct` |
 | `PointSummaries` | 1 つの PI Point のサマリー: `point_name`, `summaries: Mapping[SummaryType, tuple[PIValue, ...]]` | `struct`（`BTreeMap`） |
 | `PointError` | PI Point 単位の失敗: `point_name`, `kind: PointErrorKind`, `message` | `struct` |

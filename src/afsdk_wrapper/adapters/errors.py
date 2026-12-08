@@ -19,9 +19,19 @@ class PointDataError(AfsdkWrapperError):
     """PI Data Archive がエラーを返した。"""
 
 
+class DatabaseNotFoundError(AfsdkWrapperError):
+    """指定した AF データベースがない、または既定の AF データベースがない。"""
+
+
+class AssetNotFoundError(AfsdkWrapperError):
+    """AFClient で指定したパスの要素・属性がない。"""
+
+
 __all__ = [
     "AfsdkNotAvailableError",
     "AfsdkWrapperError",
+    "AssetNotFoundError",
+    "DatabaseNotFoundError",
     "InvalidArgumentError",
     "PointDataError",
     "PointNotFoundError",

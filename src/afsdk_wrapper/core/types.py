@@ -88,6 +88,38 @@ class PointValue:
 
 
 @dataclass(frozen=True)
+class ElementInfo:
+    """AF の要素の情報。path は \\\\PI System\\データベース\\要素 の完全なパス。"""
+
+    name: str
+    path: str
+    description: str
+    has_children: bool
+
+
+@dataclass(frozen=True)
+class AttributeInfo:
+    """AF の属性の情報。path は要素のパスに |属性 を続けた完全なパス。
+
+    pi_point は PI Point データ参照のタグ名（PI Point データ参照でなければ None）。
+    """
+
+    name: str
+    path: str
+    description: str
+    has_children: bool
+    pi_point: str | None
+
+
+@dataclass(frozen=True)
+class AttributeValue:
+    """AF の属性の値。値が null の属性では value が None。"""
+
+    attribute_path: str
+    value: PIValue | None
+
+
+@dataclass(frozen=True)
 class PointValues:
     """1 つの PI Point の値の列。"""
 
