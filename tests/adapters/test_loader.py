@@ -5,6 +5,7 @@ from types import ModuleType
 import pytest
 
 from afsdk_wrapper.adapters import AfsdkNotAvailableError, load_afsdk
+from afsdk_wrapper.adapters.bridge import BRIDGE_DLL_ENV
 from afsdk_wrapper.adapters.loader import ASSEMBLY_DIR_ENV
 
 
@@ -37,6 +38,7 @@ def clr(monkeypatch: pytest.MonkeyPatch) -> _Clr:
     monkeypatch.setitem(sys.modules, "clr", module)
     monkeypatch.setitem(sys.modules, "System.IO", _SystemIO())
     monkeypatch.delenv(ASSEMBLY_DIR_ENV, raising=False)
+    monkeypatch.delenv(BRIDGE_DLL_ENV, raising=False)
     return module
 
 

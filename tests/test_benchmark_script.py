@@ -4,11 +4,17 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import struct
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 from types import ModuleType
 
 import pytest
+from OSIsoft.AF.Asset import AFValues
+
+from afsdk_wrapper.adapters.bridge import set_column_extractor
+from afsdk_wrapper.core import COLUMN_FLAG_NUMERIC, COLUMN_QUALITY_GOOD
 
 SCRIPT_PATH = Path(__file__).resolve().parent.parent / "scripts" / "benchmark_afsdk.py"
 
@@ -47,6 +53,7 @@ def test_benchmark_script_runs_in_fake_mode_and_writes_json(tmp_path: Path) -> N
     assert 0.0 <= payload["status_cache_hit_rate"] <= 1.0
     # 疑似 AF SDK では同一の AFValueStatus.Good が返るため、2 件目以降はヒットする
     assert payload["status_cache_hit_rate"] == pytest.approx(49 / 50)
+    assert payload["bridge_loaded"] is False
     expected_phases = {
         "afsdk_recorded_values_ms",
         "net_iterate_only_ms",
@@ -56,13 +63,63 @@ def test_benchmark_script_runs_in_fake_mode_and_writes_json(tmp_path: Path) -> N
         "net_status_cached_ms",
         "rust_point_values_from_parts_ms",
         "wrapper_to_point_values_ms",
+        "wrapper_to_point_columns_python_ms",
+        "wrapper_to_point_columns_ms",
         "client_recorded_values_ms",
+        "client_recorded_values_columns_ms",
         "timestamp_materialize_ms",
     }
     assert set(payload["timings"]) == expected_phases
     for stats in payload["timings"].values():
         assert stats["min_ms"] >= 0.0
         assert stats["median_ms"] >= stats["min_ms"]
+
+
+@dataclass(frozen=True)
+class _BenchPackResult:
+    Count: int
+    TimestampsUsBytes: bytes
+    ValuesBytes: bytes
+    QualitiesBytes: bytes
+    FlagsBytes: bytes
+
+
+def test_benchmark_script_reports_bridge_phase_when_loaded() -> None:
+    module = _load_script()
+
+    def fake_extractor(values: object) -> _BenchPackResult:
+        assert isinstance(values, AFValues)
+        count = values.Count
+        ts_bytes = b"".join(
+            struct.pack("<q", round(item.Timestamp.UtcSeconds * 1_000_000.0))
+            for item in values
+            if item.Timestamp is not None
+        )
+        val_bytes = b"".join(struct.pack("<d", float(item.Value)) for item in values)
+        return _BenchPackResult(
+            Count=count,
+            TimestampsUsBytes=ts_bytes,
+            ValuesBytes=val_bytes,
+            QualitiesBytes=bytes([COLUMN_QUALITY_GOOD]) * count,
+            FlagsBytes=bytes([COLUMN_FLAG_NUMERIC]) * count,
+        )
+
+    set_column_extractor(fake_extractor)
+    config = module.BenchmarkConfig(
+        mode="fake",
+        server="PIDA01",
+        tag="Plant.BridgeBench",
+        start="*-1d",
+        end="*",
+        repeat=2,
+        fake_count=20,
+    )
+    report = module.run_benchmark(config)
+    assert report.bridge_loaded is True
+    assert "bridge_extract_columns_ms" in report.timings
+    formatted = module.format_report(report)
+    assert "C# bridge loaded: True" in formatted
+    assert "bridge_extract_columns_ms" in formatted
 
 
 def test_benchmark_script_rejects_invalid_arguments() -> None:

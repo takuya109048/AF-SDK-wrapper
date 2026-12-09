@@ -1,26 +1,26 @@
-# セッション引き継ぎ（2026-12-09 時点）
+# セッション引き継ぎ（2026-12-10 時点）
 
 次のセッションの開始時に貼り付ける引き継ぎメッセージ。仕様・方針の正は各 README であり、本ファイルは作業の再開に必要な要点と経緯をまとめたもの（内容が README と食い違う場合は README に従う）。
 
 ```text
 AGENTS.md（または CLAUDE.md）、README.md、docs/usage.md、src/afsdk_wrapper/core/README.md（特に「純粋関数」と「Rust 移行」）、crates/afsdk-core/README.md、crates/afsdk-python/README.md、src/afsdk_wrapper/adapters/README.md、fakes/afsdk/README.md、tests/fixtures/README.md を読んでから作業を再開してください。
 
-## 現在の状態（main は #68 まで）
+## 現在の状態（main は #TBD まで）
 - 疑似 AF SDK（fakes/afsdk）: PI Data Archive（タグ検索・記録値・内挿値・サマリー・一括取得・filterExpression）と AF の階層（要素・属性・属性の現在値）。.NET の System 名前空間の疑似を含む。範囲は #35 の時点から変わっていない
 - core（Python 公開 API。実装はすべて Rust）:
   - データ型（列挙型、StatusFlags、DigitalState、PIValue、PointValue(s)、PointColumns、PointSummaries、PointError、ElementInfo、AttributeInfo、AttributeValue など）は PyO3 のクラス（#40〜#42、#65）
   - 純粋関数: quality_from_status、order_results、時刻と値の変換（utc_seconds、pi_values_from_parts、point_values_from_parts、point_columns_from_parts、point_columns_from_buffers など。#43、#60、#65、#66）、AF SDK の列挙型の値との対応（point_type_from_af_value、summary_types_af_value など。#45）、パスと引数の検査（parse_element_path / parse_attribute_path / parse_asset_path / check_positive）とサマリーの組み立て（point_summaries_from_parts）（#46）
   - Rust: 純粋クレート crates/afsdk-core と PyO3 バインディング crates/afsdk-python（afsdk_wrapper._rust）。Cargo.toml の [profile.release] に thin LTO と codegen-units = 1 を設定
-- adapters: PIClient と AFClient。.NET のオブジェクトから値を取り出して core（Rust）に渡すだけの層になった（Rust 移行の段階 1〜3 はすべて済み）。`PIClient` に列指向取得メソッド `recorded_values_columns` / `interpolated_values_columns` を追加（#65）
+- adapters: PIClient と AFClient。.NET のオブジェクトから値を取り出して core（Rust）に渡すだけの層になった（Rust 移行の段階 1〜3 はすべて済み）。`PIClient` に列指向取得メソッド `recorded_values_columns` / `interpolated_values_columns` を追加（#65）。環境変数 `AFSDK_BRIDGE_DLL`・`load_bridge`・`is_bridge_loaded` によるオプション C# ブリッジ DLL の自動読み込みと、未導入・読み込み失敗時の Python ループへの透過フォールバックを統合（#TBD）
 - 高速化（#52）: AF SDK の値から作る PIValue は時刻の datetime を最初の参照で作って保持する（遅延生成）。datetime は afsdk-core の UtcTimestamp::to_civil で暦の日時に分解し、Python の datetime(...) を 1 回呼び出して作る。adapters の to_pi_values は .NET のプロパティの参照を 1 値につき 1 回にした。v0.3.0 でリリースした
 - 高速化（#56）: datetime / timedelta からマイクロ秒を求めるときは、エポックとの差を timedelta(microseconds=1) で切り捨て除算して 1 回で求める。timezone.utc の datetime はオフセットの確認と作り直しを省く。Python から PIValue(...) を作る処理が約 1.9 倍速くなった。v0.3.1 でリリースした
 - 高速化（#60）: 大量値の変換と PointValues の組み立てを高速化した（UtcTimestamp::check_civil_range による暦分解なしの範囲検査、pi_values_from_parts の PyList 直接走査、point_values_from_parts による再検証の省略、PIValueData の exact 型判定先頭化と String / DigitalState の Box 化、adapters の to_pi_values での組み込み型判定インライン化と連続する同一 Status オブジェクトの Convert.ToInt32 省略、Cargo.toml の thin LTO）。v0.3.2 でリリースした
 - 高速化（#61）: PIValue の比較・生成と order_results を高速化した（PIValue.__eq__ の Rust 直接比較による datetime・タプル生成の廃止、PointValue/PointValues/PointSummaries/AttributeValue.__eq__ のタプル生成廃止、datetime/timedelta 判定の exact ファーストパスと intern! による属性名キャッシュ、afsdk_core::order_result_indices と AsciiInsensitive 借用キーによるゼロコピー照合、_rust.order_results への Python ループ統合）。v0.3.2 でリリースした
-- 実機計測ツール（#64）: 本物・疑似 AF SDK 両対応のボトルネック内訳計測スクリプト `scripts/benchmark_afsdk.py` と手順 `scripts/README.md` を追加（PI I/O・pythonnet 境界・`Status` の `is` キャッシュヒット率・Rust 組み立て・遅延 `datetime` 生成を分解計測）
+- 実機計測ツール（#64、#TBD）: 本物・疑似 AF SDK 両対応のボトルネック内訳計測スクリプト `scripts/benchmark_afsdk.py` と手順 `scripts/README.md` を追加（PI I/O・pythonnet 境界・`Status` の `is` キャッシュヒット率・Rust 組み立て・列指向 Python/C# ブリッジ比較・遅延 `datetime` 生成を分解計測）
 - 列指向 API（#65、#66）: `PointColumns`（Rust 所有の連続配列 `timestamps_us: i64` / `values: f64` / `qualities: u8` / `flags: u8` を Python Buffer Protocol 経由の読み取り専用 1D `memoryview` としてゼロコピー公開）と `point_columns_from_parts`・`point_columns_from_buffers`（C 連続バッファからの O(1) 一括検証・構築）・`PIClient.recorded_values_columns` / `interpolated_values_columns` を追加。外部依存ゼロのまま NumPy / Arrow 等へゼロコピー受け渡し可能。v0.4.0 でリリースした
-- C# ブリッジ実装（#66、#68）: 本物 AF SDK の .NET 境界往復を O(1) に減らすオプション C# ブリッジ DLL の設計書 `docs/csharp-bridge-design.md` および C# 5 互換実装 `bridge/AfsdkWrapper.Bridge/`（`ColumnExtractor.cs`・`.csproj`・`csc.exe` 用 `build.ps1`・公式リファレンス準拠スタブでの C# 単体テスト `tests/run_tests.ps1`）を追加（10 万件の C# 抽出は 1.59 ms、DLL サイズ 6 KB）
+- C# ブリッジ実装・統合（#66、#68、#TBD）: 本物 AF SDK の .NET 境界往復を O(1) に減らすオプション C# ブリッジ DLL の設計書 `docs/csharp-bridge-design.md`、C# 5 互換実装 `bridge/AfsdkWrapper.Bridge/`（`ColumnExtractor.cs`・`.csproj`・`csc.exe` 用 `build.ps1`・公式リファレンス準拠スタブでの C# 単体テスト `tests/run_tests.ps1`。10 万件の C# 抽出は 1.59 ms、DLL サイズ 6 KB）、および `adapters/bridge.py` による透過統合とフォールバックを追加
 - リリース: v0.1.0（2026-12-08、#37）、v0.2.0（2026-12-09、#49。Rust 移行）、v0.3.0（2026-12-09、#54。#52 の高速化）、v0.3.1（2026-12-09、#56 の高速化）、v0.3.2（2026-12-09、#60・#61 の高速化）、v0.4.0（2026-12-10、#64・#65・#66 の列指向 API・実機計測ツール・C# ブリッジ設計）をリリース済み。いずれも Release ワークフロー（#37、#38）で作成し、zip に wheel（_rust.pyd を含む）・README.md・RELEASE_NOTES.md・usage.md を入れている。main のバージョンは 0.4.0
-- テスト: Python 581 件・Rust 33 件。tests/fixtures/core/ の JSON（quality_from_status、order_results、utc_timestamp、af_enum_values、validation、point_columns）を Python と Rust の両方で検証する
+- テスト: Python 593 件・Rust 33 件。tests/fixtures/core/ の JSON（quality_from_status、order_results、utc_timestamp、af_enum_values、validation、point_columns）を Python と Rust の両方で検証する
 
 ## 決定済みの方針
 - Rust 優先: .NET に触れない処理はすべて Rust で実装し、adapters には .NET・pythonnet に触れる処理だけを置く（#39。CLAUDE.md・AGENTS.md・core/README.md の「Rust 移行」）
@@ -47,7 +47,7 @@ AGENTS.md（または CLAUDE.md）、README.md、docs/usage.md、src/afsdk_wrapp
 - AGENTS.md と CLAUDE.md は単独の本文として並存させ、片方を更新したらもう片方も同期する（#25）
 
 ## 次の作業の候補（未決定。ユーザーに確認する）
-1. 実機計測（`scripts/benchmark_afsdk.py --mode real`）を行い、結果に応じて `docs/csharp-bridge-design.md` に基づく C# ブリッジ DLL の導入・実機検証を進める
+1. 本物の AF SDK 環境（Windows + `pythonnet`）で `bridge/AfsdkWrapper.Bridge/build.ps1` をビルドし、`AFSDK_BRIDGE_DLL` を指定して `scripts/benchmark_afsdk.py --mode real` で実測・出力等価性検証を行う（`docs/csharp-bridge-design.md` §5 の確認項目）
 2. AF の属性の時系列データ（AFAttribute.Data）や複数属性の一括取得（AFAttributeList）に対応する
 3. core に新しい計算処理（時系列の前処理・集計など）を Rust で追加する（どの計算かの要件はユーザーの指定が必要）
 4. 本物の AF SDK で動かすときの注意点（暫定仕様に依存しない使い方、確認できていない挙動の一覧）を利用者向けにまとめる

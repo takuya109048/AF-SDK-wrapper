@@ -5,6 +5,7 @@ import する（import 時に OSIsoft.AF を読み込むため、本番では先
 仕様は adapters/README.md を参照。
 """
 
+from afsdk_wrapper.adapters.bridge import is_bridge_loaded, load_bridge
 from afsdk_wrapper.adapters.errors import (
     AfsdkNotAvailableError,
     AfsdkWrapperError,
@@ -26,5 +27,7 @@ __all__ = [
     "PointDataError",
     "PointNotFoundError",
     "ServerNotFoundError",
+    "is_bridge_loaded",
     "load_afsdk",
+    "load_bridge",
 ]

@@ -21,6 +21,7 @@ from System import Convert, String
 from System import Exception as NetException
 from System.Collections.Generic import List
 
+from afsdk_wrapper.adapters import bridge
 from afsdk_wrapper.adapters.net_errors import translate_errors
 from afsdk_wrapper.core import (
     AttributeInfo,
@@ -266,10 +267,22 @@ def _extract_column_parts(
     return seconds, data, statuses
 
 
-def to_point_columns(point_name: str, values: AFValues) -> PointColumns:
-    """AFValues を列指向の PointColumns にする（PIValue / DigitalState の生成を省く）。"""
+def _to_point_columns_python(point_name: str, values: AFValues) -> PointColumns:
+    """Python ループで AFValues から列指向の PointColumns を作る（フォールバック経路）。"""
     seconds, data, statuses = _extract_column_parts(values)
     return point_columns_from_parts(point_name, seconds, data, statuses)
+
+
+def to_point_columns(point_name: str, values: AFValues) -> PointColumns:
+    """AFValues を列指向の PointColumns にする。
+
+    オプションの C# ブリッジ DLL が有効なら 1 回の呼び出しで抽出し、
+    未導入時は Python ループで取り出して Rust へ渡す。
+    """
+    bridged = bridge.extract_point_columns(point_name, values)
+    if bridged is not None:
+        return bridged
+    return _to_point_columns_python(point_name, values)
 
 
 def wrapped_value_error(value: AFValue, point: PIPoint | None = None) -> PointError | None:

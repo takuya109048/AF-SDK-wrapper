@@ -20,7 +20,11 @@
 | `net_status_cached_ms` | `is` キャッシュ付き `Status` 整数化 | 本物 pythonnet で `is` 同一キャッシュが効くかとヒット率（`status_cache_hit_rate`） |
 | `rust_point_values_from_parts_ms` | `point_values_from_parts(...)` | Rust 側での `PointValues` / `PIValue` 組み立て時間 |
 | `wrapper_to_point_values_ms` | `convert.to_point_values(...)` | `.NET` 取り出し＋Rust 組み立ての合計変換時間 |
+| `wrapper_to_point_columns_python_ms` | Python ループ＋`point_columns_from_parts(...)` | ブリッジなしでの列指向変換時間 |
+| `wrapper_to_point_columns_ms` | `convert.to_point_columns(...)` | 現在の設定（ブリッジ有効時はブリッジ経路）での列指向変換時間 |
+| `bridge_extract_columns_ms` | `ColumnExtractor.ExtractColumns(...)` | C# ブリッジ有効時のみ出力。C# 側の 1 パス抽出時間 |
 | `client_recorded_values_ms` | `PIClient.recorded_values(...)` | タグ解決・I/O・変換を含むエンドツーエンド時間 |
+| `client_recorded_values_columns_ms` | `PIClient.recorded_values_columns(...)` | 列指向 API でのエンドツーエンド時間 |
 | `timestamp_materialize_ms` | 全件の `.timestamp` 初回参照 | 遅延 `datetime` 生成の合計時間 |
 
 ### 実行方法
@@ -35,6 +39,7 @@ python scripts/benchmark_afsdk.py --mode real --server PIDA01 --tag Plant.Flow -
 
 - `--server` を省略すると既定の PI Data Archive へ接続する
 - `OSIsoft.AFSDK.dll` が GAC にない場合は、事前に環境変数 `AFSDK_ASSEMBLY_DIR` を設定する
+- C# ブリッジ DLL を併用して比較する場合は、環境変数 `AFSDK_BRIDGE_DLL` に `AfsdkWrapper.Bridge.dll` のパスを設定する（`bridge_loaded: true` となり、Python ループ列指向と C# ブリッジ列指向の両方を並べて出力する）
 
 #### 疑似 AF SDK 環境（開発・CI）
 
