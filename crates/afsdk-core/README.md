@@ -38,6 +38,7 @@
 
 - `quality_from_status(status: i64) -> Result<StatusFlags, CoreError>`
 - `UtcTimestamp::from_seconds(seconds: f64) -> Result<UtcTimestamp, CoreError>`（秒をマイクロ秒に偶数丸め）と `UtcTimestamp::as_seconds(self) -> f64`（`tests/fixtures/core/utc_timestamp.json` で Python 版と一致を確認）
+- `UtcTimestamp::to_civil(self) -> Result<CivilDateTime, CoreError>`（UTC の暦の日時（年・月・日・時・分・秒・マイクロ秒）に分解する。Python の `datetime` の範囲（1 年 1 月 1 日〜9999 年 12 月 31 日）の外は `CoreError`。`utc_timestamp.json` の `civil_cases` / `civil_error_cases`）
 - `PointType::from_af_value(value: i64) -> Result<PointType, CoreError>`、`SummaryType::from_af_value`、`summary_types_af_value(types) -> Result<i64, CoreError>`、各列挙型の `af_value(self) -> i64`（AF SDK の列挙型の値との対応。`src/af_codes.rs`、`tests/fixtures/core/af_enum_values.json` で Python 版と一致を確認）
 - `summary_types_from_af_values(values: &[i64]) -> Result<Vec<SummaryType>, CoreError>`（サマリーの結果のキー。重複は `CoreError`）
 - `check_positive`、`element_path`、`attribute_path`、`asset_path`（`AssetPath` を返す。`src/validation.rs`、`tests/fixtures/core/validation.json` で Python 版と一致を確認）

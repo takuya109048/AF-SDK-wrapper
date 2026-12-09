@@ -153,6 +153,9 @@ def to_point_info(point: PIPoint) -> PointInfo:
 
 
 def _to_value_data(value: object) -> PIValueData:
+    # 多くの値は float などの組み込みの型のため、先に型そのもので判定する
+    if type(value) is float or type(value) is int or type(value) is str:
+        return value
     if isinstance(value, AFEnumerationValue):
         return DigitalState(value.Name, value.Value)
     if isinstance(value, bool | int | float | str):
@@ -160,26 +163,40 @@ def _to_value_data(value: object) -> PIValueData:
     return str(value)
 
 
+def _utc_seconds(value: AFValue) -> float:
+    """AFValue の時刻（UtcSeconds）。.NET のプロパティの参照は 1 回にする。"""
+    timestamp = value.Timestamp
+    if timestamp is None:
+        raise InvalidArgumentError("AFValue has no timestamp")
+    return timestamp.UtcSeconds
+
+
 def to_pi_value(value: AFValue) -> PIValue:
     """AFValue を PIValue にする。タイムスタンプのない値は InvalidArgumentError。"""
-    if value.Timestamp is None:
-        raise InvalidArgumentError("AFValue has no timestamp")
     return pi_value_from_parts(
-        value.Timestamp.UtcSeconds, _to_value_data(value.Value), enum_value(value.Status)
+        _utc_seconds(value), _to_value_data(value.Value), enum_value(value.Status)
     )
 
 
 def to_pi_values(values: AFValues) -> tuple[PIValue, ...]:
-    """AFValues を PIValue のタプルにする（.NET から取り出した値を Rust にまとめて渡す）。"""
+    """AFValues を PIValue のタプルにする（.NET から取り出した値を Rust にまとめて渡す）。
+
+    値の数だけ回るため、.NET のプロパティの参照は 1 値につき 1 回ずつにし、
+    リストへの追加と列挙型の変換の関数はループの外で取り出しておく。
+    """
     seconds: list[float] = []
     data: list[PIValueData] = []
     statuses: list[int] = []
+    add_seconds, add_data, add_status = seconds.append, data.append, statuses.append
+    to_int = Convert.ToInt32
+    to_data = _to_value_data
     for value in values:
-        if value.Timestamp is None:
+        timestamp = value.Timestamp
+        if timestamp is None:
             raise InvalidArgumentError("AFValue has no timestamp")
-        seconds.append(value.Timestamp.UtcSeconds)
-        data.append(_to_value_data(value.Value))
-        statuses.append(enum_value(value.Status))
+        add_seconds(timestamp.UtcSeconds)
+        add_data(to_data(value.Value))
+        add_status(to_int(value.Status))
     return pi_values_from_parts(seconds, data, statuses)
 
 

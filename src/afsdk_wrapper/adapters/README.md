@@ -98,7 +98,7 @@ values = client.recorded_values(["Plant.Flow", "Plant.Valve"], "*-1d", "*")
 
 | 変換 | 内容 |
 | --- | --- |
-| `AFValue` → `PIValue` | adapters は `Timestamp.UtcSeconds`（本物・疑似とも `float`）、`Value`（`AFEnumerationValue` は `DigitalState` に変換）、`Status` のビット値を取り出し、core の `pi_value_from_parts` / `pi_values_from_parts`（Rust）で `PIValue` を作る（時刻はマイクロ秒に丸める）。`DateTime` を介さないのは、pythonnet 3 では .NET の `DateTime` が Python の `datetime` に自動変換されないため |
+| `AFValue` → `PIValue` | adapters は `Timestamp.UtcSeconds`（本物・疑似とも `float`）、`Value`（`AFEnumerationValue` は `DigitalState` に変換）、`Status` のビット値を取り出し、core の `pi_value_from_parts` / `pi_values_from_parts`（Rust）で `PIValue` を作る（時刻はマイクロ秒に丸める）。`DateTime` を介さないのは、pythonnet 3 では .NET の `DateTime` が Python の `datetime` に自動変換されないため。値の数だけ .NET を呼び出すため、`Timestamp` などのプロパティの参照は 1 値につき 1 回にする |
 | エラーを包んだ `AFValue` / `AFValues` → `PointError` | 一括取得で `Status=Bad` かつ `Value` が例外の `AFValue`（またはその 1 件だけの `AFValues`）を `PointError(kind=DATA_ERROR)` にする |
 | `PIPoint` → `PointInfo` | `Name`, `PointType`, `Step`。`PointType` は `System.Convert.ToInt32` で取り出した値を core の `point_type_from_af_value`（Rust）で変換する |
 | core の列挙型 ↔ AF SDK の列挙型 | 値の対応は core（Rust）の `*_af_value` / `*_from_af_value` で求め、AF SDK の列挙型は値から列挙型のコンストラクター（`AFBoundaryType(値)` など）で作る。`SummaryType` の集合は `summary_types_af_value` で `AFSummaryTypes` のフラグの値に合成する。サマリーの結果のキー（`AFSummaryTypes`）は `summary_type_from_af_value` で `SummaryType` にする |

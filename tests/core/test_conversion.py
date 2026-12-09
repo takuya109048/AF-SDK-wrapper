@@ -102,3 +102,32 @@ def test_pi_values_from_parts() -> None:
     assert pi_values_from_parts([], [], []) == ()
     with pytest.raises(InvalidArgumentError, match="same length"):
         pi_values_from_parts([0.0], [], [192])
+
+
+@pytest.mark.parametrize(
+    "case", FIXTURE["civil_cases"], ids=[str(case["name"]) for case in FIXTURE["civil_cases"]]
+)
+def test_civil_cases_match_python_datetime(case: dict) -> None:
+    expected = case["expected"]
+    civil = datetime(**expected, tzinfo=UTC)
+    # 言語非依存データの期待値が Python の datetime と一致する
+    assert civil == EPOCH + timedelta(microseconds=case["input"]["micros"])
+    # UTC 以外のオフセット 0 のタイムゾーンは、マイクロ秒から UTC の datetime に作り直す
+    other_utc = datetime(**expected, tzinfo=timezone(timedelta(0), "Z"))
+    timestamp = PIValue(other_utc, 1.0).timestamp
+    assert timestamp == civil
+    assert timestamp.tzinfo is UTC
+
+
+def test_pi_value_from_parts_timestamp_range_and_identity() -> None:
+    lowest = pi_value_from_parts(-62_135_596_800.0, 1.0, 192)
+    assert lowest.timestamp == datetime.min.replace(tzinfo=UTC)
+    highest = pi_value_from_parts(253_402_300_799.0, 1.0, 192)
+    assert highest.timestamp == datetime.max.replace(microsecond=0, tzinfo=UTC)
+    # 時刻の datetime は最初の参照で作って保持する（同じオブジェクトを返す）
+    assert highest.timestamp is highest.timestamp
+    for seconds in (-62_135_596_801.0, 253_402_300_800.0):
+        with pytest.raises(InvalidArgumentError, match="out of range"):
+            pi_value_from_parts(seconds, 1.0, 192)
+        with pytest.raises(InvalidArgumentError, match="out of range"):
+            pi_values_from_parts([0.0, seconds], [1.0, 2.0], [192, 192])

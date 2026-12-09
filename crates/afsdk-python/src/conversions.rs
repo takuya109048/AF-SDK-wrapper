@@ -58,13 +58,8 @@ fn build_pi_value(
 ) -> PyResult<PIValue> {
     let timestamp = UtcTimestamp::from_seconds(seconds).map_err(|error| core_error(py, error))?;
     let flags = quality_from_status(status).map_err(|error| core_error(py, error))?;
-    PIValue::from_parts(
-        py,
-        timestamp.as_micros(),
-        PIValueData::extract(value)?,
-        flags,
-    )
-    .map_err(|error| datetime_range_error(py, error))
+    PIValue::from_parts(timestamp.as_micros(), PIValueData::extract(value)?, flags)
+        .map_err(|error| datetime_range_error(py, error))
 }
 
 /// AF SDK の値から取り出した時刻（`UtcSeconds`）・値・状態（`AFValueStatus` のビット値）で `PIValue` を作る。

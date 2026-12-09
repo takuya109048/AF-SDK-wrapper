@@ -5,10 +5,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use afsdk_core::{
-    AssetPath, BoundaryType, CalculationBasis, PIValue, PIValueData, PointError, PointErrorKind,
-    PointSummaries, PointType, PointValue, PointValues, Quality, RetrievalMode, StatusFlags,
-    SummaryType, TimestampCalculation, UtcTimestamp, asset_path, check_positive, order_results,
-    quality_from_status, summary_types_af_value, summary_types_from_af_values,
+    AssetPath, BoundaryType, CalculationBasis, CivilDateTime, PIValue, PIValueData, PointError,
+    PointErrorKind, PointSummaries, PointType, PointValue, PointValues, Quality, RetrievalMode,
+    StatusFlags, SummaryType, TimestampCalculation, UtcTimestamp, asset_path, check_positive,
+    order_results, quality_from_status, summary_types_af_value, summary_types_from_af_values,
 };
 use serde::Deserialize;
 
@@ -252,6 +252,32 @@ struct TimestampFixture {
     cases: Vec<TimestampCase>,
     error_cases: Vec<TimestampErrorCase>,
     to_seconds_cases: Vec<ToSecondsCase>,
+    civil_cases: Vec<CivilCase>,
+    civil_error_cases: Vec<CivilErrorCase>,
+}
+
+#[derive(Deserialize)]
+struct CivilCase {
+    name: String,
+    input: MicrosInput,
+    expected: CivilExpected,
+}
+
+#[derive(Deserialize)]
+struct CivilErrorCase {
+    name: String,
+    input: MicrosInput,
+}
+
+#[derive(Deserialize)]
+struct CivilExpected {
+    year: u16,
+    month: u8,
+    day: u8,
+    hour: u8,
+    minute: u8,
+    second: u8,
+    microsecond: u32,
 }
 
 #[derive(Deserialize)]
@@ -336,6 +362,32 @@ fn utc_timestamp_matches_shared_fixtures() {
         let seconds = special_seconds(&case.input.seconds);
         assert!(
             UtcTimestamp::from_seconds(seconds).is_err(),
+            "case '{}' must be an error",
+            case.name
+        );
+    }
+    for case in fixture.civil_cases {
+        let e = case.expected;
+        assert_eq!(
+            UtcTimestamp::from_micros(case.input.micros).to_civil(),
+            Ok(CivilDateTime {
+                year: e.year,
+                month: e.month,
+                day: e.day,
+                hour: e.hour,
+                minute: e.minute,
+                second: e.second,
+                microsecond: e.microsecond,
+            }),
+            "mismatch in case '{}'",
+            case.name
+        );
+    }
+    for case in fixture.civil_error_cases {
+        assert!(
+            UtcTimestamp::from_micros(case.input.micros)
+                .to_civil()
+                .is_err(),
             "case '{}' must be an error",
             case.name
         );

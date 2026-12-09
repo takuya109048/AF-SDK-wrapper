@@ -15,9 +15,9 @@ pub use errors::CoreError;
 pub use ordering::{HasPointName, order_results};
 pub use status::quality_from_status;
 pub use types::{
-    AttributeInfo, AttributeValue, BoundaryType, CalculationBasis, DigitalState, ElementInfo,
-    PIValue, PIValueData, PointError, PointErrorKind, PointInfo, PointSummaries, PointType,
-    PointValue, PointValues, Quality, RetrievalMode, StatusFlags, SummariesResult, SummaryType,
-    TimestampCalculation, UtcTimestamp, ValueResult, ValuesResult,
+    AttributeInfo, AttributeValue, BoundaryType, CalculationBasis, CivilDateTime, DigitalState,
+    ElementInfo, PIValue, PIValueData, PointError, PointErrorKind, PointInfo, PointSummaries,
+    PointType, PointValue, PointValues, Quality, RetrievalMode, StatusFlags, SummariesResult,
+    SummaryType, TimestampCalculation, UtcTimestamp, ValueResult, ValuesResult,
 };
 pub use validation::{AssetPath, asset_path, attribute_path, check_positive, element_path};
