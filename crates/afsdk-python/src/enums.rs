@@ -17,7 +17,7 @@ macro_rules! py_enum {
         }
     ) => {
         $(#[$doc])*
-        #[pyclass(frozen, eq, hash, module = "afsdk_wrapper.core")]
+        #[pyclass(frozen, eq, hash, from_py_object, module = "afsdk_wrapper.core")]
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
         #[allow(non_camel_case_types, clippy::upper_case_acronyms)]
         pub enum $name {

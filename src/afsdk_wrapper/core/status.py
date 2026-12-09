@@ -12,11 +12,6 @@ def quality_from_status(status: int) -> StatusFlags:
     実装は Rust クレート `afsdk-core` に委譲する。
     """
     try:
-        quality, substituted, annotated = _rust.quality_from_status(status)
+        return _rust.quality_from_status(status)
     except (ValueError, OverflowError) as exc:
         raise InvalidArgumentError(str(exc)) from None
-    return StatusFlags(
-        quality=quality,
-        substituted=substituted,
-        annotated=annotated,
-    )

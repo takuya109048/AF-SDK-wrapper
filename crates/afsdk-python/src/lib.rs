@@ -3,6 +3,7 @@
 //! ドメインロジックは持たず、型・エラーの変換と `afsdk-core` への委譲のみを行う。
 
 mod enums;
+mod records;
 
 use afsdk_core::{CoreError, HasPointName, PointError};
 use pyo3::exceptions::PyValueError;
@@ -23,7 +24,7 @@ impl HasPointName for IndexedName {
 #[derive(Debug, PartialEq, Eq, IntoPyObject)]
 enum OrderPlanEntry {
     Matched(usize),
-    Missing((String, enums::PointErrorKind, String)),
+    Missing(records::PointError),
 }
 
 fn build_order_plan(requested: &[String], result_names: &[String]) -> Vec<OrderPlanEntry> {
@@ -42,18 +43,16 @@ fn build_order_plan(requested: &[String], result_names: &[String]) -> Vec<OrderP
         .into_iter()
         .map(|entry| match entry {
             Ok(item) => OrderPlanEntry::Matched(item.index),
-            Err(error) => {
-                OrderPlanEntry::Missing((error.point_name, error.kind.into(), error.message))
-            }
+            Err(error) => OrderPlanEntry::Missing(error.into()),
         })
         .collect()
 }
 
 /// `afsdk_core::quality_from_status` の Python 向けラッパー。
 #[pyfunction]
-fn quality_from_status(status: i64) -> PyResult<(enums::Quality, bool, bool)> {
+fn quality_from_status(status: i64) -> PyResult<records::StatusFlags> {
     match afsdk_core::quality_from_status(status) {
-        Ok(flags) => Ok((flags.quality.into(), flags.substituted, flags.annotated)),
+        Ok(flags) => Ok(flags.into()),
         Err(CoreError::InvalidArgument(message)) => Err(PyValueError::new_err(message)),
     }
 }
@@ -67,6 +66,7 @@ fn order_result_indices(requested: Vec<String>, result_names: Vec<String>) -> Ve
 #[pymodule]
 fn _rust(m: &Bound<'_, PyModule>) -> PyResult<()> {
     enums::register(m)?;
+    records::register(m)?;
     m.add_function(wrap_pyfunction!(quality_from_status, m)?)?;
     m.add_function(wrap_pyfunction!(order_result_indices, m)?)?;
     Ok(())
@@ -84,11 +84,11 @@ mod tests {
             build_order_plan(&requested, &result_names),
             vec![
                 OrderPlanEntry::Matched(1),
-                OrderPlanEntry::Missing((
-                    "Missing".to_owned(),
-                    enums::PointErrorKind::NOT_FOUND,
-                    "PI Point not found: Missing".to_owned(),
-                )),
+                OrderPlanEntry::Missing(records::PointError {
+                    point_name: "Missing".to_owned(),
+                    kind: enums::PointErrorKind::NOT_FOUND,
+                    message: "PI Point not found: Missing".to_owned(),
+                }),
                 OrderPlanEntry::Matched(0),
             ]
         );

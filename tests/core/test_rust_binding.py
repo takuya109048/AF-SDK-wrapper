@@ -6,10 +6,15 @@ import pytest
 
 from afsdk_wrapper import _rust
 from afsdk_wrapper.core import (
+    AttributeInfo,
     BoundaryType,
     CalculationBasis,
+    DigitalState,
+    ElementInfo,
     InvalidArgumentError,
+    PointError,
     PointErrorKind,
+    PointInfo,
     PointType,
     Quality,
     RetrievalMode,
@@ -27,8 +32,7 @@ def test_rust_extension_module_is_compiled_binary() -> None:
 
 
 def test_rust_quality_from_status_direct_and_error_translation() -> None:
-    quality, substituted, annotated = _rust.quality_from_status(192)
-    assert quality is Quality.GOOD and (substituted, annotated) == (False, False)
+    assert _rust.quality_from_status(192) == StatusFlags(Quality.GOOD, False, False)
     with pytest.raises(ValueError, match="negative"):
         _rust.quality_from_status(-1)
     assert quality_from_status(192) == StatusFlags(Quality.GOOD, False, False)
@@ -41,7 +45,7 @@ def test_rust_quality_from_status_direct_and_error_translation() -> None:
 def test_rust_order_result_indices_direct() -> None:
     assert _rust.order_result_indices(["b", "Missing", "A"], ["a", "B"]) == [
         1,
-        ("Missing", PointErrorKind.NOT_FOUND, "PI Point not found: Missing"),
+        PointError("Missing", PointErrorKind.NOT_FOUND, "PI Point not found: Missing"),
         0,
     ]
 
@@ -87,3 +91,50 @@ def test_enum_members_returned_from_rust_are_identical() -> None:
 def test_enum_rejects_unknown_values(value: str) -> None:
     with pytest.raises(ValueError, match="is not a valid Quality"):
         Quality(value)
+
+
+RECORDS = (StatusFlags, DigitalState, PointInfo, ElementInfo, AttributeInfo, PointError)
+
+
+@pytest.mark.parametrize("record", RECORDS)
+def test_records_are_rust_classes(record: type) -> None:
+    assert record.__module__ == "afsdk_wrapper.core"
+    assert _rust.__dict__[record.__name__] is record
+
+
+def test_records_behave_like_frozen_dataclasses() -> None:
+    state = DigitalState("I/O Timeout", 246)
+    assert state == DigitalState(name="I/O Timeout", code=246)
+    assert hash(state) == hash(DigitalState("I/O Timeout", 246))
+    assert state != DigitalState("I/O Timeout", 247)
+    assert state != ("I/O Timeout", 246)
+    assert (state.name, state.code) == ("I/O Timeout", 246)
+    assert repr(state) == "DigitalState(name='I/O Timeout', code=246)"
+    with pytest.raises(AttributeError):
+        state.code = 1  # type: ignore[misc]
+    match state:
+        case DigitalState(name, code):
+            assert (name, code) == ("I/O Timeout", 246)
+
+
+def test_record_reprs_match_dataclasses() -> None:
+    assert repr(StatusFlags(Quality.BAD, True, False)) == (
+        "StatusFlags(quality=<Quality.BAD: 'bad'>, substituted=True, annotated=False)"
+    )
+    assert repr(PointInfo("A'B", PointType.INT32, False)) == (
+        "PointInfo(name=\"A'B\", point_type=<PointType.INT32: 'int32'>, step=False)"
+    )
+    assert repr(AttributeInfo("Flow", "\\\\S\\D\\E|Flow", "", False, None)) == (
+        "AttributeInfo(name='Flow', path='\\\\\\\\S\\\\D\\\\E|Flow', description='', "
+        "has_children=False, pi_point=None)"
+    )
+    assert repr(PointError("A", PointErrorKind.DATA_ERROR, "boom")) == (
+        "PointError(point_name='A', kind=<PointErrorKind.DATA_ERROR: 'data_error'>, message='boom')"
+    )
+
+
+def test_records_reject_wrong_field_types() -> None:
+    with pytest.raises(TypeError):
+        DigitalState(246, "I/O Timeout")  # type: ignore[arg-type]
+    with pytest.raises(TypeError):
+        PointInfo("A", "int32", False)  # type: ignore[arg-type]
