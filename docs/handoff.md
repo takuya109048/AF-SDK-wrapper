@@ -13,8 +13,8 @@ AGENTS.md（または CLAUDE.md）、README.md、docs/usage.md、src/afsdk_wrapp
   - Rust: 純粋クレート crates/afsdk-core と PyO3 バインディング crates/afsdk-python（afsdk_wrapper._rust）
 - adapters: PIClient と AFClient。.NET のオブジェクトから値を取り出して core（Rust）に渡すだけの層になった（Rust 移行の段階 1〜3 はすべて済み）
 - 高速化（#52）: AF SDK の値から作る PIValue は時刻の datetime を最初の参照で作って保持する（遅延生成）。datetime は afsdk-core の UtcTimestamp::to_civil で暦の日時に分解し、Python の datetime(...) を 1 回呼び出して作る。adapters の to_pi_values は .NET のプロパティの参照を 1 値につき 1 回にした。v0.3.0 でリリースした
-- 高速化（#56）: datetime / timedelta からマイクロ秒を求めるときは、エポックとの差を timedelta(microseconds=1) で切り捨て除算して 1 回で求める。timezone.utc の datetime はオフセットの確認と作り直しを省く。Python から PIValue(...) を作る処理が約 1.9 倍速くなった。リリースはまだ（main のバージョンは 0.3.0 のまま）
-- リリース: v0.1.0（2026-12-08、#37 のコミット）、v0.2.0（2026-12-09、#49 のコミット 58a3eb7。Rust 移行を含む）、v0.3.0（2026-12-09、#54 のコミット 0e7895a。#52 の高速化）をリリース済み。いずれも Release ワークフロー（#37、#38）で作成し、zip に wheel（_rust.pyd を含む）・README.md・RELEASE_NOTES.md・usage.md を入れている。main のバージョンは 0.3.0
+- 高速化（#56）: datetime / timedelta からマイクロ秒を求めるときは、エポックとの差を timedelta(microseconds=1) で切り捨て除算して 1 回で求める。timezone.utc の datetime はオフセットの確認と作り直しを省く。Python から PIValue(...) を作る処理が約 1.9 倍速くなった。v0.3.1 でリリースした
+- リリース: v0.1.0（2026-12-08、#37 のコミット）、v0.2.0（2026-12-09、#49 のコミット 58a3eb7。Rust 移行を含む）、v0.3.0（2026-12-09、#54 のコミット 0e7895a。#52 の高速化）、v0.3.1（2026-12-09、#56 の高速化）をリリース済み。いずれも Release ワークフロー（#37、#38）で作成し、zip に wheel（_rust.pyd を含む）・README.md・RELEASE_NOTES.md・usage.md を入れている。main のバージョンは 0.3.1
 - テスト: Python 557 件・Rust 29 件。tests/fixtures/core/ の JSON（quality_from_status、order_results、utc_timestamp、af_enum_values、validation）を Python と Rust の両方で検証する
 
 ## 決定済みの方針
@@ -37,11 +37,10 @@ AGENTS.md（または CLAUDE.md）、README.md、docs/usage.md、src/afsdk_wrapp
 - AGENTS.md と CLAUDE.md は単独の本文として並存させ、片方を更新したらもう片方も同期する（#25）
 
 ## 次の作業の候補（未決定。ユーザーに確認する）
-1. #56 の内容のリリース（v0.3.1 など。ユーザーの指示があれば行う）
-2. AF の属性の時系列データ（AFAttribute.Data）や複数属性の一括取得（AFAttributeList）に対応する
-3. core に新しい計算処理（時系列の前処理・集計など）を Rust で追加する（どの計算かの要件はユーザーの指定が必要）
-4. 本物の AF SDK で動かすときの注意点（暫定仕様に依存しない使い方、確認できていない挙動の一覧）を利用者向けにまとめる
-5. 高速化の続き: 疑似 AF SDK で測れるラッパー側のコストはほぼ減らし終えた。残りは .NET の呼び出しの回数で、本物の AF SDK がある環境で計測できるようになってから検討する
+1. AF の属性の時系列データ（AFAttribute.Data）や複数属性の一括取得（AFAttributeList）に対応する
+2. core に新しい計算処理（時系列の前処理・集計など）を Rust で追加する（どの計算かの要件はユーザーの指定が必要）
+3. 本物の AF SDK で動かすときの注意点（暫定仕様に依存しない使い方、確認できていない挙動の一覧）を利用者向けにまとめる
+4. 高速化の続き: 疑似 AF SDK で測れるラッパー側のコストはほぼ減らし終えた。残りは .NET の呼び出しの回数で、本物の AF SDK がある環境で計測できるようになってから検討する
 
 ## 注意点
 - README を先に更新する。1 PR = 1 目的。PR はドラフトで作り、ユーザーが「マージ」と言ったらスカッシュマージする（ドラフトのままでは API でマージできないため、先に pulls/{n}/ccr/ready_for_review を呼ぶ）
