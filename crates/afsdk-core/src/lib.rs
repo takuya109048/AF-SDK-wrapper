@@ -12,7 +12,7 @@ pub mod validation;
 
 pub use af_codes::{summary_types_af_value, summary_types_from_af_values};
 pub use errors::CoreError;
-pub use ordering::{HasPointName, order_results};
+pub use ordering::{HasPointName, order_result_indices, order_results};
 pub use status::quality_from_status;
 pub use types::{
     AttributeInfo, AttributeValue, BoundaryType, CalculationBasis, CivilDateTime, DigitalState,

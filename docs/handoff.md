@@ -5,7 +5,7 @@
 ```text
 AGENTS.md（または CLAUDE.md）、README.md、docs/usage.md、src/afsdk_wrapper/core/README.md（特に「純粋関数」と「Rust 移行」）、crates/afsdk-core/README.md、crates/afsdk-python/README.md、src/afsdk_wrapper/adapters/README.md、fakes/afsdk/README.md、tests/fixtures/README.md を読んでから作業を再開してください。
 
-## 現在の状態（main は #60 まで）
+## 現在の状態（main は #TBD まで）
 - 疑似 AF SDK（fakes/afsdk）: PI Data Archive（タグ検索・記録値・内挿値・サマリー・一括取得・filterExpression）と AF の階層（要素・属性・属性の現在値）。.NET の System 名前空間の疑似を含む。範囲は #35 の時点から変わっていない
 - core（Python 公開 API。実装はすべて Rust）:
   - データ型（列挙型、StatusFlags、DigitalState、PIValue、PointValue(s)、PointSummaries、PointError、ElementInfo、AttributeInfo、AttributeValue など）は PyO3 のクラス（#40〜#42）
@@ -15,8 +15,9 @@ AGENTS.md（または CLAUDE.md）、README.md、docs/usage.md、src/afsdk_wrapp
 - 高速化（#52）: AF SDK の値から作る PIValue は時刻の datetime を最初の参照で作って保持する（遅延生成）。datetime は afsdk-core の UtcTimestamp::to_civil で暦の日時に分解し、Python の datetime(...) を 1 回呼び出して作る。adapters の to_pi_values は .NET のプロパティの参照を 1 値につき 1 回にした。v0.3.0 でリリースした
 - 高速化（#56）: datetime / timedelta からマイクロ秒を求めるときは、エポックとの差を timedelta(microseconds=1) で切り捨て除算して 1 回で求める。timezone.utc の datetime はオフセットの確認と作り直しを省く。Python から PIValue(...) を作る処理が約 1.9 倍速くなった。v0.3.1 でリリースした
 - 高速化（#60）: 大量値の変換と PointValues の組み立てを高速化した（UtcTimestamp::check_civil_range による暦分解なしの範囲検査、pi_values_from_parts の PyList 直接走査、point_values_from_parts による再検証の省略、PIValueData の exact 型判定先頭化と String / DigitalState の Box 化、adapters の to_pi_values での組み込み型判定インライン化と連続する同一 Status オブジェクトの Convert.ToInt32 省略、Cargo.toml の thin LTO）。未リリース
+- 高速化（#TBD）: PIValue の比較・生成と order_results を高速化した（PIValue.__eq__ の Rust 直接比較による datetime・タプル生成の廃止、PointValue/PointValues/PointSummaries/AttributeValue.__eq__ のタプル生成廃止、datetime/timedelta 判定の exact ファーストパスと intern! による属性名キャッシュ、afsdk_core::order_result_indices と AsciiInsensitive 借用キーによるゼロコピー照合、_rust.order_results への Python ループ統合）。未リリース
 - リリース: v0.1.0（2026-12-08、#37 のコミット）、v0.2.0（2026-12-09、#49 のコミット 58a3eb7。Rust 移行を含む）、v0.3.0（2026-12-09、#54 のコミット 0e7895a。#52 の高速化）、v0.3.1（2026-12-09、#56 の高速化）をリリース済み。いずれも Release ワークフロー（#37、#38）で作成し、zip に wheel（_rust.pyd を含む）・README.md・RELEASE_NOTES.md・usage.md を入れている。main のバージョンは 0.3.1
-- テスト: Python 559 件・Rust 29 件。tests/fixtures/core/ の JSON（quality_from_status、order_results、utc_timestamp、af_enum_values、validation）を Python と Rust の両方で検証する
+- テスト: Python 560 件・Rust 30 件。tests/fixtures/core/ の JSON（quality_from_status、order_results、utc_timestamp、af_enum_values、validation）を Python と Rust の両方で検証する
 
 ## 決定済みの方針
 - Rust 優先: .NET に触れない処理はすべて Rust で実装し、adapters には .NET・pythonnet に触れる処理だけを置く（#39。CLAUDE.md・AGENTS.md・core/README.md の「Rust 移行」）
@@ -28,6 +29,7 @@ AGENTS.md（または CLAUDE.md）、README.md、docs/usage.md、src/afsdk_wrapp
   - #56 で v0.3.0 と比べた結果（1 回の呼び出し）: PIValue(UTC の datetime) 639 ns → 338 ns、interval_seconds 184 ns → 139 ns、utc_seconds は同等（datetime の引き算が大半）
   - v0.3.0 の AF SDK の値の変換（10 万件、約 51 ms）の内訳は、疑似 AF SDK の .NET の参照が約 30 ms、Rust の組み立てが約 11 ms、adapters の Python のループが約 9 ms。ループはリスト内包表記などに変えても速くならなかった（#56）
   - #60 で v0.3.1（main）と比べた結果（疑似 AF SDK、Windows x64・Python 3.13）: pi_values_from_parts（10 万件）12.0 ms → 9.1 ms（1.32x）、point_values_from_parts（10 万件）12.6 ms → 9.1 ms（1.39x）、to_pi_values（10 万件）70.6 ms → 47.0 ms（1.50x）、recorded_values 単一タグ（10 万件）153.0 ms → 128.6 ms（1.19x）、一括 10 タグ×1 万件 146.9 ms → 124.8 ms（1.18x）
+  - #TBD で #60（main）と比べた結果（Windows x64・Python 3.13）: PIValue ==（1000 件一致）108.7 µs → 10.5 µs（10.39x）、PIValue ==（1000 件・from_parts 直後の初回比較）0.71 ms → 0.17 ms（4.16x）、order_results（1000 タグ）0.39 ms → 0.16 ms（2.41x）、PIValue(utc_dt, 1.5) 生成 552.7 ns → 462.5 ns（1.19x）、utc_seconds 407.5 ns → 356.9 ns（1.14x）
   - .NET の呼び出しの回数を減らす案は見送った（#56）。AFValues.GetValueArrays を使っても要素ごとの参照と DateTime の変換が残り、状態の整数化（Convert.ToInt32）は pythonnet 3 が列挙型と int の暗黙の変換を廃止したため省けない。疑似 AF SDK では pythonnet の呼び出しのコストを測れないため、本物の AF SDK がある環境で測ってから判断する（なお #60 では Python のオブジェクト同一性 is だけを使い、連続して同一の Status オブジェクトが返る場合のみ Convert.ToInt32 を省く安全な最適化を入れた）
 - adapters に残すもの: .NET のオブジェクトの判定（エラーを包んだ値か、null か）とそれに基づく分岐、.NET のコレクションの選択（elements("") の AF データベース直下など）（#46）
 - AF SDK の列挙型の値はリファレンスに記載の数値を Rust に持つ。AF SDK の列挙型は値から列挙型のコンストラクター（AFBoundaryType(値) など）で作る（#45）
@@ -40,10 +42,10 @@ AGENTS.md（または CLAUDE.md）、README.md、docs/usage.md、src/afsdk_wrapp
 - AGENTS.md と CLAUDE.md は単独の本文として並存させ、片方を更新したらもう片方も同期する（#25）
 
 ## 次の作業の候補（未決定。ユーザーに確認する）
-1. 高速化の続き: PIValue の比較（__eq__ の Rust 直接比較）・生成（属性名のインターン化など）と order_results の Rust 側統合
-2. AF の属性の時系列データ（AFAttribute.Data）や複数属性の一括取得（AFAttributeList）に対応する
-3. core に新しい計算処理（時系列の前処理・集計など）を Rust で追加する（どの計算かの要件はユーザーの指定が必要）
-4. 本物の AF SDK で動かすときの注意点（暫定仕様に依存しない使い方、確認できていない挙動の一覧）を利用者向けにまとめる
+1. AF の属性の時系列データ（AFAttribute.Data）や複数属性の一括取得（AFAttributeList）に対応する
+2. core に新しい計算処理（時系列の前処理・集計など）を Rust で追加する（どの計算かの要件はユーザーの指定が必要）
+3. 本物の AF SDK で動かすときの注意点（暫定仕様に依存しない使い方、確認できていない挙動の一覧）を利用者向けにまとめる
+4. #60・#TBD の高速化を含めた次のリリース（v0.3.2 等）の準備、または本物の AF SDK 環境での追加計測
 
 ## 注意点
 - 作業の PR とリリースの準備の PR には docs/handoff.md の更新も含める（ハンドオーバーだけの PR は作らない。CLAUDE.md の「セッションの引き継ぎ」）

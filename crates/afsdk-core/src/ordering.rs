@@ -1,6 +1,7 @@
 //! 一括取得の結果の並べ替え。
 
 use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
 
 use crate::types::{PointError, PointErrorKind, PointSummaries, PointValue, PointValues};
 
@@ -27,6 +28,27 @@ impl HasPointName for PointSummaries {
     }
 }
 
+/// ASCII の大文字・小文字を区別せずに照合するための借用キー（小文字化コピーを避ける）。
+#[derive(Clone, Copy)]
+struct AsciiInsensitive<'a>(&'a str);
+
+impl PartialEq for AsciiInsensitive<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.eq_ignore_ascii_case(other.0)
+    }
+}
+
+impl Eq for AsciiInsensitive<'_> {}
+
+impl Hash for AsciiInsensitive<'_> {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        for byte in self.0.bytes() {
+            state.write_u8(byte.to_ascii_lowercase());
+        }
+        state.write_u8(0xff);
+    }
+}
+
 /// 一括取得の結果を、要求したタグ名の順に並べる。
 ///
 /// - タグ名は ASCII の大文字・小文字を区別せずに照合する
@@ -42,22 +64,58 @@ where
     T: HasPointName + Clone,
     S: AsRef<str>,
 {
-    let mut by_name: HashMap<String, &Result<T, PointError>> =
+    let mut by_name: HashMap<AsciiInsensitive<'_>, &Result<T, PointError>> =
         HashMap::with_capacity(results.len());
     for result in results {
         let name = match result {
             Ok(item) => item.point_name(),
             Err(error) => &error.point_name,
         };
-        by_name.entry(name.to_ascii_lowercase()).or_insert(result);
+        by_name.entry(AsciiInsensitive(name)).or_insert(result);
     }
 
     requested
         .iter()
         .map(|name| {
             let name_str = name.as_ref();
-            match by_name.get(&name_str.to_ascii_lowercase()) {
+            match by_name.get(&AsciiInsensitive(name_str)) {
                 Some(found) => (*found).clone(),
+                None => Err(PointError {
+                    point_name: name_str.to_owned(),
+                    kind: PointErrorKind::NotFound,
+                    message: format!("PI Point not found: {name_str}"),
+                }),
+            }
+        })
+        .collect()
+}
+
+/// 要求したタグ名の順に、一致する結果のインデックス（または `NotFound`）を返す。
+///
+/// 照合規則は [`order_results`] と同じ。
+#[must_use]
+pub fn order_result_indices<S1, S2>(
+    requested: &[S1],
+    result_names: &[S2],
+) -> Vec<Result<usize, PointError>>
+where
+    S1: AsRef<str>,
+    S2: AsRef<str>,
+{
+    let mut by_name: HashMap<AsciiInsensitive<'_>, usize> =
+        HashMap::with_capacity(result_names.len());
+    for (index, name) in result_names.iter().enumerate() {
+        by_name
+            .entry(AsciiInsensitive(name.as_ref()))
+            .or_insert(index);
+    }
+
+    requested
+        .iter()
+        .map(|name| {
+            let name_str = name.as_ref();
+            match by_name.get(&AsciiInsensitive(name_str)) {
+                Some(&index) => Ok(index),
                 None => Err(PointError {
                     point_name: name_str.to_owned(),
                     kind: PointErrorKind::NotFound,
@@ -103,6 +161,24 @@ mod tests {
                     kind: PointErrorKind::NotFound,
                     message: "PI Point not found: Missing".to_owned(),
                 }),
+            ]
+        );
+    }
+
+    #[test]
+    fn order_result_indices_matches_case_insensitively_for_ascii() {
+        let indices = order_result_indices(&["B", "a", "Missing", "b"], &["A", "b", "A"]);
+        assert_eq!(
+            indices,
+            vec![
+                Ok(1),
+                Ok(0),
+                Err(PointError {
+                    point_name: "Missing".to_owned(),
+                    kind: PointErrorKind::NotFound,
+                    message: "PI Point not found: Missing".to_owned(),
+                }),
+                Ok(1),
             ]
         );
     }
