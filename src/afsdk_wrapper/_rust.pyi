@@ -1,8 +1,144 @@
-"""PyO3 拡張モジュール `afsdk_wrapper._rust` の型スタブ。"""
+"""PyO3 拡張モジュール `afsdk_wrapper._rust` の型スタブ。
+
+列挙型は Rust の PyO3 クラスで、Python の enum.Enum と同じように使える
+（crates/afsdk-python/README.md）。
+"""
 
 from collections.abc import Sequence
+from typing import ClassVar, final
 
-def quality_from_status(status: int) -> tuple[str, bool, bool]: ...
+@final
+class Quality:
+    """値の品質。"""
+
+    GOOD: ClassVar[Quality]
+    QUESTIONABLE: ClassVar[Quality]
+    BAD: ClassVar[Quality]
+
+    def __init__(self, value: str) -> None: ...
+    @property
+    def name(self) -> str: ...
+    @property
+    def value(self) -> str: ...
+
+@final
+class PointType:
+    """PI Point のデータ型（AF SDK の PIPointType に対応）。"""
+
+    NULL: ClassVar[PointType]
+    INT16: ClassVar[PointType]
+    INT32: ClassVar[PointType]
+    FLOAT16: ClassVar[PointType]
+    FLOAT32: ClassVar[PointType]
+    FLOAT64: ClassVar[PointType]
+    DIGITAL: ClassVar[PointType]
+    TIMESTAMP: ClassVar[PointType]
+    STRING: ClassVar[PointType]
+    BLOB: ClassVar[PointType]
+
+    def __init__(self, value: str) -> None: ...
+    @property
+    def name(self) -> str: ...
+    @property
+    def value(self) -> str: ...
+
+@final
+class SummaryType:
+    """サマリーの種別。複数指定は frozenset[SummaryType] で表す。"""
+
+    TOTAL: ClassVar[SummaryType]
+    AVERAGE: ClassVar[SummaryType]
+    MINIMUM: ClassVar[SummaryType]
+    MAXIMUM: ClassVar[SummaryType]
+    RANGE: ClassVar[SummaryType]
+    STD_DEV: ClassVar[SummaryType]
+    POPULATION_STD_DEV: ClassVar[SummaryType]
+    COUNT: ClassVar[SummaryType]
+    PERCENT_GOOD: ClassVar[SummaryType]
+
+    def __init__(self, value: str) -> None: ...
+    @property
+    def name(self) -> str: ...
+    @property
+    def value(self) -> str: ...
+
+@final
+class PointErrorKind:
+    """PI Point 単位の失敗の種類。"""
+
+    NOT_FOUND: ClassVar[PointErrorKind]
+    DATA_ERROR: ClassVar[PointErrorKind]
+
+    def __init__(self, value: str) -> None: ...
+    @property
+    def name(self) -> str: ...
+    @property
+    def value(self) -> str: ...
+
+@final
+class CalculationBasis:
+    """サマリーの計算方法（AF SDK の AFCalculationBasis に対応）。"""
+
+    TIME_WEIGHTED: ClassVar[CalculationBasis]
+    EVENT_WEIGHTED: ClassVar[CalculationBasis]
+    TIME_WEIGHTED_CONTINUOUS: ClassVar[CalculationBasis]
+    TIME_WEIGHTED_DISCRETE: ClassVar[CalculationBasis]
+    EVENT_WEIGHTED_EXCLUDE_MOST_RECENT_EVENT: ClassVar[CalculationBasis]
+    EVENT_WEIGHTED_EXCLUDE_EARLIEST_EVENT: ClassVar[CalculationBasis]
+    EVENT_WEIGHTED_INCLUDE_BOTH_ENDS: ClassVar[CalculationBasis]
+
+    def __init__(self, value: str) -> None: ...
+    @property
+    def name(self) -> str: ...
+    @property
+    def value(self) -> str: ...
+
+@final
+class TimestampCalculation:
+    """サマリーのタイムスタンプの決め方（AF SDK の AFTimestampCalculation に対応）。"""
+
+    AUTO: ClassVar[TimestampCalculation]
+    EARLIEST_TIME: ClassVar[TimestampCalculation]
+    MOST_RECENT_TIME: ClassVar[TimestampCalculation]
+
+    def __init__(self, value: str) -> None: ...
+    @property
+    def name(self) -> str: ...
+    @property
+    def value(self) -> str: ...
+
+@final
+class BoundaryType:
+    """記録値の範囲の端の扱い（AF SDK の AFBoundaryType に対応）。"""
+
+    INSIDE: ClassVar[BoundaryType]
+    OUTSIDE: ClassVar[BoundaryType]
+    INTERPOLATED: ClassVar[BoundaryType]
+
+    def __init__(self, value: str) -> None: ...
+    @property
+    def name(self) -> str: ...
+    @property
+    def value(self) -> str: ...
+
+@final
+class RetrievalMode:
+    """単一記録値の取得モード（AF SDK の AFRetrievalMode に対応）。"""
+
+    AUTO: ClassVar[RetrievalMode]
+    AT_OR_BEFORE: ClassVar[RetrievalMode]
+    AT_OR_AFTER: ClassVar[RetrievalMode]
+    EXACT: ClassVar[RetrievalMode]
+    BEFORE: ClassVar[RetrievalMode]
+    AFTER: ClassVar[RetrievalMode]
+
+    def __init__(self, value: str) -> None: ...
+    @property
+    def name(self) -> str: ...
+    @property
+    def value(self) -> str: ...
+
+def quality_from_status(status: int) -> tuple[Quality, bool, bool]: ...
 def order_result_indices(
     requested: Sequence[str], result_names: Sequence[str]
-) -> list[int | tuple[str, str, str]]: ...
+) -> list[int | tuple[str, PointErrorKind, str]]: ...

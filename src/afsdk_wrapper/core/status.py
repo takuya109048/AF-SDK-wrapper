@@ -2,7 +2,7 @@
 
 from afsdk_wrapper import _rust
 from afsdk_wrapper.core.errors import InvalidArgumentError
-from afsdk_wrapper.core.types import Quality, StatusFlags
+from afsdk_wrapper.core.types import StatusFlags
 
 
 def quality_from_status(status: int) -> StatusFlags:
@@ -12,11 +12,11 @@ def quality_from_status(status: int) -> StatusFlags:
     実装は Rust クレート `afsdk-core` に委譲する。
     """
     try:
-        quality_value, substituted, annotated = _rust.quality_from_status(status)
+        quality, substituted, annotated = _rust.quality_from_status(status)
     except (ValueError, OverflowError) as exc:
         raise InvalidArgumentError(str(exc)) from None
     return StatusFlags(
-        quality=Quality(quality_value),
+        quality=quality,
         substituted=substituted,
         annotated=annotated,
     )

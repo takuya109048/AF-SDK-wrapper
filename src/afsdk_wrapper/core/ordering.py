@@ -5,7 +5,6 @@ from collections.abc import Sequence
 from afsdk_wrapper import _rust
 from afsdk_wrapper.core.types import (
     PointError,
-    PointErrorKind,
     PointSummaries,
     PointValue,
     PointValues,
@@ -30,11 +29,11 @@ def order_results[T: (PointValue, PointValues, PointSummaries)](
         if isinstance(entry, int):
             ordered.append(results[entry])
         else:
-            point_name, kind_value, message = entry
+            point_name, kind, message = entry
             ordered.append(
                 PointError(
                     point_name=point_name,
-                    kind=PointErrorKind(kind_value),
+                    kind=kind,
                     message=message,
                 )
             )

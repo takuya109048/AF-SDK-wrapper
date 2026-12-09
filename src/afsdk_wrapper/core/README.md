@@ -55,7 +55,7 @@ AF SDK に依存しない、ラッパーのデータ型と純粋関数。Rust �
 | 段階 | 対象 | 状況 |
 | --- | --- | --- |
 | 1 | `quality_from_status`、`order_results` | 済み（#26、#27） |
-| 2 | core のデータ型（`PIValue`、`PointValues`、`PointSummaries`、`PointError`、`ElementInfo` などと列挙型）を PyO3 のクラス（`#[pyclass(frozen)]`）にし、Python の dataclass を置き換える | 未着手 |
+| 2 | core のデータ型（`PIValue`、`PointValues`、`PointSummaries`、`PointError`、`ElementInfo` などと列挙型）を PyO3 のクラス（`#[pyclass(frozen)]`）にし、Python の dataclass・`Enum` を置き換える | 列挙型は済み（`enum.Enum` との違いは [crates/afsdk-python/README.md](../../../crates/afsdk-python/README.md#公開するクラス列挙型)）。dataclass は未着手 |
 | 3 | adapters の .NET に触れない処理（`AFTime.UtcSeconds` からの時刻の変換と丸め、`PIPointType` などの列挙の対応表、`AFSummaryTypes` のビットの合成、`AFClient` のパスの検査、引数の検査、一括取得の結果の組み立て）を Rust の関数にし、adapters からは .NET のオブジェクトから取り出した値（数値・文字列など）だけを渡す | 未着手 |
 
 - 移行の各段階で、`tests/fixtures/` の言語非依存データと Python の仕様テストが変わらず通ることを確認する
