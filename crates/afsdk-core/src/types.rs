@@ -4,6 +4,8 @@
 
 use std::collections::BTreeMap;
 
+use crate::errors::CoreError;
+
 /// UNIX エポック（1970-01-01T00:00:00Z）からの経過マイクロ秒で表す UTC 時刻。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct UtcTimestamp(i64);
@@ -19,6 +21,33 @@ impl UtcTimestamp {
     #[must_use]
     pub const fn as_micros(self) -> i64 {
         self.0
+    }
+
+    /// UNIX エポックからの秒（AF SDK の `AFTime.UtcSeconds`）を、マイクロ秒に丸めて UTC 時刻を作る。
+    ///
+    /// 丸めは偶数丸め（Python の `round()` と同じ）。有限でない値と、マイクロ秒が `i64` に
+    /// 収まらない値は `CoreError::InvalidArgument`。
+    pub fn from_seconds(seconds: f64) -> Result<Self, CoreError> {
+        let micros = (seconds * 1_000_000.0).round_ties_even();
+        // i64::MAX は f64 で正確に表せないため、2^63 未満であることを確かめる
+        const LIMIT: f64 = 9_223_372_036_854_775_808.0;
+        if !micros.is_finite() || !(-LIMIT..LIMIT).contains(&micros) {
+            return Err(CoreError::InvalidArgument(format!(
+                "UTC seconds out of range: {seconds}"
+            )));
+        }
+        #[allow(clippy::cast_possible_truncation)]
+        Ok(Self(micros as i64))
+    }
+
+    /// UNIX エポックからの秒（`AFTime(Double)` に渡す値）を返す。
+    ///
+    /// Python の `timedelta.total_seconds()` と同じく、マイクロ秒を 10^6 で割った値を最も近い
+    /// `f64` に丸める（マイクロ秒が 2^53 以下なら Python と同じ結果）。
+    #[must_use]
+    #[allow(clippy::cast_precision_loss)]
+    pub fn as_seconds(self) -> f64 {
+        self.0 as f64 / 1_000_000.0
     }
 }
 

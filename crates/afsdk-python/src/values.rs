@@ -41,7 +41,7 @@ fn datetime_api(py: Python<'_>) -> PyResult<&DateTimeApi> {
 }
 
 /// core の `InvalidArgumentError`（Python で定義したドメイン例外）を作る。
-fn invalid_argument(py: Python<'_>, message: &str) -> PyErr {
+pub(crate) fn invalid_argument(py: Python<'_>, message: &str) -> PyErr {
     match py
         .import("afsdk_wrapper.core.errors")
         .and_then(|module| module.getattr("InvalidArgumentError"))
@@ -69,11 +69,7 @@ fn utc_timestamp<'py>(timestamp: &Bound<'py, PyAny>) -> PyResult<(i64, Bound<'py
             "timestamp must be a timezone-aware UTC datetime",
         ));
     }
-    let delta = timestamp.sub(api.epoch.bind(py))?;
-    let days: i64 = delta.getattr("days")?.extract()?;
-    let seconds: i64 = delta.getattr("seconds")?.extract()?;
-    let microseconds: i64 = delta.getattr("microseconds")?.extract()?;
-    let micros = (days * 86_400 + seconds) * 1_000_000 + microseconds;
+    let micros = timedelta_micros(&timestamp.sub(api.epoch.bind(py))?)?;
     let normalized = if timestamp.getattr("tzinfo")?.is(api.utc.bind(py)) {
         timestamp.clone()
     } else {
@@ -82,8 +78,33 @@ fn utc_timestamp<'py>(timestamp: &Bound<'py, PyAny>) -> PyResult<(i64, Bound<'py
     Ok((micros, normalized))
 }
 
+/// `timedelta` の長さをマイクロ秒で返す（`timedelta` は日・秒・マイクロ秒で正確に表す）。
+pub(crate) fn timedelta_micros(delta: &Bound<'_, PyAny>) -> PyResult<i64> {
+    let api = datetime_api(delta.py())?;
+    if !delta.is_instance(api.timedelta.bind(delta.py()))? {
+        return Err(PyTypeError::new_err("interval must be a timedelta"));
+    }
+    let days: i64 = delta.getattr("days")?.extract()?;
+    let seconds: i64 = delta.getattr("seconds")?.extract()?;
+    let microseconds: i64 = delta.getattr("microseconds")?.extract()?;
+    Ok((days * 86_400 + seconds) * 1_000_000 + microseconds)
+}
+
+/// タイムゾーン付きの `datetime`（オフセットは任意）を UNIX エポックからのマイクロ秒にする。
+pub(crate) fn aware_micros(timestamp: &Bound<'_, PyAny>) -> PyResult<i64> {
+    let py = timestamp.py();
+    let api = datetime_api(py)?;
+    if !timestamp.is_instance(api.datetime.bind(py))? {
+        return Err(PyTypeError::new_err("time must be a datetime"));
+    }
+    if timestamp.getattr("tzinfo")?.is_none() {
+        return Err(invalid_argument(py, "datetime must be timezone-aware"));
+    }
+    timedelta_micros(&timestamp.sub(api.epoch.bind(py))?)
+}
+
 /// UNIX エポックからのマイクロ秒を UTC の `datetime` にする。
-fn utc_datetime(py: Python<'_>, micros: i64) -> PyResult<Bound<'_, PyAny>> {
+pub(crate) fn utc_datetime(py: Python<'_>, micros: i64) -> PyResult<Bound<'_, PyAny>> {
     let api = datetime_api(py)?;
     let kwargs = PyDict::new(py);
     kwargs.set_item("microseconds", micros)?;
@@ -103,7 +124,7 @@ pub enum PIValueData {
 
 impl PIValueData {
     /// Python の値から変換する（`bool` は `int` より先に判定する）。
-    fn extract(value: &Bound<'_, PyAny>) -> PyResult<Self> {
+    pub(crate) fn extract(value: &Bound<'_, PyAny>) -> PyResult<Self> {
         if value.is_instance_of::<PyBool>() {
             Ok(PIValueData::Bool(value.extract()?))
         } else if value.is_instance_of::<PyInt>() {
@@ -165,6 +186,25 @@ impl PIValue {
                 self.annotated.into_pyobject(py)?.to_owned().into_any(),
             ],
         )
+    }
+}
+
+impl PIValue {
+    /// マイクロ秒・値・状態のフラグから作る（時刻の `datetime` もここで作る）。
+    pub(crate) fn from_parts(
+        py: Python<'_>,
+        micros: i64,
+        value: PIValueData,
+        flags: afsdk_core::StatusFlags,
+    ) -> PyResult<Self> {
+        Ok(PIValue {
+            micros,
+            timestamp: utc_datetime(py, micros)?.unbind(),
+            value,
+            quality: flags.quality.into(),
+            substituted: flags.substituted,
+            annotated: flags.annotated,
+        })
     }
 }
 

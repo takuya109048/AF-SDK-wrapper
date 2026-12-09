@@ -1,0 +1,161 @@
+{
+  "cases": [
+    {
+      "name": "整数秒",
+      "input": {
+        "seconds": 1767225600.0
+      },
+      "expected": {
+        "micros": 1767225600000000,
+        "timestamp": "2026-01-01T00:00:00Z"
+      }
+    },
+    {
+      "name": "マイクロ秒まで正確",
+      "input": {
+        "seconds": 1767225600.123456
+      },
+      "expected": {
+        "micros": 1767225600123456,
+        "timestamp": "2026-01-01T00:00:00.123456Z"
+      }
+    },
+    {
+      "name": "マイクロ秒未満を丸める（切り上げ）",
+      "input": {
+        "seconds": 1767225600.1234567
+      },
+      "expected": {
+        "micros": 1767225600123457,
+        "timestamp": "2026-01-01T00:00:00.123457Z"
+      }
+    },
+    {
+      "name": "マイクロ秒未満を丸める（切り捨て）",
+      "input": {
+        "seconds": 1767225600.1234562
+      },
+      "expected": {
+        "micros": 1767225600123456,
+        "timestamp": "2026-01-01T00:00:00.123456Z"
+      }
+    },
+    {
+      "name": "ちょうど 0.5 マイクロ秒は偶数に丸める（0）",
+      "input": {
+        "seconds": 5e-07
+      },
+      "expected": {
+        "micros": 0,
+        "timestamp": "1970-01-01T00:00:00Z"
+      }
+    },
+    {
+      "name": "ちょうど 1.5 マイクロ秒は偶数に丸める（2）",
+      "input": {
+        "seconds": 1.5e-06
+      },
+      "expected": {
+        "micros": 2,
+        "timestamp": "1970-01-01T00:00:00.000002Z"
+      }
+    },
+    {
+      "name": "エポックより前",
+      "input": {
+        "seconds": -1.25
+      },
+      "expected": {
+        "micros": -1250000,
+        "timestamp": "1969-12-31T23:59:58.750000Z"
+      }
+    },
+    {
+      "name": "エポックより前の丸め",
+      "input": {
+        "seconds": -2.5e-06
+      },
+      "expected": {
+        "micros": -2,
+        "timestamp": "1969-12-31T23:59:59.999998Z"
+      }
+    },
+    {
+      "name": "エポック",
+      "input": {
+        "seconds": 0.0
+      },
+      "expected": {
+        "micros": 0,
+        "timestamp": "1970-01-01T00:00:00Z"
+      }
+    }
+  ],
+  "error_cases": [
+    {
+      "name": "NaN",
+      "input": {
+        "seconds": "nan"
+      }
+    },
+    {
+      "name": "正の無限大",
+      "input": {
+        "seconds": "inf"
+      }
+    },
+    {
+      "name": "範囲外",
+      "input": {
+        "seconds": 1e+300
+      }
+    }
+  ],
+  "to_seconds_cases": [
+    {
+      "name": "エポック",
+      "input": {
+        "micros": 0
+      },
+      "expected": {
+        "seconds": 0.0
+      }
+    },
+    {
+      "name": "2026-01-01",
+      "input": {
+        "micros": 1767225600000000
+      },
+      "expected": {
+        "seconds": 1767225600.0
+      }
+    },
+    {
+      "name": "マイクロ秒",
+      "input": {
+        "micros": 1767225600123456
+      },
+      "expected": {
+        "seconds": 1767225600.123456
+      }
+    },
+    {
+      "name": "エポックより前",
+      "input": {
+        "micros": -1250000
+      },
+      "expected": {
+        "seconds": -1.25
+      }
+    },
+    {
+      "name": "1 マイクロ秒",
+      "input": {
+        "micros": 1
+      },
+      "expected": {
+        "seconds": 1e-06
+      }
+    }
+  ]
+}

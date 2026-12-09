@@ -3,6 +3,13 @@
 仕様は core/README.md を参照。
 """
 
+from afsdk_wrapper.core.conversion import (
+    datetime_from_utc_seconds,
+    interval_seconds,
+    pi_value_from_parts,
+    pi_values_from_parts,
+    utc_seconds,
+)
 from afsdk_wrapper.core.errors import AfsdkWrapperError, InvalidArgumentError
 from afsdk_wrapper.core.ordering import order_results
 from afsdk_wrapper.core.status import quality_from_status
@@ -58,6 +65,11 @@ __all__ = [
     "TimestampCalculation",
     "ValueResult",
     "ValuesResult",
+    "datetime_from_utc_seconds",
+    "interval_seconds",
     "order_results",
+    "pi_value_from_parts",
+    "pi_values_from_parts",
     "quality_from_status",
+    "utc_seconds",
 ]

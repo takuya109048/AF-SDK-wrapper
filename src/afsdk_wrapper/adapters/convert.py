@@ -5,7 +5,7 @@
 """
 
 from collections.abc import Iterable
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 
 from OSIsoft.AF.Asset import AFAttribute, AFElement, AFEnumerationValue, AFValue, AFValues
 from OSIsoft.AF.Data import (
@@ -39,7 +39,11 @@ from afsdk_wrapper.core import (
     RetrievalMode,
     SummaryType,
     TimestampCalculation,
-    quality_from_status,
+    datetime_from_utc_seconds,
+    interval_seconds,
+    pi_value_from_parts,
+    pi_values_from_parts,
+    utc_seconds,
 )
 
 TimeInput = datetime | str
@@ -47,8 +51,6 @@ TimeInput = datetime | str
 
 IntervalInput = timedelta | str
 """間隔の指定: timedelta（UTC で等間隔）、または AF SDK の間隔文字列。"""
-
-_EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 
 
 def enum_value(member: object) -> int:
@@ -133,9 +135,7 @@ def to_af_time(time: TimeInput) -> AFTime:
     if isinstance(time, str):
         with translate_errors():
             return AFTime(time)
-    if time.tzinfo is None:
-        raise InvalidArgumentError("datetime must be timezone-aware")
-    return AFTime((time - _EPOCH).total_seconds())
+    return AFTime(utc_seconds(time))
 
 
 def to_af_time_range(start: TimeInput, end: TimeInput) -> AFTimeRange:
@@ -151,7 +151,7 @@ def to_af_time_span(interval: IntervalInput) -> AFTimeSpan:
     if isinstance(interval, str):
         with translate_errors():
             return AFTimeSpan.Parse(interval)
-    return AFTimeSpan(0, 0, 0, 0.0, 0.0, interval.total_seconds(), 0.0)
+    return AFTimeSpan(0, 0, 0, 0.0, 0.0, interval_seconds(interval), 0.0)
 
 
 def to_string_list(items: Iterable[str]) -> List[String]:
@@ -204,9 +204,8 @@ def to_af_retrieval_mode(mode: RetrievalMode) -> AFRetrievalMode:
 
 
 def to_datetime(time: AFTime) -> datetime:
-    """AFTime を UTC の datetime にする（UtcSeconds をマイクロ秒に丸める）。"""
-    microseconds = round(time.UtcSeconds * 1_000_000)
-    return _EPOCH + timedelta(microseconds=microseconds)
+    """AFTime を UTC の datetime にする（UtcSeconds をマイクロ秒に丸める。実装は Rust）。"""
+    return datetime_from_utc_seconds(time.UtcSeconds)
 
 
 def to_point_info(point: PIPoint) -> PointInfo:
@@ -227,18 +226,23 @@ def to_pi_value(value: AFValue) -> PIValue:
     """AFValue を PIValue にする。タイムスタンプのない値は InvalidArgumentError。"""
     if value.Timestamp is None:
         raise InvalidArgumentError("AFValue has no timestamp")
-    flags = quality_from_status(enum_value(value.Status))
-    return PIValue(
-        timestamp=to_datetime(value.Timestamp),
-        value=_to_value_data(value.Value),
-        quality=flags.quality,
-        substituted=flags.substituted,
-        annotated=flags.annotated,
+    return pi_value_from_parts(
+        value.Timestamp.UtcSeconds, _to_value_data(value.Value), enum_value(value.Status)
     )
 
 
 def to_pi_values(values: AFValues) -> tuple[PIValue, ...]:
-    return tuple(to_pi_value(value) for value in values)
+    """AFValues を PIValue のタプルにする（.NET から取り出した値を Rust にまとめて渡す）。"""
+    seconds: list[float] = []
+    data: list[PIValueData] = []
+    statuses: list[int] = []
+    for value in values:
+        if value.Timestamp is None:
+            raise InvalidArgumentError("AFValue has no timestamp")
+        seconds.append(value.Timestamp.UtcSeconds)
+        data.append(_to_value_data(value.Value))
+        statuses.append(enum_value(value.Status))
+    return pi_values_from_parts(seconds, data, statuses)
 
 
 def wrapped_value_error(value: AFValue, point: PIPoint | None = None) -> PointError | None:

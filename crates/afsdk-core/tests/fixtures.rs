@@ -244,3 +244,107 @@ fn order_results_value_matches_shared_fixtures() {
         assert_eq!(described, case.expected, "mismatch in case '{}'", case.name);
     }
 }
+
+#[derive(Deserialize)]
+struct TimestampFixture {
+    cases: Vec<TimestampCase>,
+    error_cases: Vec<TimestampErrorCase>,
+    to_seconds_cases: Vec<ToSecondsCase>,
+}
+
+#[derive(Deserialize)]
+struct TimestampCase {
+    name: String,
+    input: SecondsInput,
+    expected: MicrosExpected,
+}
+
+#[derive(Deserialize)]
+struct SecondsInput {
+    seconds: f64,
+}
+
+#[derive(Deserialize)]
+struct MicrosExpected {
+    micros: i64,
+}
+
+#[derive(Deserialize)]
+struct TimestampErrorCase {
+    name: String,
+    input: SpecialSecondsInput,
+}
+
+/// JSON で表せない値（`"nan"` / `"inf"`）は文字列で表す。
+#[derive(Deserialize)]
+struct SpecialSecondsInput {
+    seconds: serde_json::Value,
+}
+
+#[derive(Deserialize)]
+struct ToSecondsCase {
+    name: String,
+    input: MicrosInput,
+    expected: SecondsExpected,
+}
+
+#[derive(Deserialize)]
+struct MicrosInput {
+    micros: i64,
+}
+
+#[derive(Deserialize)]
+struct SecondsExpected {
+    seconds: f64,
+}
+
+fn special_seconds(value: &serde_json::Value) -> f64 {
+    match value {
+        serde_json::Value::String(text) => match text.as_str() {
+            "nan" => f64::NAN,
+            "inf" => f64::INFINITY,
+            "-inf" => f64::NEG_INFINITY,
+            other => panic!("unexpected special value in fixture: {other}"),
+        },
+        other => other
+            .as_f64()
+            .expect("seconds must be a number or a special string"),
+    }
+}
+
+#[test]
+fn utc_timestamp_matches_shared_fixtures() {
+    let content = fs::read_to_string(fixture_path("utc_timestamp"))
+        .expect("utc_timestamp.json must be readable");
+    let fixture: TimestampFixture =
+        serde_json::from_str(&content).expect("utc_timestamp.json must be valid JSON");
+    assert!(!fixture.cases.is_empty(), "fixture cases must not be empty");
+
+    for case in fixture.cases {
+        let actual = UtcTimestamp::from_seconds(case.input.seconds)
+            .unwrap_or_else(|err| panic!("case '{}' failed unexpectedly: {err}", case.name));
+        assert_eq!(
+            actual.as_micros(),
+            case.expected.micros,
+            "mismatch in case '{}'",
+            case.name
+        );
+    }
+    for case in fixture.error_cases {
+        let seconds = special_seconds(&case.input.seconds);
+        assert!(
+            UtcTimestamp::from_seconds(seconds).is_err(),
+            "case '{}' must be an error",
+            case.name
+        );
+    }
+    for case in fixture.to_seconds_cases {
+        let actual = UtcTimestamp::from_micros(case.input.micros).as_seconds();
+        assert_eq!(
+            actual.to_bits(),
+            case.expected.seconds.to_bits(),
+            "mismatch in case '{}'",
+            case.name
+        );
+    }
+}

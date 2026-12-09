@@ -37,6 +37,7 @@
 ## 実装済みの純粋関数
 
 - `quality_from_status(status: i64) -> Result<StatusFlags, CoreError>`
+- `UtcTimestamp::from_seconds(seconds: f64) -> Result<UtcTimestamp, CoreError>`（秒をマイクロ秒に偶数丸め）と `UtcTimestamp::as_seconds(self) -> f64`（`tests/fixtures/core/utc_timestamp.json` で Python 版と一致を確認）
 - `order_results<T: HasPointName + Clone, S: AsRef<str>>(requested: &[S], results: &[Result<T, PointError>]) -> Vec<Result<T, PointError>>`
 
 ## 検証コマンド
