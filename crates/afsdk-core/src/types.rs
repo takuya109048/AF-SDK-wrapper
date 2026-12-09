@@ -50,17 +50,25 @@ impl UtcTimestamp {
         self.0 as f64 / 1_000_000.0
     }
 
-    /// UTC の暦の日時（年・月・日・時・分・秒・マイクロ秒）に分解する。
+    /// Python の `datetime` の範囲（1 年 1 月 1 日〜9999 年 12 月 31 日）に収まるか検査する。
     ///
-    /// Python の `datetime` と同じく、年は 1〜9999 に限る（範囲外は `CoreError::InvalidArgument`）。
-    pub fn to_civil(self) -> Result<CivilDateTime, CoreError> {
-        const MICROS_PER_DAY: i64 = 86_400_000_000;
+    /// 暦の日時への分解を行わず範囲だけを確認する。範囲外は [`CoreError::InvalidArgument`]。
+    pub fn check_civil_range(self) -> Result<(), CoreError> {
         if !(MIN_CIVIL_MICROS..=MAX_CIVIL_MICROS).contains(&self.0) {
             return Err(CoreError::InvalidArgument(format!(
                 "time out of range: {} microseconds from the epoch",
                 self.0
             )));
         }
+        Ok(())
+    }
+
+    /// UTC の暦の日時（年・月・日・時・分・秒・マイクロ秒）に分解する。
+    ///
+    /// Python の `datetime` と同じく、年は 1〜9999 に限る（範囲外は `CoreError::InvalidArgument`）。
+    pub fn to_civil(self) -> Result<CivilDateTime, CoreError> {
+        const MICROS_PER_DAY: i64 = 86_400_000_000;
+        self.check_civil_range()?;
         let days = self.0.div_euclid(MICROS_PER_DAY);
         let of_day = self.0.rem_euclid(MICROS_PER_DAY);
         let (year, month, day) = civil_from_days(days);

@@ -36,6 +36,7 @@ from afsdk_wrapper.core import (
     PointErrorKind,
     PointInfo,
     PointType,
+    PointValues,
     RetrievalMode,
     SummaryType,
     TimestampCalculation,
@@ -46,6 +47,7 @@ from afsdk_wrapper.core import (
     pi_value_from_parts,
     pi_values_from_parts,
     point_type_from_af_value,
+    point_values_from_parts,
     retrieval_mode_af_value,
     summary_type_from_af_value,
     summary_types_af_value,
@@ -178,11 +180,17 @@ def to_pi_value(value: AFValue) -> PIValue:
     )
 
 
-def to_pi_values(values: AFValues) -> tuple[PIValue, ...]:
-    """AFValues を PIValue のタプルにする（.NET から取り出した値を Rust にまとめて渡す）。
+_UNSET = object()
+
+
+def _extract_value_parts(
+    values: AFValues,
+) -> tuple[list[float], list[PIValueData], list[int]]:
+    """AFValues から時刻・値・状態の列を取り出す。
 
     値の数だけ回るため、.NET のプロパティの参照は 1 値につき 1 回ずつにし、
-    リストへの追加と列挙型の変換の関数はループの外で取り出しておく。
+    最頻出の組み込み型はインラインで判定する。直前と同じ Status オブジェクト（is で同一）
+    の場合は Convert.ToInt32 の再呼び出しを省く。
     """
     seconds: list[float] = []
     data: list[PIValueData] = []
@@ -190,14 +198,36 @@ def to_pi_values(values: AFValues) -> tuple[PIValue, ...]:
     add_seconds, add_data, add_status = seconds.append, data.append, statuses.append
     to_int = Convert.ToInt32
     to_data = _to_value_data
+    last_status: object = _UNSET
+    last_status_int = 0
     for value in values:
         timestamp = value.Timestamp
         if timestamp is None:
             raise InvalidArgumentError("AFValue has no timestamp")
         add_seconds(timestamp.UtcSeconds)
-        add_data(to_data(value.Value))
-        add_status(to_int(value.Status))
+        raw = value.Value
+        if type(raw) is float or type(raw) is int or type(raw) is str:
+            add_data(raw)
+        else:
+            add_data(to_data(raw))
+        status = value.Status
+        if status is not last_status:
+            last_status = status
+            last_status_int = to_int(status)
+        add_status(last_status_int)
+    return seconds, data, statuses
+
+
+def to_pi_values(values: AFValues) -> tuple[PIValue, ...]:
+    """AFValues を PIValue のタプルにする（.NET から取り出した値を Rust にまとめて渡す）。"""
+    seconds, data, statuses = _extract_value_parts(values)
     return pi_values_from_parts(seconds, data, statuses)
+
+
+def to_point_values(point_name: str, values: AFValues) -> PointValues:
+    """AFValues を PointValues にする（生成済みタプルの再検証を省く）。"""
+    seconds, data, statuses = _extract_value_parts(values)
+    return point_values_from_parts(point_name, seconds, data, statuses)
 
 
 def wrapped_value_error(value: AFValue, point: PIPoint | None = None) -> PointError | None:

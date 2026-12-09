@@ -44,6 +44,7 @@ AF SDK に依存しない、ラッパーのデータ型と純粋関数。Rust �
 | `datetime_from_utc_seconds(seconds: float) -> datetime` | UNIX エポックからの秒（`AFTime.UtcSeconds`）を、マイクロ秒に偶数丸め（Python の `round()` と同じ）した UTC の `datetime` にする。有限でない値・`datetime` の範囲外は `InvalidArgumentError` |
 | `pi_value_from_parts(utc_seconds, value, status) -> PIValue` | AF SDK の値から取り出した時刻（`UtcSeconds`）・値（`float` / `int` / `str` / `bool` / `DigitalState`）・状態（`AFValueStatus` のビット値）から `PIValue` を作る（時刻は `datetime_from_utc_seconds`、品質は `quality_from_status` と同じ） |
 | `pi_values_from_parts(utc_seconds, values, statuses) -> tuple[PIValue, ...]` | `pi_value_from_parts` を列でまとめて行う（3 つの列の長さが異なれば `InvalidArgumentError`） |
+| `point_values_from_parts(point_name, utc_seconds, values, statuses) -> PointValues` | `pi_values_from_parts` と同じ変換を行い、生成済みの `PIValue` タプルの再検証を省いて `PointValues` を作る |
 | `point_type_from_af_value(value: int) -> PointType` | AF SDK の `PIPointType` の値（リファレンス記載の数値）を `PointType` にする。対応しない値は `InvalidArgumentError` |
 | `summary_type_from_af_value(value: int) -> SummaryType` | `AFSummaryTypes` の 1 つのフラグの値を `SummaryType` にする。対応しない値（`None`、`TotalWithUOM`、複数のフラグの合成など）は `InvalidArgumentError` |
 | `summary_types_af_value(types: Iterable[SummaryType]) -> int` | `SummaryType` の集合を `AFSummaryTypes` のフラグの値（ビット和）に合成する。重複は 1 つとみなす。空なら `InvalidArgumentError`、`SummaryType` 以外の要素は `TypeError` |

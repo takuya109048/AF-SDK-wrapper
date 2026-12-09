@@ -518,7 +518,7 @@ class PIClient:
             point = self._find_one(tags)
             with translate_errors():
                 values = single(point)
-                return PointValues(point.Name, convert.to_pi_values(values))
+                return convert.to_point_values(point.Name, values)
         found = self._find_many(tags)
         results: list[ValuesResult] = []
         if found:
@@ -546,7 +546,7 @@ def _bulk_values(values: AFValues) -> ValuesResult:
     error = convert.wrapped_error(values)
     if error is not None:
         return error
-    return PointValues(convert.point_name(values), convert.to_pi_values(values))
+    return convert.to_point_values(convert.point_name(values), values)
 
 
 def _to_summaries(name: str, result: Dictionary[AFSummaryTypes, AFValues]) -> PointSummaries:

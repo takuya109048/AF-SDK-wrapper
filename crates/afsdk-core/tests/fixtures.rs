@@ -368,8 +368,15 @@ fn utc_timestamp_matches_shared_fixtures() {
     }
     for case in fixture.civil_cases {
         let e = case.expected;
+        let ts = UtcTimestamp::from_micros(case.input.micros);
         assert_eq!(
-            UtcTimestamp::from_micros(case.input.micros).to_civil(),
+            ts.check_civil_range(),
+            Ok(()),
+            "mismatch in case '{}'",
+            case.name
+        );
+        assert_eq!(
+            ts.to_civil(),
             Ok(CivilDateTime {
                 year: e.year,
                 month: e.month,
@@ -384,10 +391,14 @@ fn utc_timestamp_matches_shared_fixtures() {
         );
     }
     for case in fixture.civil_error_cases {
+        let ts = UtcTimestamp::from_micros(case.input.micros);
         assert!(
-            UtcTimestamp::from_micros(case.input.micros)
-                .to_civil()
-                .is_err(),
+            ts.check_civil_range().is_err(),
+            "case '{}' must be an error",
+            case.name
+        );
+        assert!(
+            ts.to_civil().is_err(),
             "case '{}' must be an error",
             case.name
         );

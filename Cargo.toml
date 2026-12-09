@@ -1,3 +1,7 @@
 [workspace]
 members = ["crates/afsdk-core", "crates/afsdk-python"]
 resolver = "2"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

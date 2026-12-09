@@ -6,14 +6,14 @@
 use afsdk_core::{CoreError, UtcTimestamp, quality_from_status};
 use pyo3::exceptions::{PyOverflowError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyTuple};
+use pyo3::types::{PyDict, PyList, PyString, PyTuple};
 
 use crate::enums::{
     BoundaryType, CalculationBasis, PointType, RetrievalMode, SummaryType, TimestampCalculation,
 };
 use crate::values::{
-    PIValue, PIValueData, PointSummaries, aware_micros, invalid_argument, timedelta_micros,
-    utc_datetime,
+    PIValue, PIValueData, PointSummaries, PointValues, aware_micros, invalid_argument,
+    timedelta_micros, utc_datetime,
 };
 
 fn core_error(py: Python<'_>, error: CoreError) -> PyErr {
@@ -73,29 +73,77 @@ pub fn pi_value_from_parts(
     build_pi_value(py, utc_seconds, value, status)
 }
 
-/// `pi_value_from_parts` を列でまとめて行い、`PIValue` のタプルを返す（呼び出しの回数を減らすため）。
-#[pyfunction]
-pub fn pi_values_from_parts<'py>(
+fn build_pi_values_tuple<'py>(
     py: Python<'py>,
-    utc_seconds: Vec<f64>,
-    values: Vec<Bound<'py, PyAny>>,
-    statuses: Vec<i64>,
+    utc_seconds: &Bound<'py, PyAny>,
+    values: &Bound<'py, PyAny>,
+    statuses: &Bound<'py, PyAny>,
 ) -> PyResult<Bound<'py, PyTuple>> {
-    if utc_seconds.len() != values.len() || values.len() != statuses.len() {
+    // 呼び出し元の大多数（list の 3 つ組）は中間 Vec へのコピーを省いて直接走査する
+    if let (Ok(sec_list), Ok(val_list), Ok(stat_list)) = (
+        utc_seconds.cast::<PyList>(),
+        values.cast::<PyList>(),
+        statuses.cast::<PyList>(),
+    ) {
+        let len = sec_list.len();
+        if len != val_list.len() || len != stat_list.len() {
+            return Err(invalid_argument(
+                py,
+                "utc_seconds, values and statuses must have the same length",
+            ));
+        }
+        let mut built = Vec::with_capacity(len);
+        for ((sec_obj, val_obj), stat_obj) in
+            sec_list.iter().zip(val_list.iter()).zip(stat_list.iter())
+        {
+            let seconds: f64 = sec_obj.extract()?;
+            let status: i64 = stat_obj.extract()?;
+            built.push(Bound::new(
+                py,
+                build_pi_value(py, seconds, &val_obj, status)?,
+            )?);
+        }
+        return PyTuple::new(py, built);
+    }
+
+    let sec_vec: Vec<f64> = utc_seconds.extract()?;
+    let val_vec: Vec<Bound<'py, PyAny>> = values.extract()?;
+    let stat_vec: Vec<i64> = statuses.extract()?;
+    if sec_vec.len() != val_vec.len() || val_vec.len() != stat_vec.len() {
         return Err(invalid_argument(
             py,
             "utc_seconds, values and statuses must have the same length",
         ));
     }
-    let built = utc_seconds
-        .iter()
-        .zip(&values)
-        .zip(&statuses)
-        .map(|((&seconds, value), &status)| {
-            Bound::new(py, build_pi_value(py, seconds, value, status)?)
-        })
-        .collect::<PyResult<Vec<_>>>()?;
+    let mut built = Vec::with_capacity(sec_vec.len());
+    for ((&seconds, value), &status) in sec_vec.iter().zip(&val_vec).zip(&stat_vec) {
+        built.push(Bound::new(py, build_pi_value(py, seconds, value, status)?)?);
+    }
     PyTuple::new(py, built)
+}
+
+/// `pi_value_from_parts` を列でまとめて行い、`PIValue` のタプルを返す（呼び出しの回数を減らすため）。
+#[pyfunction]
+pub fn pi_values_from_parts<'py>(
+    py: Python<'py>,
+    utc_seconds: &Bound<'py, PyAny>,
+    values: &Bound<'py, PyAny>,
+    statuses: &Bound<'py, PyAny>,
+) -> PyResult<Bound<'py, PyTuple>> {
+    build_pi_values_tuple(py, utc_seconds, values, statuses)
+}
+
+/// `pi_values_from_parts` と同じ変換を行い、生成済みのタプルの再検証を省いて `PointValues` を作る。
+#[pyfunction]
+pub fn point_values_from_parts<'py>(
+    py: Python<'py>,
+    point_name: Bound<'py, PyString>,
+    utc_seconds: &Bound<'py, PyAny>,
+    values: &Bound<'py, PyAny>,
+    statuses: &Bound<'py, PyAny>,
+) -> PyResult<PointValues> {
+    let built = build_pi_values_tuple(py, utc_seconds, values, statuses)?;
+    Ok(PointValues::from_checked_tuple(point_name, built))
 }
 
 /// AF SDK の `PIPointType` の値を `PointType` にする。対応しない値は `InvalidArgumentError`。
@@ -185,6 +233,7 @@ pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(datetime_from_utc_seconds, module)?)?;
     module.add_function(wrap_pyfunction!(pi_value_from_parts, module)?)?;
     module.add_function(wrap_pyfunction!(pi_values_from_parts, module)?)?;
+    module.add_function(wrap_pyfunction!(point_values_from_parts, module)?)?;
     module.add_function(wrap_pyfunction!(point_summaries_from_parts, module)?)?;
     module.add_function(wrap_pyfunction!(point_type_from_af_value, module)?)?;
     module.add_function(wrap_pyfunction!(summary_type_from_af_value, module)?)?;

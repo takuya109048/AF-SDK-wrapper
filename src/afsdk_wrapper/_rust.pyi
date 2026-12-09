@@ -316,6 +316,12 @@ def pi_values_from_parts(
     values: Sequence[float | int | str | bool | DigitalState],
     statuses: Sequence[int],
 ) -> tuple[PIValue, ...]: ...
+def point_values_from_parts(
+    point_name: str,
+    utc_seconds: Sequence[float],
+    values: Sequence[float | int | str | bool | DigitalState],
+    statuses: Sequence[int],
+) -> PointValues: ...
 def point_summaries_from_parts(
     point_name: str, summary_types: Sequence[int], values: Sequence[tuple[PIValue, ...]]
 ) -> PointSummaries: ...
