@@ -72,7 +72,7 @@ values = client.recorded_values(["Plant.Flow", "Plant.Valve"], "*-1d", "*")
 | `attribute(path)` | `AFAttributes[パス]` | `AttributeInfo` |
 | `attribute_value(path)` | `AFAttribute.GetValue()` | `AttributeValue`（PI Point データ参照ではスナップショット） |
 
-- パスは AF データベースからの相対パスで指定する。要素は `\` で区切り（`Area1\Pump01`）、属性は要素のパスに `|` で続ける（`Area1\Pump01|Flow|High Limit`）。`attributes(path)` は `|` を含めば属性の子属性、含まなければ要素の属性を返す
+- パスは AF データベースからの相対パスで指定する。要素は `\` で区切り（`Area1\Pump01`）、属性は要素のパスに `|` で続ける（`Area1\Pump01|Flow|High Limit`）。パスの検査と分割は core の `check_element_path` / `split_attribute_path`（Rust）で行う。`attributes(path)` は `|` を含めば属性の子属性、含まなければ要素の属性を返す
 - 結果の `path` は AF SDK の `GetPath()` の完全なパス（`\\PI System\データベース\…`）
 - 要素・属性が見つからなければ `AssetNotFoundError`。属性の PI Point を解決できなければ `PointDataError`
 - `AttributeInfo.pi_point` は `AFAttribute.PIPoint` のタグ名。そのため PI Point データ参照の属性を一覧するときにも PI Point の解決が行われる
@@ -100,8 +100,8 @@ values = client.recorded_values(["Plant.Flow", "Plant.Valve"], "*-1d", "*")
 | --- | --- |
 | `AFValue` → `PIValue` | adapters は `Timestamp.UtcSeconds`（本物・疑似とも `float`）、`Value`（`AFEnumerationValue` は `DigitalState` に変換）、`Status` のビット値を取り出し、core の `pi_value_from_parts` / `pi_values_from_parts`（Rust）で `PIValue` を作る（時刻はマイクロ秒に丸める）。`DateTime` を介さないのは、pythonnet 3 では .NET の `DateTime` が Python の `datetime` に自動変換されないため |
 | エラーを包んだ `AFValue` / `AFValues` → `PointError` | 一括取得で `Status=Bad` かつ `Value` が例外の `AFValue`（またはその 1 件だけの `AFValues`）を `PointError(kind=DATA_ERROR)` にする |
-| `PIPoint` → `PointInfo` | `Name`, `PointType`, `Step` |
-| core の列挙型 → AF SDK の列挙型 | `SummaryType` の集合は `AFSummaryTypes` のフラグに合成する |
+| `PIPoint` → `PointInfo` | `Name`, `PointType`, `Step`。`PointType` は `PIPointType` の数値（`System.Convert.ToInt32`）から core の `point_type_from_af_code`（Rust）で求める |
+| core の列挙型 → AF SDK の列挙型 | `SummaryType` の集合は core の `summary_types_af_flags`（Rust）でフラグの値に合成し、`AFSummaryTypes(値)` にする。結果の `AFSummaryTypes` は `summary_type_from_af_flag` で戻す。`CalculationBasis`・`TimestampCalculation`・`BoundaryType`・`RetrievalMode` は core の `af_code`（Rust）で AF SDK の数値にし、列挙型のコンストラクター（`AFCalculationBasis(値)` など）で作る |
 | `datetime` → `AFTime` | core の `utc_seconds`（Rust）で求めた UTC の 1970-01-01 からの秒数（`float`）を `AFTime(Double)` に渡す（`AFTime(DateTime)` は pythonnet の型変換に依存するため使わない） |
 | `timedelta` → `AFTimeSpan` | `AFTimeSpan(0, 0, 0, 0, 0, 秒数, 0)`。秒数は core の `interval_seconds`（Rust）で求める（`AFTimeSpan(TimeSpan)` は `System.TimeSpan` が必要なため使わない） |
 | `AFValue.Value` のうち上記以外の型 | `Timestamp` 型の PI Point の値など、core の `PIValueData` にない型は `str()` で文字列にする |

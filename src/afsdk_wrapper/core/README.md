@@ -44,6 +44,13 @@ AF SDK に依存しない、ラッパーのデータ型と純粋関数。Rust �
 | `datetime_from_utc_seconds(seconds: float) -> datetime` | UNIX エポックからの秒（`AFTime.UtcSeconds`）を、マイクロ秒に偶数丸め（Python の `round()` と同じ）した UTC の `datetime` にする。有限でない値・`datetime` の範囲外は `InvalidArgumentError` |
 | `pi_value_from_parts(utc_seconds, value, status) -> PIValue` | AF SDK の値から取り出した時刻（`UtcSeconds`）・値（`float` / `int` / `str` / `bool` / `DigitalState`）・状態（`AFValueStatus` のビット値）から `PIValue` を作る（時刻は `datetime_from_utc_seconds`、品質は `quality_from_status` と同じ） |
 | `pi_values_from_parts(utc_seconds, values, statuses) -> tuple[PIValue, ...]` | `pi_value_from_parts` を列でまとめて行う（3 つの列の長さが異なれば `InvalidArgumentError`） |
+| `point_type_from_af_code(code: int) -> PointType` | `PIPointType` の数値（リファレンス記載の値）から `PointType` を求める。未知の数値は `InvalidArgumentError` |
+| `summary_types_af_flags(types: Iterable[SummaryType]) -> int` | サマリー種別の集合を `AFSummaryTypes` のフラグの値（ビット和）にする。空なら `InvalidArgumentError` |
+| `summary_type_from_af_flag(flag: int) -> SummaryType` | `AFSummaryTypes` の 1 つのフラグの値から `SummaryType` を求める。それ以外は `InvalidArgumentError` |
+| `af_code(member) -> int` | `CalculationBasis` / `TimestampCalculation` / `BoundaryType` / `RetrievalMode` に対応する AF SDK の列挙型の数値（リファレンス記載の値）。それ以外の型は `TypeError` |
+| `check_element_path(path: str) -> None` | AF データベースからの要素の相対パス（`Area1\Pump01`）を検査する。先頭が `\`・`.`・`\|`、空の名前、`\|` を含む場合は `InvalidArgumentError`（例は `tests/fixtures/core/af_path.json`） |
+| `split_attribute_path(path: str) -> tuple[str, str]` | 属性の相対パス（`Area1\Pump01\|Flow\|High Limit`）を要素のパスと属性のパスに分けて検査する。`\|` がない・属性のパスが空・各部分が不正なら `InvalidArgumentError` |
+| `check_positive(name: str, value: int) -> None` | 正の値であることを検査する（`count`・`page_size` など）。0 以下なら `InvalidArgumentError`（`"<name> must be positive"`） |
 | `order_results(requested, results)` | 一括取得の結果（順序の保証なし、重複なし）を、要求したタグ名の順に並べる。タグ名は ASCII の大文字・小文字を区別せずに照合する（Rust の `eq_ignore_ascii_case` と同じ。PI の名前の検索は大文字・小文字を区別しないが、ASCII 以外の文字の扱いは文書に記載がないため完全一致とする）。要求に重複があれば同じ結果をそれぞれの位置に置く。結果がないタグ名は、要求したタグ名を `point_name` に持つ `PointError(kind=NOT_FOUND)` にする。同じ名前の結果が複数あれば最初のものを使い、要求にない結果は捨てる |
 
 - 入出力の例は `tests/fixtures/core/` に言語非依存のデータ（JSON）として置き、Python と Rust の両方の実装で同じテストを通す（形式は [tests/fixtures/README.md](../../../tests/fixtures/README.md)）
@@ -61,7 +68,7 @@ AF SDK に依存しない、ラッパーのデータ型と純粋関数。Rust �
 | --- | --- | --- |
 | 1 | `quality_from_status`、`order_results` | 済み（#26、#27） |
 | 2 | core のデータ型（列挙型、`StatusFlags`、`DigitalState`、`PointInfo`、`ElementInfo`、`AttributeInfo`、`PointError`、`PIValue`、`PointValue`、`PointValues`、`PointSummaries`、`AttributeValue`）を PyO3 のクラスにし、Python の `Enum`・dataclass を置き換える | 済み（#40、#41、#42）。`Enum`・dataclass との違いは [crates/afsdk-python/README.md](../../../crates/afsdk-python/README.md) |
-| 3 | adapters の .NET に触れない処理（`AFTime.UtcSeconds` からの時刻の変換と丸め、`PIPointType` などの列挙の対応表、`AFSummaryTypes` のビットの合成、`AFClient` のパスの検査、引数の検査、一括取得の結果の組み立て）を Rust の関数にし、adapters からは .NET のオブジェクトから取り出した値（数値・文字列など）だけを渡す | 時刻と値の変換（`utc_seconds`、`interval_seconds`、`datetime_from_utc_seconds`、`pi_value_from_parts`、`pi_values_from_parts`）は済み。列挙の対応表・フラグの合成・パスと引数の検査は未着手 |
+| 3 | adapters の .NET に触れない処理（`AFTime.UtcSeconds` からの時刻の変換と丸め、`PIPointType` などの列挙の対応表、`AFSummaryTypes` のビットの合成、`AFClient` のパスの検査、引数の検査、一括取得の結果の組み立て）を Rust の関数にし、adapters からは .NET のオブジェクトから取り出した値（数値・文字列など）だけを渡す | 時刻と値の変換（`utc_seconds`、`interval_seconds`、`datetime_from_utc_seconds`、`pi_value_from_parts`、`pi_values_from_parts`）は済み（#43）。列挙の対応表・フラグの合成・パスと引数の検査（`point_type_from_af_code`、`summary_types_af_flags`、`summary_type_from_af_flag`、`af_code`、`check_element_path`、`split_attribute_path`、`check_positive`）も済み。adapters には .NET の値の取り出し・.NET の型の生成・例外の変換・一括取得のエラーを包んだ値の判定（.NET の型の判定が必要）が残る |
 
 - 移行の各段階で、`tests/fixtures/` の言語非依存データと Python の仕様テストが変わらず通ることを確認する
 - 疑似 AF SDK（`fakes/afsdk/`）は開発・テスト専用のため移行の対象外

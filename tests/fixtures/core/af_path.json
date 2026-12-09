@@ -1,0 +1,165 @@
+{
+  "cases": [
+    {
+      "name": "相対パス",
+      "input": {
+        "path": "Area1\\Pump01"
+      },
+      "expected": {
+        "valid": true
+      }
+    },
+    {
+      "name": "名前だけ",
+      "input": {
+        "path": "Area1"
+      },
+      "expected": {
+        "valid": true
+      }
+    },
+    {
+      "name": "完全なパス",
+      "input": {
+        "path": "\\\\AF01\\Plant\\Area1"
+      },
+      "expected": {
+        "valid": false
+      }
+    },
+    {
+      "name": "親への相対",
+      "input": {
+        "path": "..\\Area1"
+      },
+      "expected": {
+        "valid": false
+      }
+    },
+    {
+      "name": "自分への相対",
+      "input": {
+        "path": ".\\Area1"
+      },
+      "expected": {
+        "valid": false
+      }
+    },
+    {
+      "name": "末尾の区切り",
+      "input": {
+        "path": "Area1\\"
+      },
+      "expected": {
+        "valid": false
+      }
+    },
+    {
+      "name": "空の名前",
+      "input": {
+        "path": "Area1\\\\Pump01"
+      },
+      "expected": {
+        "valid": false
+      }
+    },
+    {
+      "name": "空のパス",
+      "input": {
+        "path": ""
+      },
+      "expected": {
+        "valid": false
+      }
+    },
+    {
+      "name": "属性の区切りを含む",
+      "input": {
+        "path": "Area1|Flow"
+      },
+      "expected": {
+        "valid": false
+      }
+    },
+    {
+      "name": "先頭が属性の区切り",
+      "input": {
+        "path": "|Flow"
+      },
+      "expected": {
+        "valid": false
+      }
+    }
+  ],
+  "attribute_cases": [
+    {
+      "name": "要素と属性",
+      "input": {
+        "path": "Area1\\Pump01|Flow"
+      },
+      "expected": {
+        "parts": [
+          "Area1\\Pump01",
+          "Flow"
+        ]
+      }
+    },
+    {
+      "name": "子属性",
+      "input": {
+        "path": "Area1\\Pump01|Flow|High Limit"
+      },
+      "expected": {
+        "parts": [
+          "Area1\\Pump01",
+          "Flow|High Limit"
+        ]
+      }
+    },
+    {
+      "name": "要素だけ",
+      "input": {
+        "path": "Area1\\Pump01"
+      },
+      "expected": {
+        "parts": null
+      }
+    },
+    {
+      "name": "属性が空",
+      "input": {
+        "path": "Area1\\Pump01|"
+      },
+      "expected": {
+        "parts": null
+      }
+    },
+    {
+      "name": "子属性が空",
+      "input": {
+        "path": "Area1\\Pump01|Flow|"
+      },
+      "expected": {
+        "parts": null
+      }
+    },
+    {
+      "name": "要素のパスが不正",
+      "input": {
+        "path": "..\\Area1|Flow"
+      },
+      "expected": {
+        "parts": null
+      }
+    },
+    {
+      "name": "要素のパスが空",
+      "input": {
+        "path": "|Flow"
+      },
+      "expected": {
+        "parts": null
+      }
+    }
+  ]
+}

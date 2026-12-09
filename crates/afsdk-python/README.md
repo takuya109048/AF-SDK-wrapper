@@ -61,6 +61,7 @@ Python の `@dataclass(frozen=True)` と同じように使える。
 | --- | --- |
 | `quality_from_status(status: int) -> StatusFlags` | `afsdk_core::quality_from_status` を呼び出し、`StatusFlags` を返す。`CoreError::InvalidArgument` は `ValueError` に変換する |
 | `utc_seconds` / `interval_seconds` / `datetime_from_utc_seconds` / `pi_value_from_parts` / `pi_values_from_parts` | `afsdk_wrapper.core` から公開する変換（仕様は [core の README](../../src/afsdk_wrapper/core/README.md) の「純粋関数」）。時刻の丸めと品質の判定は `afsdk_core` の `UtcTimestamp` / `quality_from_status` に委譲し、`CoreError::InvalidArgument` は core の `InvalidArgumentError` にする（`src/conversions.rs`） |
+| `point_type_from_af_code` / `summary_types_af_flags` / `summary_type_from_af_flag` / `af_code` / `check_element_path` / `split_attribute_path` / `check_positive` | `afsdk_wrapper.core` から公開する AF SDK の値・規則の処理（仕様は core の README の「純粋関数」）。`afsdk_core::af` に委譲し、`CoreError::InvalidArgument` は core の `InvalidArgumentError` にする（`src/af_rules.rs`） |
 | `order_result_indices(requested: Sequence[str], result_names: Sequence[str]) -> list[int \| PointError]` | `afsdk_core::order_results` で照合・並べ替えを行い、一致した場合は `result_names` のインデックス（`int`）、存在しない場合は `PointError`（`kind=NOT_FOUND`）を返す |
 
 ## ビルド・検証

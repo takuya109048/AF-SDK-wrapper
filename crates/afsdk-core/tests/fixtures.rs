@@ -6,7 +6,8 @@ use std::path::{Path, PathBuf};
 
 use afsdk_core::{
     PIValue, PIValueData, PointError, PointErrorKind, PointSummaries, PointValue, PointValues,
-    Quality, StatusFlags, UtcTimestamp, order_results, quality_from_status,
+    Quality, StatusFlags, UtcTimestamp, check_element_path, order_results, quality_from_status,
+    split_attribute_path,
 };
 use serde::Deserialize;
 
@@ -343,6 +344,68 @@ fn utc_timestamp_matches_shared_fixtures() {
         assert_eq!(
             actual.to_bits(),
             case.expected.seconds.to_bits(),
+            "mismatch in case '{}'",
+            case.name
+        );
+    }
+}
+
+#[derive(Deserialize)]
+struct AfPathFixture {
+    cases: Vec<ElementPathCase>,
+    attribute_cases: Vec<AttributePathCase>,
+}
+
+#[derive(Deserialize)]
+struct PathInput {
+    path: String,
+}
+
+#[derive(Deserialize)]
+struct ElementPathCase {
+    name: String,
+    input: PathInput,
+    expected: ElementPathExpected,
+}
+
+#[derive(Deserialize)]
+struct ElementPathExpected {
+    valid: bool,
+}
+
+#[derive(Deserialize)]
+struct AttributePathCase {
+    name: String,
+    input: PathInput,
+    expected: AttributePathExpected,
+}
+
+#[derive(Deserialize)]
+struct AttributePathExpected {
+    parts: Option<(String, String)>,
+}
+
+#[test]
+fn af_paths_match_shared_fixtures() {
+    let content =
+        fs::read_to_string(fixture_path("af_path")).expect("af_path.json must be readable");
+    let fixture: AfPathFixture =
+        serde_json::from_str(&content).expect("af_path.json must be valid JSON");
+    assert!(!fixture.cases.is_empty(), "fixture cases must not be empty");
+    for case in fixture.cases {
+        assert_eq!(
+            check_element_path(&case.input.path).is_ok(),
+            case.expected.valid,
+            "mismatch in case '{}'",
+            case.name
+        );
+    }
+    for case in fixture.attribute_cases {
+        let actual = split_attribute_path(&case.input.path)
+            .ok()
+            .map(|(element, attribute)| (element.to_owned(), attribute.to_owned()));
+        assert_eq!(
+            actual, case.expected.parts,
             "mismatch in case '{}'",
             case.name
         );

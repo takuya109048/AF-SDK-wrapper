@@ -44,6 +44,7 @@ from afsdk_wrapper.core import (
     TimestampCalculation,
     ValueResult,
     ValuesResult,
+    check_positive,
     order_results,
 )
 
@@ -59,8 +60,7 @@ class PIClient:
     __slots__ = ("_server", "_paging")
 
     def __init__(self, server: PIServer, page_size: int = DEFAULT_PAGE_SIZE) -> None:
-        if page_size <= 0:
-            raise InvalidArgumentError("page_size must be positive")
+        check_positive("page_size", page_size)
         self._server = server
         self._paging = PIPagingConfiguration(PIPageType.TagCount, page_size)
 
@@ -208,8 +208,7 @@ class PIClient:
         include_filtered: bool = False,
     ) -> PointValues | tuple[ValuesResult, ...]:
         """開始時刻から指定件数の記録値。"""
-        if count <= 0:
-            raise InvalidArgumentError("count must be positive")
+        check_positive("count", count)
         af_start = convert.to_af_time(start)
         af_boundary = convert.to_af_boundary_type(boundary)
         return self._values(
@@ -321,8 +320,7 @@ class PIClient:
         include_filtered: bool = False,
     ) -> PointValues | tuple[ValuesResult, ...]:
         """期間内を等間隔に指定件数で内挿した値。"""
-        if count <= 0:
-            raise InvalidArgumentError("count must be positive")
+        check_positive("count", count)
         time_range = convert.to_af_time_range(start, end)
         return self._values(
             tags,

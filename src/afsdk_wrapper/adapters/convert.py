@@ -15,7 +15,7 @@ from OSIsoft.AF.Data import (
     AFSummaryTypes,
     AFTimestampCalculation,
 )
-from OSIsoft.AF.PI import PIPoint, PIPointType
+from OSIsoft.AF.PI import PIPoint
 from OSIsoft.AF.Time import AFTime, AFTimeRange, AFTimeSpan
 from System import Convert, String
 from System import Exception as NetException
@@ -35,14 +35,17 @@ from afsdk_wrapper.core import (
     PointError,
     PointErrorKind,
     PointInfo,
-    PointType,
     RetrievalMode,
     SummaryType,
     TimestampCalculation,
+    af_code,
     datetime_from_utc_seconds,
     interval_seconds,
     pi_value_from_parts,
     pi_values_from_parts,
+    point_type_from_af_code,
+    summary_type_from_af_flag,
+    summary_types_af_flags,
     utc_seconds,
 )
 
@@ -60,74 +63,6 @@ def enum_value(member: object) -> int:
     確認できないため、.NET の Convert.ToInt32(Object) を使う。
     """
     return Convert.ToInt32(member)
-
-
-_POINT_TYPES: dict[int, PointType] = {
-    enum_value(PIPointType.Null): PointType.NULL,
-    enum_value(PIPointType.Int16): PointType.INT16,
-    enum_value(PIPointType.Int32): PointType.INT32,
-    enum_value(PIPointType.Float16): PointType.FLOAT16,
-    enum_value(PIPointType.Float32): PointType.FLOAT32,
-    enum_value(PIPointType.Float64): PointType.FLOAT64,
-    enum_value(PIPointType.Digital): PointType.DIGITAL,
-    enum_value(PIPointType.Blob): PointType.BLOB,
-    enum_value(PIPointType.Timestamp): PointType.TIMESTAMP,
-    enum_value(PIPointType.String): PointType.STRING,
-}
-"""PIPointType の値 → PointType。"""
-
-_SUMMARY_TYPES: dict[SummaryType, AFSummaryTypes] = {
-    SummaryType.TOTAL: AFSummaryTypes.Total,
-    SummaryType.AVERAGE: AFSummaryTypes.Average,
-    SummaryType.MINIMUM: AFSummaryTypes.Minimum,
-    SummaryType.MAXIMUM: AFSummaryTypes.Maximum,
-    SummaryType.RANGE: AFSummaryTypes.Range,
-    SummaryType.STD_DEV: AFSummaryTypes.StdDev,
-    SummaryType.POPULATION_STD_DEV: AFSummaryTypes.PopulationStdDev,
-    SummaryType.COUNT: AFSummaryTypes.Count,
-    SummaryType.PERCENT_GOOD: AFSummaryTypes.PercentGood,
-}
-
-_SUMMARY_TYPES_BY_VALUE: dict[int, SummaryType] = {
-    enum_value(af_type): summary_type for summary_type, af_type in _SUMMARY_TYPES.items()
-}
-
-_CALCULATION_BASES: dict[CalculationBasis, AFCalculationBasis] = {
-    CalculationBasis.TIME_WEIGHTED: AFCalculationBasis.TimeWeighted,
-    CalculationBasis.EVENT_WEIGHTED: AFCalculationBasis.EventWeighted,
-    CalculationBasis.TIME_WEIGHTED_CONTINUOUS: AFCalculationBasis.TimeWeightedContinuous,
-    CalculationBasis.TIME_WEIGHTED_DISCRETE: AFCalculationBasis.TimeWeightedDiscrete,
-    CalculationBasis.EVENT_WEIGHTED_EXCLUDE_MOST_RECENT_EVENT: (
-        AFCalculationBasis.EventWeightedExcludeMostRecentEvent
-    ),
-    CalculationBasis.EVENT_WEIGHTED_EXCLUDE_EARLIEST_EVENT: (
-        AFCalculationBasis.EventWeightedExcludeEarliestEvent
-    ),
-    CalculationBasis.EVENT_WEIGHTED_INCLUDE_BOTH_ENDS: (
-        AFCalculationBasis.EventWeightedIncludeBothEnds
-    ),
-}
-
-_TIMESTAMP_CALCULATIONS: dict[TimestampCalculation, AFTimestampCalculation] = {
-    TimestampCalculation.AUTO: AFTimestampCalculation.Auto,
-    TimestampCalculation.EARLIEST_TIME: AFTimestampCalculation.EarliestTime,
-    TimestampCalculation.MOST_RECENT_TIME: AFTimestampCalculation.MostRecentTime,
-}
-
-_BOUNDARY_TYPES: dict[BoundaryType, AFBoundaryType] = {
-    BoundaryType.INSIDE: AFBoundaryType.Inside,
-    BoundaryType.OUTSIDE: AFBoundaryType.Outside,
-    BoundaryType.INTERPOLATED: AFBoundaryType.Interpolated,
-}
-
-_RETRIEVAL_MODES: dict[RetrievalMode, AFRetrievalMode] = {
-    RetrievalMode.AUTO: AFRetrievalMode.Auto,
-    RetrievalMode.AT_OR_BEFORE: AFRetrievalMode.AtOrBefore,
-    RetrievalMode.AT_OR_AFTER: AFRetrievalMode.AtOrAfter,
-    RetrievalMode.EXACT: AFRetrievalMode.Exact,
-    RetrievalMode.BEFORE: AFRetrievalMode.Before,
-    RetrievalMode.AFTER: AFRetrievalMode.After,
-}
 
 
 def to_af_time(time: TimeInput) -> AFTime:
@@ -172,35 +107,29 @@ def to_af_time_list(times: Iterable[TimeInput]) -> List[AFTime]:
 
 def to_af_summary_types(summary_types: Iterable[SummaryType]) -> AFSummaryTypes:
     """SummaryType の集合を AFSummaryTypes のフラグに合成する。空集合は InvalidArgumentError。"""
-    types = frozenset(summary_types)
-    if not types:
-        raise InvalidArgumentError("summary_types must not be empty")
-    # フラグの合成は int のビット和で行い、列挙型のコンストラクタで AFSummaryTypes に戻す
+    # フラグの合成（ビット和）は Rust で行い、列挙型のコンストラクタで AFSummaryTypes にする
     # （.NET の列挙型に対する | が pythonnet で使えるかは文書で確認できないため）。
-    bits = 0
-    for member in types:
-        bits |= enum_value(_SUMMARY_TYPES[member])
-    return AFSummaryTypes(bits)
+    return AFSummaryTypes(summary_types_af_flags(summary_types))
 
 
 def to_summary_type(summary_type: AFSummaryTypes) -> SummaryType:
-    return _SUMMARY_TYPES_BY_VALUE[enum_value(summary_type)]
+    return summary_type_from_af_flag(enum_value(summary_type))
 
 
 def to_af_calculation_basis(basis: CalculationBasis) -> AFCalculationBasis:
-    return _CALCULATION_BASES[basis]
+    return AFCalculationBasis(af_code(basis))
 
 
 def to_af_timestamp_calculation(timestamp: TimestampCalculation) -> AFTimestampCalculation:
-    return _TIMESTAMP_CALCULATIONS[timestamp]
+    return AFTimestampCalculation(af_code(timestamp))
 
 
 def to_af_boundary_type(boundary: BoundaryType) -> AFBoundaryType:
-    return _BOUNDARY_TYPES[boundary]
+    return AFBoundaryType(af_code(boundary))
 
 
 def to_af_retrieval_mode(mode: RetrievalMode) -> AFRetrievalMode:
-    return _RETRIEVAL_MODES[mode]
+    return AFRetrievalMode(af_code(mode))
 
 
 def to_datetime(time: AFTime) -> datetime:
@@ -210,7 +139,9 @@ def to_datetime(time: AFTime) -> datetime:
 
 def to_point_info(point: PIPoint) -> PointInfo:
     return PointInfo(
-        name=point.Name, point_type=_POINT_TYPES[enum_value(point.PointType)], step=point.Step
+        name=point.Name,
+        point_type=point_type_from_af_code(enum_value(point.PointType)),
+        step=point.Step,
     )
 
 

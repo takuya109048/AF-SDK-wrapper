@@ -17,7 +17,8 @@ from afsdk_wrapper.core import (
     AttributeInfo,
     AttributeValue,
     ElementInfo,
-    InvalidArgumentError,
+    check_element_path,
+    split_attribute_path,
 )
 
 
@@ -80,9 +81,7 @@ class AFClient:
         return convert.to_attribute_value(found, value)
 
     def _element(self, path: str) -> AFElement:
-        _check_relative(path, "element")
-        if "|" in path:
-            raise InvalidArgumentError(f"element path must not contain '|': {path!r}")
+        check_element_path(path)
         with translate_errors():
             found = self._database.Elements[path]
         if found is None:
@@ -90,20 +89,10 @@ class AFClient:
         return found
 
     def _attribute(self, path: str) -> AFAttribute:
-        element_path, _, attribute_path = path.partition("|")
-        if not attribute_path:
-            raise InvalidArgumentError(f"attribute path must be 'element|attribute': {path!r}")
-        _check_relative(attribute_path, "attribute")
+        element_path, attribute_path = split_attribute_path(path)
         element = self._element(element_path)
         with translate_errors():
             found = element.Attributes[attribute_path]
         if found is None:
             raise AssetNotFoundError(path)
         return found
-
-
-def _check_relative(path: str, kind: str) -> None:
-    """AF データベースからの相対パス（空の名前・先頭の \\ や . を含まない）か検査する。"""
-    separator = "|" if kind == "attribute" else "\\"
-    if path.startswith(("\\", ".", "|")) or any(part == "" for part in path.split(separator)):
-        raise InvalidArgumentError(f"invalid {kind} path: {path!r}")
