@@ -4,7 +4,7 @@
 （crates/afsdk-python/README.md）。
 """
 
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Buffer, Iterable, Mapping, Sequence
 from datetime import datetime, timedelta
 from typing import ClassVar, final
 
@@ -350,6 +350,13 @@ def point_columns_from_parts(
     utc_seconds: Sequence[float],
     values: Sequence[float | int | str | bool | DigitalState | None],
     statuses: Sequence[int],
+) -> PointColumns: ...
+def point_columns_from_buffers(
+    point_name: str,
+    timestamps_us: Buffer,
+    values: Buffer,
+    qualities: Buffer,
+    flags: Buffer,
 ) -> PointColumns: ...
 def point_summaries_from_parts(
     point_name: str, summary_types: Sequence[int], values: Sequence[tuple[PIValue, ...]]

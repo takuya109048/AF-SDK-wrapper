@@ -8,8 +8,8 @@ use afsdk_core::{
     AssetPath, BoundaryType, CalculationBasis, CivilDateTime, PIValue, PIValueData, PointError,
     PointErrorKind, PointSummaries, PointType, PointValue, PointValues, Quality, RetrievalMode,
     StatusFlags, SummaryType, TimestampCalculation, UtcTimestamp, asset_path, check_positive,
-    order_results, point_columns_from_parts, quality_from_status, summary_types_af_value,
-    summary_types_from_af_values,
+    order_results, point_columns_from_le_bytes, point_columns_from_parts, quality_from_status,
+    summary_types_af_value, summary_types_from_af_values,
 };
 use serde::Deserialize;
 
@@ -756,6 +756,22 @@ fn point_columns_matches_shared_fixtures() {
                 assert_eq!(a, e, "value mismatch in '{name}'");
             }
         }
+
+        let ts_bytes: Vec<u8> = actual
+            .timestamps_us
+            .iter()
+            .flat_map(|v| v.to_le_bytes())
+            .collect();
+        let val_bytes: Vec<u8> = actual.values.iter().flat_map(|v| v.to_le_bytes()).collect();
+        let decoded = point_columns_from_le_bytes(
+            &actual.point_name,
+            &ts_bytes,
+            &val_bytes,
+            &actual.qualities,
+            &actual.flags,
+        )
+        .unwrap_or_else(|err| panic!("from_le_bytes failed in '{name}': {err}"));
+        assert_eq!(decoded, actual, "from_le_bytes mismatch in '{name}'");
     }
 
     for case in fixture["error_cases"]
@@ -777,4 +793,41 @@ fn point_columns_matches_shared_fixtures() {
             "case '{name}' must be an error"
         );
     }
+
+    for case in fixture["buffer_error_cases"]
+        .as_array()
+        .expect("buffer_error_cases must be an array")
+    {
+        let name = case["name"].as_str().expect("name must be a string");
+        let input = &case["input"];
+        let ts_bytes: Vec<u8> = input["timestamps_us"]
+            .as_array()
+            .expect("timestamps_us must be an array")
+            .iter()
+            .flat_map(|item| item.as_i64().expect("i64").to_le_bytes())
+            .collect();
+        let val_bytes: Vec<u8> = parse_seconds(&input["values"])
+            .into_iter()
+            .flat_map(f64::to_le_bytes)
+            .collect();
+        let q_bytes: Vec<u8> = input["qualities"]
+            .as_array()
+            .expect("qualities must be an array")
+            .iter()
+            .map(|item| u8::try_from(item.as_u64().expect("u8")).expect("u8 range"))
+            .collect();
+        let f_bytes: Vec<u8> = input["flags"]
+            .as_array()
+            .expect("flags must be an array")
+            .iter()
+            .map(|item| u8::try_from(item.as_u64().expect("u8")).expect("u8 range"))
+            .collect();
+        assert!(
+            point_columns_from_le_bytes("Plant.Flow", &ts_bytes, &val_bytes, &q_bytes, &f_bytes)
+                .is_err(),
+            "buffer error case '{name}' must fail"
+        );
+    }
+    assert!(point_columns_from_le_bytes("A", &[0, 1, 2], &[], &[], &[]).is_err());
+    assert!(point_columns_from_le_bytes("A", &[], &[0, 1, 2], &[], &[]).is_err());
 }

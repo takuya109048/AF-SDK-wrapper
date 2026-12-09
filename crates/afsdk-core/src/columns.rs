@@ -21,6 +21,9 @@ pub const COLUMN_FLAG_SUBSTITUTED: u8 = 1 << 0;
 pub const COLUMN_FLAG_ANNOTATED: u8 = 1 << 1;
 /// `PointColumns.flags` のビット: `values` に数値が格納されている（非数値なら 0 かつ `NaN`）。
 pub const COLUMN_FLAG_NUMERIC: u8 = 1 << 2;
+/// `PointColumns.flags` で定義されている全ビットのマスク。
+const COLUMN_FLAG_VALID_MASK: u8 =
+    COLUMN_FLAG_SUBSTITUTED | COLUMN_FLAG_ANNOTATED | COLUMN_FLAG_NUMERIC;
 
 /// 1 つの PI Point の時系列値を列指向の連続配列で保持する構造体。
 #[derive(Debug, Clone)]
@@ -151,6 +154,85 @@ pub fn point_columns_from_parts(
         values,
         qualities,
         flags,
+    })
+}
+
+/// リトルエンディアンの連続バイト列（`i64` / `f64` / `u8` / `u8`）を検証して [`PointColumns`] を組み立てる。
+///
+/// 将来の C# ブリッジ DLL 等から O(1) で一括転送されたバッファを安全に受け取るための純粋関数。
+///
+/// # Errors
+///
+/// - `timestamps_us_bytes` / `values_bytes` の長さが 8 の倍数でない場合
+/// - 4 列の要素数が一致しない場合
+/// - タイムスタンプが `datetime` の範囲外、品質コードが `0..=2` 以外、または未定義のフラグビットが立っている場合
+pub fn point_columns_from_le_bytes(
+    point_name: impl Into<String>,
+    timestamps_us_bytes: &[u8],
+    values_bytes: &[u8],
+    qualities_bytes: &[u8],
+    flags_bytes: &[u8],
+) -> Result<PointColumns, CoreError> {
+    let (ts_chunks, ts_rem) = timestamps_us_bytes.as_chunks::<8>();
+    if !ts_rem.is_empty() {
+        return Err(CoreError::InvalidArgument(format!(
+            "timestamps_us buffer length must be a multiple of 8, got {}",
+            timestamps_us_bytes.len()
+        )));
+    }
+    let (val_chunks, val_rem) = values_bytes.as_chunks::<8>();
+    if !val_rem.is_empty() {
+        return Err(CoreError::InvalidArgument(format!(
+            "values buffer length must be a multiple of 8, got {}",
+            values_bytes.len()
+        )));
+    }
+    let count = ts_chunks.len();
+    if count != val_chunks.len() || count != qualities_bytes.len() || count != flags_bytes.len() {
+        return Err(CoreError::InvalidArgument(
+            "timestamps_us, values, qualities and flags must have the same number of elements"
+                .to_owned(),
+        ));
+    }
+
+    let mut timestamps_us = Vec::with_capacity(count);
+    for &chunk in ts_chunks {
+        let ts = i64::from_le_bytes(chunk);
+        UtcTimestamp::from_micros(ts).check_civil_range()?;
+        timestamps_us.push(ts);
+    }
+
+    for &q in qualities_bytes {
+        if q > COLUMN_QUALITY_GOOD {
+            return Err(CoreError::InvalidArgument(format!(
+                "invalid quality code: {q}"
+            )));
+        }
+    }
+
+    for &f in flags_bytes {
+        if (f & !COLUMN_FLAG_VALID_MASK) != 0 {
+            return Err(CoreError::InvalidArgument(format!(
+                "invalid column flags: {f}"
+            )));
+        }
+    }
+
+    let mut values = Vec::with_capacity(count);
+    for (&chunk, &flag) in val_chunks.iter().zip(flags_bytes) {
+        if (flag & COLUMN_FLAG_NUMERIC) == 0 {
+            values.push(f64::NAN);
+        } else {
+            values.push(f64::from_le_bytes(chunk));
+        }
+    }
+
+    Ok(PointColumns {
+        point_name: point_name.into(),
+        timestamps_us,
+        values,
+        qualities: qualities_bytes.to_vec(),
+        flags: flags_bytes.to_vec(),
     })
 }
 
