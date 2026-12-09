@@ -52,6 +52,7 @@ AF SDK に依存しない、ラッパーのデータ型と純粋関数。Rust �
 | `pi_values_from_parts(utc_seconds, values, statuses) -> tuple[PIValue, ...]` | `pi_value_from_parts` を列でまとめて行う（3 つの列の長さが異なれば `InvalidArgumentError`） |
 | `point_values_from_parts(point_name, utc_seconds, values, statuses) -> PointValues` | `pi_values_from_parts` と同じ変換を行い、生成済みの `PIValue` タプルの再検証を省いて `PointValues` を作る |
 | `point_columns_from_parts(point_name, utc_seconds, values, statuses) -> PointColumns` | 時刻（`UtcSeconds`）・値（数値または非数値 `str` / `DigitalState` / `None`）・状態から、`PIValue` を生成せずに列指向の `PointColumns` を作る（時刻の丸め・範囲検査・品質判定は `pi_values_from_parts` と同じ） |
+| `point_columns_from_buffers(point_name, timestamps_us, values, qualities, flags) -> PointColumns` | C 連続のバイト列／バッファ（`bytes`・`bytearray`・`memoryview`・`array.array` 等、リトルエンディアン `i64` / `f64` / `u8` / `u8`）を検証して一括で `PointColumns` を作る（将来の C# ブリッジ DLL からの O(1) 一括転送の受け口） |
 | `point_type_from_af_value(value: int) -> PointType` | AF SDK の `PIPointType` の値（リファレンス記載の数値）を `PointType` にする。対応しない値は `InvalidArgumentError` |
 | `summary_type_from_af_value(value: int) -> SummaryType` | `AFSummaryTypes` の 1 つのフラグの値を `SummaryType` にする。対応しない値（`None`、`TotalWithUOM`、複数のフラグの合成など）は `InvalidArgumentError` |
 | `summary_types_af_value(types: Iterable[SummaryType]) -> int` | `SummaryType` の集合を `AFSummaryTypes` のフラグの値（ビット和）に合成する。重複は 1 つとみなす。空なら `InvalidArgumentError`、`SummaryType` 以外の要素は `TypeError` |

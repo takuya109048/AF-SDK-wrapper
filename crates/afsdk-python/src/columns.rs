@@ -6,6 +6,7 @@
 use afsdk_core::{
     COLUMN_FLAG_ANNOTATED, COLUMN_FLAG_NUMERIC, COLUMN_FLAG_SUBSTITUTED, COLUMN_QUALITY_BAD,
     COLUMN_QUALITY_GOOD, COLUMN_QUALITY_QUESTIONABLE, CoreError, pack_column_entry,
+    point_columns_from_le_bytes,
 };
 use pyo3::exceptions::PyTypeError;
 use pyo3::ffi;
@@ -347,6 +348,74 @@ pub fn point_columns_from_parts<'py>(
     PointColumns::from_vecs(py, point_name, timestamps_us, out_values, qualities, flags)
 }
 
+/// Python の C 連続バッファを `PyBUF_SIMPLE` でゼロコピー借用し、ドロップ時に確実に解放する RAII ガード。
+struct ContiguousBytesView {
+    view: ffi::Py_buffer,
+}
+
+impl ContiguousBytesView {
+    fn acquire(obj: &Bound<'_, PyAny>) -> PyResult<Self> {
+        let mut view = ffi::Py_buffer::new();
+        // SAFETY: `obj.as_ptr()` は有効な Python オブジェクト。`PyBUF_SIMPLE` で C 連続の
+        // 読み取り専用フラットバイト列を要求し、失敗時（非バッファ・非連続等）は Python 例外が設定される。
+        let rc = unsafe { ffi::PyObject_GetBuffer(obj.as_ptr(), &raw mut view, ffi::PyBUF_SIMPLE) };
+        if rc != 0 {
+            return Err(PyErr::fetch(obj.py()));
+        }
+        Ok(Self { view })
+    }
+
+    fn as_slice(&self) -> &[u8] {
+        let len = usize::try_from(self.view.len).unwrap_or(0);
+        if len == 0 || self.view.buf.is_null() {
+            &[]
+        } else {
+            // SAFETY: `PyObject_GetBuffer(..., PyBUF_SIMPLE)` 成功済みであり、`self` の生存期間中は
+            // バッファがピン留めされているため `len` バイトの読み取りが有効。
+            unsafe { std::slice::from_raw_parts(self.view.buf.cast::<u8>(), len) }
+        }
+    }
+}
+
+impl Drop for ContiguousBytesView {
+    fn drop(&mut self) {
+        // SAFETY: `acquire` 成功後の `Py_buffer` を GIL 保持中に 1 回だけ解放する。
+        unsafe { ffi::PyBuffer_Release(&raw mut self.view) };
+    }
+}
+
+/// C 連続のバイト列／バッファ（リトルエンディアン `i64` / `f64` / `u8` / `u8`）から `PointColumns` を作る。
+#[pyfunction]
+pub fn point_columns_from_buffers<'py>(
+    py: Python<'py>,
+    point_name: Bound<'py, PyString>,
+    timestamps_us: &Bound<'py, PyAny>,
+    values: &Bound<'py, PyAny>,
+    qualities: &Bound<'py, PyAny>,
+    flags: &Bound<'py, PyAny>,
+) -> PyResult<PointColumns> {
+    let ts_view = ContiguousBytesView::acquire(timestamps_us)?;
+    let val_view = ContiguousBytesView::acquire(values)?;
+    let q_view = ContiguousBytesView::acquire(qualities)?;
+    let flag_view = ContiguousBytesView::acquire(flags)?;
+    let core = point_columns_from_le_bytes(
+        "",
+        ts_view.as_slice(),
+        val_view.as_slice(),
+        q_view.as_slice(),
+        flag_view.as_slice(),
+    )
+    .map_err(|err| core_error(py, err))?;
+    PointColumns::from_vecs(
+        py,
+        point_name,
+        core.timestamps_us,
+        core.values,
+        core.qualities,
+        core.flags,
+    )
+}
+
 /// 列指向の型・定数・関数をモジュールに登録する。
 pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<PointColumns>()?;
@@ -357,5 +426,6 @@ pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add("COLUMN_FLAG_ANNOTATED", COLUMN_FLAG_ANNOTATED)?;
     module.add("COLUMN_FLAG_NUMERIC", COLUMN_FLAG_NUMERIC)?;
     module.add_function(wrap_pyfunction!(point_columns_from_parts, module)?)?;
+    module.add_function(wrap_pyfunction!(point_columns_from_buffers, module)?)?;
     Ok(())
 }

@@ -44,7 +44,7 @@
 - `PointType::from_af_value(value: i64) -> Result<PointType, CoreError>`、`SummaryType::from_af_value`、`summary_types_af_value(types) -> Result<i64, CoreError>`、各列挙型の `af_value(self) -> i64`（AF SDK の列挙型の値との対応。`src/af_codes.rs`、`tests/fixtures/core/af_enum_values.json` で Python 版と一致を確認）
 - `summary_types_from_af_values(values: &[i64]) -> Result<Vec<SummaryType>, CoreError>`（サマリーの結果のキー。重複は `CoreError`）
 - `check_positive`、`element_path`、`attribute_path`、`asset_path`（`AssetPath` を返す。`src/validation.rs`、`tests/fixtures/core/validation.json` で Python 版と一致を確認）
-- `pack_column_entry` / `point_columns_from_parts`（時刻の丸め・範囲検査・品質/フラグのバイト化と列指向 `PointColumns` の組み立て。`src/columns.rs`、`tests/fixtures/core/point_columns.json` で Python 版と一致を確認）
+- `pack_column_entry` / `point_columns_from_parts` / `point_columns_from_le_bytes`（時刻の丸め・範囲検査・品質/フラグのバイト化と、列指向 `PointColumns` の組み立て・リトルエンディアンバイト列からの検証付きデコード。`src/columns.rs`、`tests/fixtures/core/point_columns.json` で Python 版と一致を確認）
 - `order_results<T: HasPointName + Clone, S: AsRef<str>>(requested: &[S], results: &[Result<T, PointError>]) -> Vec<Result<T, PointError>>`、`order_result_indices<S1: AsRef<str>, S2: AsRef<str>>(requested: &[S1], result_names: &[S2]) -> Vec<Result<usize, PointError>>`（照合は ASCII 大文字・小文字無視の借用キーで行い、キーの小文字化コピーを避ける）
 
 ## 検証コマンド

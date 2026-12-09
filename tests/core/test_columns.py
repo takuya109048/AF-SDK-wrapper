@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import array
 import gc
 import math
+import struct
 
 import pytest
 from fixture_data import load_fixture
@@ -21,6 +23,7 @@ from afsdk_wrapper.core import (
     PointError,
     PointErrorKind,
     order_results,
+    point_columns_from_buffers,
     point_columns_from_parts,
 )
 
@@ -162,3 +165,83 @@ def test_equality_and_order_results_with_point_columns() -> None:
     )
     assert ordered[2] is a
     assert ordered[3] is other
+
+
+def test_point_columns_from_buffers_roundtrip_and_types() -> None:
+    original = point_columns_from_parts(
+        "Plant.Flow",
+        [0.0, 1.5, 2.0],
+        [10.5, None, -3.25],
+        [192, 0, 64 | 24 | 32768],
+    )
+    # memoryview から直接再構築（ゼロコピー借用）
+    from_mv = point_columns_from_buffers(
+        "Plant.Flow",
+        original.timestamps_us,
+        original.values,
+        original.qualities,
+        original.flags,
+    )
+    assert from_mv == original
+
+    # bytes / bytearray / array.array からも構築できる
+    from_bytes = point_columns_from_buffers(
+        "Plant.Flow",
+        original.timestamps_us.tobytes(),
+        bytearray(original.values.tobytes()),
+        bytes(original.qualities),
+        array.array("B", original.flags),
+    )
+    assert from_bytes == original
+
+    # 非数値（FLAG_NUMERIC == 0）に 0.0 が入っていても NaN に正規化される
+    normalized = point_columns_from_buffers(
+        "Plant.Norm",
+        struct.pack("<q", 0),
+        struct.pack("<d", 123.0),
+        bytes([COLUMN_QUALITY_BAD]),
+        bytes([0]),
+    )
+    assert math.isnan(normalized.values[0])
+
+    # 空バッファ
+    empty = point_columns_from_buffers("Plant.Empty", b"", b"", b"", b"")
+    assert len(empty) == 0
+
+
+@pytest.mark.parametrize(
+    "case",
+    FIXTURE["buffer_error_cases"],
+    ids=[str(case["name"]) for case in FIXTURE["buffer_error_cases"]],
+)
+def test_point_columns_from_buffers_errors_match_fixture(case: dict) -> None:
+    inp = case["input"]
+    ts_bytes = b"".join(struct.pack("<q", t) for t in inp["timestamps_us"])
+    val_bytes = b"".join(struct.pack("<d", _special(v)) for v in inp["values"])
+    q_bytes = bytes(inp["qualities"])
+    f_bytes = bytes(inp["flags"])
+    with pytest.raises(InvalidArgumentError):
+        point_columns_from_buffers("Plant.Flow", ts_bytes, val_bytes, q_bytes, f_bytes)
+
+
+def test_point_columns_from_buffers_rejects_bad_buffers() -> None:
+    # 8 の倍数でないバイト長
+    with pytest.raises(InvalidArgumentError, match="multiple of 8"):
+        point_columns_from_buffers("A", b"\x00\x01\x02", b"", b"", b"")
+    with pytest.raises(InvalidArgumentError, match="multiple of 8"):
+        point_columns_from_buffers("A", b"", b"\x00\x01\x02", b"", b"")
+
+    # 非連続スライス（ストライドあり）は BufferError
+    cols = point_columns_from_parts("A", [0.0, 1.0, 2.0, 3.0], [1.0, 2.0, 3.0, 4.0], [192] * 4)
+    with pytest.raises(BufferError):
+        point_columns_from_buffers(
+            "A",
+            cols.timestamps_us[::2],
+            cols.values[::2],
+            cols.qualities[::2],
+            cols.flags[::2],
+        )
+
+    # Buffer Protocol 非対応型は TypeError
+    with pytest.raises(TypeError):
+        point_columns_from_buffers("A", "not-bytes", b"", b"", b"")  # type: ignore[arg-type]

@@ -83,5 +83,43 @@
         "statuses": [192]
       }
     }
+  ],
+  "buffer_error_cases": [
+    {
+      "name": "invalid_quality_code",
+      "input": {
+        "timestamps_us": [0],
+        "values": [1.0],
+        "qualities": [3],
+        "flags": [4]
+      }
+    },
+    {
+      "name": "undefined_flag_bit",
+      "input": {
+        "timestamps_us": [0],
+        "values": [1.0],
+        "qualities": [2],
+        "flags": [8]
+      }
+    },
+    {
+      "name": "timestamp_micros_out_of_range",
+      "input": {
+        "timestamps_us": [253402300800000000],
+        "values": [1.0],
+        "qualities": [2],
+        "flags": [4]
+      }
+    },
+    {
+      "name": "mismatched_column_lengths",
+      "input": {
+        "timestamps_us": [0, 1000000],
+        "values": [1.0],
+        "qualities": [2, 2],
+        "flags": [4, 4]
+      }
+    }
   ]
 }
