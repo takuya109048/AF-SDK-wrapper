@@ -5,7 +5,7 @@
 ```text
 AGENTS.md（または CLAUDE.md）、README.md、docs/usage.md、src/afsdk_wrapper/core/README.md（特に「純粋関数」と「Rust 移行」）、crates/afsdk-core/README.md、crates/afsdk-python/README.md、src/afsdk_wrapper/adapters/README.md、fakes/afsdk/README.md、tests/fixtures/README.md を読んでから作業を再開してください。
 
-## 現在の状態（main は #70 まで）
+## 現在の状態（main は #71 まで）
 - 疑似 AF SDK（fakes/afsdk）: PI Data Archive（タグ検索・記録値・内挿値・サマリー・一括取得・filterExpression）と AF の階層（要素・属性・属性の現在値）。.NET の System 名前空間の疑似を含む。範囲は #35 の時点から変わっていない
 - core（Python 公開 API。実装はすべて Rust）:
   - データ型（列挙型、StatusFlags、DigitalState、PIValue、PointValue(s)、PointColumns、PointSummaries、PointError、ElementInfo、AttributeInfo、AttributeValue など）は PyO3 のクラス（#40〜#42、#65）
@@ -19,8 +19,9 @@ AGENTS.md（または CLAUDE.md）、README.md、docs/usage.md、src/afsdk_wrapp
 - 実機計測ツール（#64、#69）: 本物・疑似 AF SDK 両対応のボトルネック内訳計測スクリプト `scripts/benchmark_afsdk.py` と手順 `scripts/README.md` を追加（PI I/O・pythonnet 境界・`Status` の `is` キャッシュヒット率・Rust 組み立て・列指向 Python/C# ブリッジ比較・遅延 `datetime` 生成を分解計測）
 - 列指向 API（#65、#66）: `PointColumns`（Rust 所有の連続配列 `timestamps_us: i64` / `values: f64` / `qualities: u8` / `flags: u8` を Python Buffer Protocol 経由の読み取り専用 1D `memoryview` としてゼロコピー公開）と `point_columns_from_parts`・`point_columns_from_buffers`（C 連続バッファからの O(1) 一括検証・構築）・`PIClient.recorded_values_columns` / `interpolated_values_columns` を追加。外部依存ゼロのまま NumPy / Arrow 等へゼロコピー受け渡し可能。v0.4.0 でリリースした
 - C# ブリッジ実装・統合（#66、#68、#69）: 本物 AF SDK の .NET 境界往復を O(1) に減らすオプション C# ブリッジ DLL の設計書 `docs/csharp-bridge-design.md`、C# 5 互換実装 `bridge/AfsdkWrapper.Bridge/`（`ColumnExtractor.cs`・`.csproj`・`csc.exe` 用 `build.ps1`・公式リファレンス準拠スタブでの C# 単体テスト `tests/run_tests.ps1`。10 万件の C# 抽出は 1.59 ms、DLL サイズ 6 KB）、および `adapters/bridge.py` による透過統合とフォールバックを追加。v0.5.0 でリリースした
-- リリース: v0.1.0（2026-12-08、#37）、v0.2.0（2026-12-09、#49。Rust 移行）、v0.3.0（2026-12-09、#54。#52 の高速化）、v0.3.1（2026-12-09、#56 の高速化）、v0.3.2（2026-12-09、#60・#61 の高速化）、v0.4.0（2026-12-10、#64・#65・#66 の列指向 API・実機計測ツール・C# ブリッジ設計）、v0.5.0（2026-12-10、#70。#68・#69 のオプション C# ブリッジ DLL 実装・adapters 透過統合・ベンチマーク拡張）をリリース済み。いずれも Release ワークフロー（#37、#38）で作成し、zip に wheel（_rust.pyd を含む）・README.md・RELEASE_NOTES.md・usage.md を入れている。main のバージョンは 0.5.0
-- テスト: Python 593 件・Rust 33 件。tests/fixtures/core/ の JSON（quality_from_status、order_results、utc_timestamp、af_enum_values、validation、point_columns）を Python と Rust の両方で検証する
+- 文書とリリースの同梱物（#71）: docs/usage.md に列指向の取得（recorded_values_columns / interpolated_values_columns）・C# ブリッジ DLL の導入・実機での計測の節と zip の中身の表を追加。Release ワークフローは .github/release-files.txt に書いた文書・C# ブリッジのソース（bridge/AfsdkWrapper.Bridge/）・計測スクリプトを、リポジトリと同じフォルダー構成で zip に入れる（v0.5.0 までの zip は wheel・README.md・usage.md・リリースノートだけで、build.ps1 などが入っていなかった）
+- リリース: v0.1.0（2026-12-08、#37）、v0.2.0（2026-12-09、#49。Rust 移行）、v0.3.0（2026-12-09、#54。#52 の高速化）、v0.3.1（2026-12-09、#56 の高速化）、v0.3.2（2026-12-09、#60・#61 の高速化）、v0.4.0（2026-12-10、#64・#65・#66 の列指向 API・実機計測ツール・C# ブリッジ設計）、v0.5.0（2026-12-10、#70。#68・#69 のオプション C# ブリッジ DLL 実装・adapters 透過統合・ベンチマーク拡張）をリリース済み。いずれも Release ワークフロー（#37、#38）で作成し、zip に wheel（_rust.pyd を含む）・README.md・RELEASE_NOTES.md・usage.md を入れている（#71 以降のリリースは .github/release-files.txt の文書なども入る）。main のバージョンは 0.5.0
+- テスト: Python 597 件・Rust 33 件。tests/fixtures/core/ の JSON（quality_from_status、order_results、utc_timestamp、af_enum_values、validation、point_columns）を Python と Rust の両方で検証する
 
 ## 決定済みの方針
 - Rust 優先: .NET に触れない処理はすべて Rust で実装し、adapters には .NET・pythonnet に触れる処理だけを置く（#39。CLAUDE.md・AGENTS.md・core/README.md の「Rust 移行」）
@@ -45,8 +46,11 @@ AGENTS.md（または CLAUDE.md）、README.md、docs/usage.md、src/afsdk_wrapp
 - filterExpression はラッパーで解釈せず AF SDK にそのまま渡す（#35）
 - PR の数を減らすため、docs/handoff.md の更新は作業の PR・リリースの準備の PR に含める（#59）
 - AGENTS.md と CLAUDE.md は単独の本文として並存させ、片方を更新したらもう片方も同期する（#25）
+- リリースの zip に入れる文書・ファイルは .github/release-files.txt に一覧し、リポジトリと同じフォルダー構成で入れる（文書の間の相対リンクを zip の中で開けるようにするため）。同梱する文書のリンク先が zip にないと tests/docs/test_release_package.py が失敗する（開発者向けの AGENTS.md・CLAUDE.md・.github・docs/handoff.md・docs/releases・_rust.pyi は除外）（#71）
+- C# ブリッジはビルド済みの DLL を配布せず、ソースを zip に入れて利用者が実機でビルドする（OSIsoft.AFSDK.dll がない CI ではビルドできないため。docs/csharp-bridge-design.md の「配布」）（#71）
 
 ## 次の作業の候補（未決定。ユーザーに確認する）
+0. v0.5.0 の Release に、文書・C# ブリッジのソースを含む zip を添付し直す（Release ワークフローを attach_to_existing=true で実行。ユーザーの指示が必要）。または次のリリースで新しい zip を作る
 1. 本物の AF SDK 環境（Windows + `pythonnet`）で `bridge/AfsdkWrapper.Bridge/build.ps1` をビルドし、`AFSDK_BRIDGE_DLL` を指定して `scripts/benchmark_afsdk.py --mode real` で実測・出力等価性検証を行う（`docs/csharp-bridge-design.md` §5 の確認項目）
 2. AF の属性の時系列データ（AFAttribute.Data）や複数属性の一括取得（AFAttributeList）に対応する
 3. core に新しい計算処理（時系列の前処理・集計など）を Rust で追加する（どの計算かの要件はユーザーの指定が必要）
@@ -62,6 +66,7 @@ AGENTS.md（または CLAUDE.md）、README.md、docs/usage.md、src/afsdk_wrapp
 - 処理時間の比較: 比べたい版（タグなど）を git worktree でスクラッチパッドなどに取り出し、別の仮想環境で pip install -e ".[dev]" してから、同じスクリプトを両方の環境で実行する（疑似 AF SDK は sys.path に <リポジトリ>/fakes/afsdk を加えて import する）。CI の共有ランナーは時間のばらつきが大きいため、計測には使わない。同じ環境でもプロセスごとのばらつきが大きい（±15% 程度）ため、timeit の repeat の最小値を取り、2 つの版を交互に複数回実行して比べる（#52）
 - リリースは CLAUDE.md の手順どおり、バージョン更新とリリースノートの PR をマージしてから gh api -X POST repos/{owner}/{repo}/actions/workflows/release.yml/dispatches -f ref=main で実行し、実行結果・タグ・Release・zip の中身を確認する
 - docs/usage.md を変えたら tests/docs/test_usage_guide.py が出力例を照合する（出力例のバックスラッシュの数に注意）
+- 利用者向けの文書を追加・移動したら .github/release-files.txt も更新する（tests/docs/test_release_package.py がリンク切れを検査する）
 - AF SDK の文書は docs-be.aveva.com/api/bundle/af-sdk/page/html/<ページID>.htm の JSON（topic_html）で取得できる（例: T_OSIsoft_AF_PI_PIPointType、M_OSIsoft_AF_Asset_AFAttribute_GetValue）
 - PI Server などほかの文書は docs-be.aveva.com/api/search?q=... で検索し、/api/bundle/<bundle>/page/<id>.html で取得する
 - pythonnet.github.io は名前解決できないため、raw.githubusercontent.com/pythonnet/pythonnet/master/ のファイルを読む

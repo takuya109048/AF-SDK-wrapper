@@ -12,7 +12,21 @@
 
 ## インストール
 
-PyPI には公開していない。[GitHub Releases](https://github.com/takuya109048/AF-SDK-wrapper/releases) の `afsdk-wrapper-vX.Y.Z-win_amd64.zip`（Windows x64 用の wheel・本ガイド・リリースノート）を展開し、wheel を仮想環境にインストールする。`afsdk` の extras で pythonnet が入る（wheel は Python 3.12 以上で共通）。
+PyPI には公開していない。[GitHub Releases](https://github.com/takuya109048/AF-SDK-wrapper/releases) の `afsdk-wrapper-vX.Y.Z-win_amd64.zip` を展開し、wheel を仮想環境にインストールする。`afsdk` の extras で pythonnet が入る（wheel は Python 3.12 以上で共通）。
+
+zip には次のものが入っている。文書はリポジトリと同じフォルダー構成で入れているため、文書の間のリンクは展開したフォルダーの中で開ける（開発者向けの文書へのリンクはリポジトリを参照）。
+
+| パス | 内容 |
+| --- | --- |
+| `afsdk_wrapper-X.Y.Z-cp312-abi3-win_amd64.whl` | ライブラリ本体（Rust の拡張モジュールを含む） |
+| `README.md`・`RELEASE_NOTES.md` | 概要とリリースノート |
+| `docs/usage.md` | 本ガイド |
+| `src/afsdk_wrapper/adapters/README.md`・`src/afsdk_wrapper/core/README.md` | 公開 API・データ型の仕様 |
+| `fakes/afsdk/README.md` | 疑似 AF SDK の再現範囲と、文書で確認できなかった挙動（未確定の事項） |
+| `crates/*/README.md`・`tests/fixtures/README.md` | Rust 実装・テストデータの仕様 |
+| `bridge/AfsdkWrapper.Bridge/` | オプションの C# ブリッジ DLL のソースとビルドスクリプト（[C# ブリッジ DLL で高速化する](#c-ブリッジ-dll-で高速化する任意)） |
+| `docs/csharp-bridge-design.md` | C# ブリッジの設計書 |
+| `scripts/benchmark_afsdk.py`・`scripts/README.md` | 本物の AF SDK での処理時間の内訳を計測するスクリプト（[本物の AF SDK で処理時間を計測する](#本物の-af-sdk-で処理時間を計測する)） |
 
 ```bash
 python -m venv .venv
@@ -235,6 +249,86 @@ Plant.Flow 4
 Plant.Broken DATA_ERROR archive is offline
 Plant.Missing NOT_FOUND PI Point not found: Plant.Missing
 ```
+
+## 大量の値を列指向で取得する
+
+値の数が多い場合は、`recorded_values_columns` / `interpolated_values_columns` で列指向の `PointColumns` を取得する。1 値ごとに `PIValue` を作らず、時刻・値・品質・フラグを 4 本の連続した配列として持つため、組み立てと集計が速い。各列は読み取り専用の `memoryview` で、NumPy などにコピーせずに渡せる（`numpy.asarray(columns.values)` など）。引数は `recorded_values` / `interpolated_values` と同じ。
+
+```python
+from afsdk_wrapper.core import COLUMN_FLAG_NUMERIC, COLUMN_QUALITY_GOOD
+
+columns = client.recorded_values_columns("Plant.Valve", "*-1d", "*")
+print(columns.point_name, len(columns))
+print(columns.timestamps_us.format, columns.values.format, columns.qualities.format)
+print(datetime.fromtimestamp(columns.timestamps_us[0] / 1_000_000, UTC).isoformat())
+print(list(columns.values))
+print(list(columns.qualities), list(columns.flags))
+
+good = [
+    value
+    for value, quality, flags in zip(columns.values, columns.qualities, columns.flags)
+    if quality == COLUMN_QUALITY_GOOD and flags & COLUMN_FLAG_NUMERIC
+]
+print(good)
+```
+
+```text
+Plant.Valve 4
+q d B
+2025-12-31T00:00:00+00:00
+[0.0, 1.0, nan, 1.0]
+[2, 2, 0, 2] [4, 4, 0, 4]
+[0.0, 1.0, 1.0]
+```
+
+- `timestamps_us` は UTC の 1970-01-01 からのマイクロ秒（`int64`）、`values` は数値（`float64`）。デジタルステートや文字列などの数値でない値は `NaN` になり、その値自体は持たない（必要な場合は `recorded_values` を使う）
+- `qualities` は `COLUMN_QUALITY_BAD`（0）/ `COLUMN_QUALITY_QUESTIONABLE`（1）/ `COLUMN_QUALITY_GOOD`（2）、`flags` は `COLUMN_FLAG_SUBSTITUTED`（1）/ `COLUMN_FLAG_ANNOTATED`（2）/ `COLUMN_FLAG_NUMERIC`（4、数値を持つ）のビット和。詳細は [core の README](../src/afsdk_wrapper/core/README.md) を参照
+- タグ名の列を渡した場合は、ほかの一括取得と同じく要求した順の結果を返し、PI Point 単位の失敗は `PointError` になる
+
+```python
+for result in client.interpolated_values_columns(
+    ["Plant.Flow", "Plant.Missing"], "*-1d", "*", "12h"
+):
+    if isinstance(result, PointError):
+        print(result.point_name, result.kind.name)
+    else:
+        print(result.point_name, list(result.values))
+```
+
+```text
+Plant.Flow [10.0, 22.0, 28.0]
+Plant.Missing NOT_FOUND
+```
+
+## C# ブリッジ DLL で高速化する（任意）
+
+本物の AF SDK では、`AFValues` から値を 1 つずつ取り出すたびに Python と .NET の間の呼び出しが発生する。オプションの C# ブリッジ DLL（`AfsdkWrapper.Bridge.dll`）を使うと、列指向の取得（`recorded_values_columns` / `interpolated_values_columns`）で値の取り出しを .NET の中の 1 回の呼び出しにまとめる。DLL がなくても同じ結果を返す（Python のループで取り出す）ため、導入は任意。
+
+1. zip を展開したフォルダーで `bridge\AfsdkWrapper.Bridge\build.ps1` を実行して DLL をビルドする（.NET SDK は不要。Windows に標準で入っている .NET Framework 4.x の `csc.exe` を使う）。手順と `OSIsoft.AFSDK.dll` の場所の指定は [AfsdkWrapper.Bridge の README](../bridge/AfsdkWrapper.Bridge/README.md) を参照
+2. 環境変数 `AFSDK_BRIDGE_DLL` に DLL のパスを設定してから `load_afsdk()` を呼ぶと、DLL が読み込まれる。`load_bridge(パス)` で明示的に読み込むこともできる
+
+```python
+# 本番環境のみ
+from afsdk_wrapper.adapters import is_bridge_loaded, load_afsdk, load_bridge
+
+load_afsdk()  # AFSDK_BRIDGE_DLL が設定されていれば、ここで DLL を読み込む
+if not is_bridge_loaded():
+    load_bridge(r"C:\afsdk-wrapper\bridge\AfsdkWrapper.Bridge\bin\Release\AfsdkWrapper.Bridge.dll")
+print(is_bridge_loaded())
+```
+
+- DLL が見つからない、または読み込めない場合は例外にならず、`is_bridge_loaded()` が `False` のまま Python のループで取り出す
+- 本物の AF SDK での動作と速度は未検証（[C# ブリッジの設計書](csharp-bridge-design.md) の「実機導入前の確認事項」）。導入する場合は、次の計測スクリプトで DLL の有無による処理時間を比べてから使う
+
+## 本物の AF SDK で処理時間を計測する
+
+zip の `scripts/benchmark_afsdk.py` は、本物の AF SDK で `recorded_values` の処理時間を PI Data Archive との通信・.NET からの値の取り出し・Rust での組み立てなどに分けて計測する。`[afsdk]` の extras でインストールした仮想環境で、zip を展開したフォルダーから実行する。
+
+```bash
+python scripts/benchmark_afsdk.py --mode real --server PIDA01 --tag Plant.Flow --start "*-7d" --end "*" --repeat 5 --json-out bench_real.json
+```
+
+計測項目と結果の読み方は [scripts の README](../scripts/README.md) を参照。
 
 ## AF の要素・属性を読み取る
 

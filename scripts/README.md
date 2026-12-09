@@ -1,6 +1,6 @@
 # scripts（開発・実機計測ツール）
 
-開発・性能検証に使うスタンドアロン実行スクリプト。`afsdk-wrapper` 本体の wheel には同梱しない。
+開発・性能検証に使うスタンドアロン実行スクリプト。`afsdk-wrapper` 本体の wheel には同梱しない。`benchmark_afsdk.py` と本 README は、本物の AF SDK の環境で使えるよう GitHub Release の zip に同梱する（zip を展開したフォルダーで実行する。`--mode fake` はリポジトリの疑似 AF SDK が必要なため、リポジトリでのみ使える）。
 
 ## `benchmark_afsdk.py`（実機ボトルネック計測）
 

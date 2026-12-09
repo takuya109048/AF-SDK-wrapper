@@ -93,8 +93,8 @@ cargo fmt --check
 - マージ: Squash and merge を基本とする（`gh pr merge` や `git push --force` は明示的な指示なしに実行しない）
 - リリース: Semantic Versioning（`vX.Y.Z`）、バージョン定義は `pyproject.toml` に一本化する。バージョン更新・タグ作成・タグ push・リリース公開は明示的な指示があるまで実行しない
 - リリースの手順（タグと GitHub Release は手動で作らず、Release ワークフローで作る）
-  1. PR で `pyproject.toml` のバージョンを上げ（Rust クレートの `Cargo.toml` の `version` も同じ値にそろえる）、リリースノート `docs/releases/vX.Y.Z.md` を追加する（リンクはタグ `vX.Y.Z` 時点のファイルを指す絶対 URL にする）。同じ PR で `docs/handoff.md` をリリース後の状態に更新する
-  2. PR のマージ後、`.github/workflows/release.yml` を `main` で実行する（Actions の「Release」→「Run workflow」、または `gh api -X POST repos/{owner}/{repo}/actions/workflows/release.yml/dispatches -f ref=main`）。ワークフローが Windows（x64）用の wheel をビルドし、配布に必要なもの（wheel、`README.md`、`docs/usage.md`、リリースノート）だけを zip にまとめ、`pyproject.toml` のバージョンのタグと GitHub Release を GitHub Actions のボットで作成して zip を添付する
+  1. PR で `pyproject.toml` のバージョンを上げ（Rust クレートの `Cargo.toml` の `version` も同じ値にそろえる）、リリースノート `docs/releases/vX.Y.Z.md` を追加する（リンクはタグ `vX.Y.Z` 時点のファイルを指す絶対 URL にする）。同じ PR で `docs/handoff.md` をリリース後の状態に更新する。zip に入れる文書・ファイルを追加・変更した場合は `.github/release-files.txt` も更新する
+  2. PR のマージ後、`.github/workflows/release.yml` を `main` で実行する（Actions の「Release」→「Run workflow」、または `gh api -X POST repos/{owner}/{repo}/actions/workflows/release.yml/dispatches -f ref=main`）。ワークフローが Windows（x64）用の wheel をビルドし、配布に必要なもの（wheel、リリースノート、`.github/release-files.txt` に書いた文書など）だけを zip にまとめ、`pyproject.toml` のバージョンのタグと GitHub Release を GitHub Actions のボットで作成して zip を添付する
   - 作成済みの Release に zip を添付し直す場合は、入力 `attach_to_existing` を有効にして実行する（`-f "inputs[attach_to_existing]=true"`）
   3. ワークフローの実行結果、タグ、GitHub Release を確認してユーザーに報告する
   - クラウドの Claude Code セッションでは GitHub Release の作成とタグの push が拒否されるため、必ずワークフローを使う
