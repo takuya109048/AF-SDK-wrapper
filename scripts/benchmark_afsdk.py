@@ -56,6 +56,7 @@ class BenchmarkReport:
     repeat: int
     event_count: int
     status_cache_hit_rate: float
+    bridge_loaded: bool
     python_version: str
     platform: str
     package_version: str
@@ -126,7 +127,7 @@ def run_benchmark(config: BenchmarkConfig) -> BenchmarkReport:
     from OSIsoft.AF.PI import PIPoint
     from System import Convert
 
-    from afsdk_wrapper.adapters import convert
+    from afsdk_wrapper.adapters import bridge, convert
     from afsdk_wrapper.adapters.client import PIClient
     from afsdk_wrapper.core import PIValueData, point_values_from_parts
 
@@ -240,12 +241,31 @@ def run_benchmark(config: BenchmarkConfig) -> BenchmarkReport:
         "wrapper_to_point_values_ms": _measure(
             lambda: convert.to_point_values(point_name, af_values), config.repeat
         ),
+        "wrapper_to_point_columns_python_ms": _measure(
+            lambda: convert._to_point_columns_python(point_name, af_values),  # noqa: SLF001
+            config.repeat,
+        ),
+        "wrapper_to_point_columns_ms": _measure(
+            lambda: convert.to_point_columns(point_name, af_values), config.repeat
+        ),
         "client_recorded_values_ms": _measure(
             lambda: client.recorded_values(config.tag, start, end, max_count=config.max_count),
             config.repeat,
         ),
+        "client_recorded_values_columns_ms": _measure(
+            lambda: client.recorded_values_columns(
+                config.tag, start, end, max_count=config.max_count
+            ),
+            config.repeat,
+        ),
         "timestamp_materialize_ms": _measure(materialize_timestamps, config.repeat),
     }
+
+    bridge_extractor = bridge.get_column_extractor()
+    if bridge_extractor is not None:
+        timings["bridge_extract_columns_ms"] = _measure(
+            lambda: bridge_extractor(af_values), config.repeat
+        )
 
     total_ms = timings["client_recorded_values_ms"].min_ms
     io_ms = timings["afsdk_recorded_values_ms"].min_ms
@@ -264,6 +284,7 @@ def run_benchmark(config: BenchmarkConfig) -> BenchmarkReport:
         repeat=config.repeat,
         event_count=event_count,
         status_cache_hit_rate=status_cache_hit_rate,
+        bridge_loaded=bridge_extractor is not None,
         python_version=platform.python_version(),
         platform=platform.platform(),
         package_version=_package_version(),
@@ -286,13 +307,14 @@ def format_report(report: BenchmarkReport) -> str:
             f"Env: Python {report.python_version} | "
             f"afsdk-wrapper {report.package_version} | {report.platform}"
         ),
-        f"Status `is` cache hit rate: {report.status_cache_hit_rate * 100.0:.2f}%",
+        f"Status `is` cache hit rate: {report.status_cache_hit_rate * 100.0:.2f}% | "
+        f"C# bridge loaded: {report.bridge_loaded}",
         "",
-        f"{'Phase':<34} {'min (ms)':>10} {'median (ms)':>12}",
-        "-" * 58,
+        f"{'Phase':<36} {'min (ms)':>10} {'median (ms)':>12}",
+        "-" * 60,
     ]
     for name, stats in report.timings.items():
-        lines.append(f"{name:<34} {stats.min_ms:>10.2f} {stats.median_ms:>12.2f}")
+        lines.append(f"{name:<36} {stats.min_ms:>10.2f} {stats.median_ms:>12.2f}")
     lines.extend(
         [
             "",

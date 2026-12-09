@@ -5,6 +5,7 @@ import os
 import sys
 from pathlib import Path
 
+from afsdk_wrapper.adapters.bridge import BRIDGE_DLL_ENV, load_bridge
 from afsdk_wrapper.adapters.errors import AfsdkNotAvailableError
 
 ASSEMBLY_DIR_ENV = "AFSDK_ASSEMBLY_DIR"
@@ -38,3 +39,5 @@ def load_afsdk() -> None:
         clr.AddReference(_ASSEMBLY_NAME)
     except file_not_found as error:
         raise AfsdkNotAvailableError(f"cannot load {_ASSEMBLY_NAME}: {error}") from error
+    if os.environ.get(BRIDGE_DLL_ENV):
+        load_bridge()
