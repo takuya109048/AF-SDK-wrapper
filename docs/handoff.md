@@ -5,19 +5,19 @@
 ```text
 AGENTS.md（または CLAUDE.md）、README.md、docs/usage.md、src/afsdk_wrapper/core/README.md（特に「純粋関数」と「Rust 移行」）、crates/afsdk-core/README.md、crates/afsdk-python/README.md、src/afsdk_wrapper/adapters/README.md、fakes/afsdk/README.md、tests/fixtures/README.md を読んでから作業を再開してください。
 
-## 現在の状態（main は #TBD まで）
+## 現在の状態（main は #65 まで）
 - 疑似 AF SDK（fakes/afsdk）: PI Data Archive（タグ検索・記録値・内挿値・サマリー・一括取得・filterExpression）と AF の階層（要素・属性・属性の現在値）。.NET の System 名前空間の疑似を含む。範囲は #35 の時点から変わっていない
 - core（Python 公開 API。実装はすべて Rust）:
-  - データ型（列挙型、StatusFlags、DigitalState、PIValue、PointValue(s)、PointColumns、PointSummaries、PointError、ElementInfo、AttributeInfo、AttributeValue など）は PyO3 のクラス（#40〜#42、#TBD）
-  - 純粋関数: quality_from_status、order_results、時刻と値の変換（utc_seconds、pi_values_from_parts、point_values_from_parts、point_columns_from_parts など。#43、#60、#TBD）、AF SDK の列挙型の値との対応（point_type_from_af_value、summary_types_af_value など。#45）、パスと引数の検査（parse_element_path / parse_attribute_path / parse_asset_path / check_positive）とサマリーの組み立て（point_summaries_from_parts）（#46）
+  - データ型（列挙型、StatusFlags、DigitalState、PIValue、PointValue(s)、PointColumns、PointSummaries、PointError、ElementInfo、AttributeInfo、AttributeValue など）は PyO3 のクラス（#40〜#42、#65）
+  - 純粋関数: quality_from_status、order_results、時刻と値の変換（utc_seconds、pi_values_from_parts、point_values_from_parts、point_columns_from_parts など。#43、#60、#65）、AF SDK の列挙型の値との対応（point_type_from_af_value、summary_types_af_value など。#45）、パスと引数の検査（parse_element_path / parse_attribute_path / parse_asset_path / check_positive）とサマリーの組み立て（point_summaries_from_parts）（#46）
   - Rust: 純粋クレート crates/afsdk-core と PyO3 バインディング crates/afsdk-python（afsdk_wrapper._rust）。Cargo.toml の [profile.release] に thin LTO と codegen-units = 1 を設定
-- adapters: PIClient と AFClient。.NET のオブジェクトから値を取り出して core（Rust）に渡すだけの層になった（Rust 移行の段階 1〜3 はすべて済み）。`PIClient` に列指向取得メソッド `recorded_values_columns` / `interpolated_values_columns` を追加（#TBD）
+- adapters: PIClient と AFClient。.NET のオブジェクトから値を取り出して core（Rust）に渡すだけの層になった（Rust 移行の段階 1〜3 はすべて済み）。`PIClient` に列指向取得メソッド `recorded_values_columns` / `interpolated_values_columns` を追加（#65）
 - 高速化（#52）: AF SDK の値から作る PIValue は時刻の datetime を最初の参照で作って保持する（遅延生成）。datetime は afsdk-core の UtcTimestamp::to_civil で暦の日時に分解し、Python の datetime(...) を 1 回呼び出して作る。adapters の to_pi_values は .NET のプロパティの参照を 1 値につき 1 回にした。v0.3.0 でリリースした
 - 高速化（#56）: datetime / timedelta からマイクロ秒を求めるときは、エポックとの差を timedelta(microseconds=1) で切り捨て除算して 1 回で求める。timezone.utc の datetime はオフセットの確認と作り直しを省く。Python から PIValue(...) を作る処理が約 1.9 倍速くなった。v0.3.1 でリリースした
 - 高速化（#60）: 大量値の変換と PointValues の組み立てを高速化した（UtcTimestamp::check_civil_range による暦分解なしの範囲検査、pi_values_from_parts の PyList 直接走査、point_values_from_parts による再検証の省略、PIValueData の exact 型判定先頭化と String / DigitalState の Box 化、adapters の to_pi_values での組み込み型判定インライン化と連続する同一 Status オブジェクトの Convert.ToInt32 省略、Cargo.toml の thin LTO）。v0.3.2 でリリースした
 - 高速化（#61）: PIValue の比較・生成と order_results を高速化した（PIValue.__eq__ の Rust 直接比較による datetime・タプル生成の廃止、PointValue/PointValues/PointSummaries/AttributeValue.__eq__ のタプル生成廃止、datetime/timedelta 判定の exact ファーストパスと intern! による属性名キャッシュ、afsdk_core::order_result_indices と AsciiInsensitive 借用キーによるゼロコピー照合、_rust.order_results への Python ループ統合）。v0.3.2 でリリースした
 - 実機計測ツール（#64）: 本物・疑似 AF SDK 両対応のボトルネック内訳計測スクリプト `scripts/benchmark_afsdk.py` と手順 `scripts/README.md` を追加（PI I/O・pythonnet 境界・`Status` の `is` キャッシュヒット率・Rust 組み立て・遅延 `datetime` 生成を分解計測）
-- 列指向 API（#TBD）: `PointColumns`（Rust 所有の連続配列 `timestamps_us: i64` / `values: f64` / `qualities: u8` / `flags: u8` を Python Buffer Protocol 経由の読み取り専用 1D `memoryview` としてゼロコピー公開）と `point_columns_from_parts`・`PIClient.recorded_values_columns` / `interpolated_values_columns` を追加。外部依存ゼロのまま NumPy / Arrow 等へゼロコピー受け渡し可能。未リリース
+- 列指向 API（#65）: `PointColumns`（Rust 所有の連続配列 `timestamps_us: i64` / `values: f64` / `qualities: u8` / `flags: u8` を Python Buffer Protocol 経由の読み取り専用 1D `memoryview` としてゼロコピー公開）と `point_columns_from_parts`・`PIClient.recorded_values_columns` / `interpolated_values_columns` を追加。外部依存ゼロのまま NumPy / Arrow 等へゼロコピー受け渡し可能。未リリース
 - リリース: v0.1.0（2026-12-08、#37 のコミット）、v0.2.0（2026-12-09、#49 のコミット 58a3eb7。Rust 移行を含む）、v0.3.0（2026-12-09、#54 のコミット 0e7895a。#52 の高速化）、v0.3.1（2026-12-09、#56 の高速化）、v0.3.2（2026-12-09、#60・#61 の高速化）をリリース済み。いずれも Release ワークフロー（#37、#38）で作成し、zip に wheel（_rust.pyd を含む）・README.md・RELEASE_NOTES.md・usage.md を入れている。main のバージョンは 0.3.2
 - テスト: Python 575 件・Rust 33 件。tests/fixtures/core/ の JSON（quality_from_status、order_results、utc_timestamp、af_enum_values、validation、point_columns）を Python と Rust の両方で検証する
 
@@ -32,7 +32,7 @@ AGENTS.md（または CLAUDE.md）、README.md、docs/usage.md、src/afsdk_wrapp
   - v0.3.0 の AF SDK の値の変換（10 万件、約 51 ms）の内訳は、疑似 AF SDK の .NET の参照が約 30 ms、Rust の組み立てが約 11 ms、adapters の Python のループが約 9 ms。ループはリスト内包表記などに変えても速くならなかった（#56）
   - #60 で v0.3.1（main）と比べた結果（疑似 AF SDK、Windows x64・Python 3.13）: pi_values_from_parts（10 万件）12.0 ms → 9.1 ms（1.32x）、point_values_from_parts（10 万件）12.6 ms → 9.1 ms（1.39x）、to_pi_values（10 万件）70.6 ms → 47.0 ms（1.50x）、recorded_values 単一タグ（10 万件）153.0 ms → 128.6 ms（1.19x）、一括 10 タグ×1 万件 146.9 ms → 124.8 ms（1.18x）
   - #61 で #60（main）と比べた結果（Windows x64・Python 3.13）: PIValue ==（1000 件一致）108.7 µs → 10.5 µs（10.39x）、PIValue ==（1000 件・from_parts 直後の初回比較）0.71 ms → 0.17 ms（4.16x）、order_results（1000 タグ）0.39 ms → 0.16 ms（2.41x）、PIValue(utc_dt, 1.5) 生成 552.7 ns → 462.5 ns（1.19x）、utc_seconds 407.5 ns → 356.9 ns（1.14x）
-  - #TBD の列指向 API 計測結果（Windows x64・Python 3.13・10 万件）: point_columns_from_parts は純粋 Python（array+bytearray）52.1 ms → 3.35 ms（15.57x）、Rust 組み立ては PointValues 9.31 ms → PointColumns 2.99 ms（3.11x）、10 万件合計 sum は PIValue タプル 4.73 ms → memoryview 1.01 ms（4.67x）、convert（10% Bad 混在）59.9 ms → 49.0 ms（1.22x）
+  - #65 の列指向 API 計測結果（Windows x64・Python 3.13・10 万件）: point_columns_from_parts は純粋 Python（array+bytearray）52.1 ms → 3.35 ms（15.57x）、Rust 組み立ては PointValues 9.31 ms → PointColumns 2.99 ms（3.11x）、10 万件合計 sum は PIValue タプル 4.73 ms → memoryview 1.01 ms（4.67x）、convert（10% Bad 混在）59.9 ms → 49.0 ms（1.22x）
   - .NET の呼び出しの回数を減らす案は見送った（#56）。AFValues.GetValueArrays を使っても要素ごとの参照と DateTime の変換が残り、状態の整数化（Convert.ToInt32）は pythonnet 3 が列挙型と int の暗黙の変換を廃止したため省けない。疑似 AF SDK では pythonnet の呼び出しのコストを測れないため、本物の AF SDK がある環境で測ってから判断する（なお #60 では Python のオブジェクト同一性 is だけを使い、連続して同一の Status オブジェクトが返る場合のみ Convert.ToInt32 を省く安全な最適化を入れた）
 - adapters に残すもの: .NET のオブジェクトの判定（エラーを包んだ値か、null か）とそれに基づく分岐、.NET のコレクションの選択（elements("") の AF データベース直下など）（#46）
 - AF SDK の列挙型の値はリファレンスに記載の数値を Rust に持つ。AF SDK の列挙型は値から列挙型のコンストラクター（AFBoundaryType(値) など）で作る（#45）
