@@ -1,0 +1,361 @@
+//! 列指向データ型 `PointColumns` と変換関数 `point_columns_from_parts` の PyO3 バインディング。
+//!
+//! Rust が所有する連続配列（`Box<[i64]>` / `Box<[f64]>` / `Box<[u8]>`）を Python Buffer Protocol
+//! （`__getbuffer__` / `__releasebuffer__`）経由の読み取り専用 1D `memoryview` としてゼロコピー公開する。
+
+use afsdk_core::{
+    COLUMN_FLAG_ANNOTATED, COLUMN_FLAG_NUMERIC, COLUMN_FLAG_SUBSTITUTED, COLUMN_QUALITY_BAD,
+    COLUMN_QUALITY_GOOD, COLUMN_QUALITY_QUESTIONABLE, CoreError, pack_column_entry,
+};
+use pyo3::exceptions::PyTypeError;
+use pyo3::ffi;
+use pyo3::prelude::*;
+use pyo3::types::{PyBool, PyFloat, PyInt, PyList, PyString};
+
+use crate::records::DigitalState;
+use crate::values::invalid_argument;
+
+/// Buffer Protocol 実装用の内部バッファ群。
+///
+/// PyO3 0.30 の `#[pymethods]` が `__getbuffer__` / `__releasebuffer__` スロット向けに
+/// 生成する外部ラッパーコードが Rust 2024 の `unsafe_op_in_unsafe_fn` を踏むため、
+/// 許可属性はこのプライベートモジュール内に限定する。
+#[allow(unsafe_op_in_unsafe_fn)]
+mod buffers {
+    use std::ffi::{CStr, c_int};
+    use std::mem::size_of;
+    use std::ptr;
+
+    use pyo3::exceptions::PyBufferError;
+    use pyo3::ffi;
+    use pyo3::prelude::*;
+
+    macro_rules! column_buffer {
+        ($name:ident, $elem:ty, $fmt:expr) => {
+            #[pyclass(frozen, module = "afsdk_wrapper._rust")]
+            pub(super) struct $name {
+                data: Box<[$elem]>,
+                shape: [ffi::Py_ssize_t; 1],
+                strides: [ffi::Py_ssize_t; 1],
+            }
+
+            impl $name {
+                pub(super) fn from_vec(values: Vec<$elem>) -> PyResult<Self> {
+                    let len = ffi::Py_ssize_t::try_from(values.len())
+                        .map_err(|_| PyBufferError::new_err("buffer length exceeds Py_ssize_t"))?;
+                    let itemsize = ffi::Py_ssize_t::try_from(size_of::<$elem>())
+                        .map_err(|_| PyBufferError::new_err("itemsize exceeds Py_ssize_t"))?;
+                    Ok(Self {
+                        data: values.into_boxed_slice(),
+                        shape: [len],
+                        strides: [itemsize],
+                    })
+                }
+
+                pub(super) fn as_slice(&self) -> &[$elem] {
+                    &self.data
+                }
+            }
+
+            #[pymethods]
+            impl $name {
+                unsafe fn __getbuffer__(
+                    slf: PyRef<'_, Self>,
+                    view: *mut ffi::Py_buffer,
+                    flags: c_int,
+                ) -> PyResult<()> {
+                    if view.is_null() {
+                        return Err(PyBufferError::new_err("View is null"));
+                    }
+                    if (flags & ffi::PyBUF_WRITABLE) != 0 {
+                        return Err(PyBufferError::new_err("Object is not writable."));
+                    }
+                    let byte_len = slf
+                        .data
+                        .len()
+                        .checked_mul(size_of::<$elem>())
+                        .and_then(|n| ffi::Py_ssize_t::try_from(n).ok())
+                        .ok_or_else(|| PyBufferError::new_err("buffer byte length overflow"))?;
+                    let fmt: &'static CStr = $fmt;
+                    // SAFETY: `view` は非 null を確認済み。`slf` は frozen な PyObject としてヒープに
+                    // 固定されており、`Py_INCREF` で `Py_buffer` の生存期間中は解放されない。
+                    // `data` は不変の `Box<[$elem]>` で再確保が起きず、空スライスでも非 null かつ
+                    // 適切にアラインされたポインタを返すため CPython の memoryview で安全に扱える。
+                    unsafe {
+                        (*view).obj = slf.as_ptr();
+                        ffi::Py_INCREF((*view).obj);
+                        (*view).buf = slf.data.as_ptr().cast_mut().cast();
+                        (*view).len = byte_len;
+                        (*view).readonly = 1;
+                        (*view).itemsize = slf.strides[0];
+                        (*view).format = if (flags & ffi::PyBUF_FORMAT) != 0 {
+                            fmt.as_ptr().cast_mut()
+                        } else {
+                            ptr::null_mut()
+                        };
+                        (*view).ndim = 1;
+                        (*view).shape = if (flags & ffi::PyBUF_ND) != 0 {
+                            slf.shape.as_ptr().cast_mut()
+                        } else {
+                            ptr::null_mut()
+                        };
+                        (*view).strides = if (flags & ffi::PyBUF_STRIDES) != 0 {
+                            slf.strides.as_ptr().cast_mut()
+                        } else {
+                            ptr::null_mut()
+                        };
+                        (*view).suboffsets = ptr::null_mut();
+                        (*view).internal = ptr::null_mut();
+                    }
+                    Ok(())
+                }
+
+                unsafe fn __releasebuffer__(&self, _view: *mut ffi::Py_buffer) {}
+            }
+        };
+    }
+
+    column_buffer!(Int64Buffer, i64, c"q");
+    column_buffer!(Float64Buffer, f64, c"d");
+    column_buffer!(UInt8Buffer, u8, c"B");
+}
+
+use buffers::{Float64Buffer, Int64Buffer, UInt8Buffer};
+
+/// Buffer Protocol 実装オブジェクトから読み取り専用 `memoryview` をゼロコピーで作る。
+fn memoryview_of<'py>(
+    py: Python<'py>,
+    owner_ptr: *mut ffi::PyObject,
+) -> PyResult<Bound<'py, PyAny>> {
+    // SAFETY: `owner_ptr` は有効な Python オブジェクトであり、GIL 保持下で
+    // `PyMemoryView_FromObject` が新しい所有参照（またはエラー時 null）を返す。
+    unsafe { Bound::from_owned_ptr_or_err(py, ffi::PyMemoryView_FromObject(owner_ptr)) }
+}
+
+/// 1 つの PI Point の時系列値を列指向の連続配列（読み取り専用 `memoryview`）で保持する。
+#[pyclass(frozen, module = "afsdk_wrapper.core")]
+pub struct PointColumns {
+    point_name: Py<PyString>,
+    timestamps_us: Py<Int64Buffer>,
+    values: Py<Float64Buffer>,
+    qualities: Py<UInt8Buffer>,
+    flags: Py<UInt8Buffer>,
+}
+
+impl PointColumns {
+    pub(crate) fn point_name_py(&self) -> &Py<PyString> {
+        &self.point_name
+    }
+
+    fn from_vecs(
+        py: Python<'_>,
+        point_name: Bound<'_, PyString>,
+        timestamps_us: Vec<i64>,
+        values: Vec<f64>,
+        qualities: Vec<u8>,
+        flags: Vec<u8>,
+    ) -> PyResult<Self> {
+        Ok(Self {
+            point_name: point_name.unbind(),
+            timestamps_us: Py::new(py, Int64Buffer::from_vec(timestamps_us)?)?,
+            values: Py::new(py, Float64Buffer::from_vec(values)?)?,
+            qualities: Py::new(py, UInt8Buffer::from_vec(qualities)?)?,
+            flags: Py::new(py, UInt8Buffer::from_vec(flags)?)?,
+        })
+    }
+}
+
+#[pymethods]
+impl PointColumns {
+    #[getter]
+    fn point_name<'py>(&self, py: Python<'py>) -> Bound<'py, PyString> {
+        self.point_name.bind(py).clone()
+    }
+
+    #[getter]
+    fn timestamps_us<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        memoryview_of(py, self.timestamps_us.as_ptr())
+    }
+
+    #[getter]
+    fn values<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        memoryview_of(py, self.values.as_ptr())
+    }
+
+    #[getter]
+    fn qualities<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        memoryview_of(py, self.qualities.as_ptr())
+    }
+
+    #[getter]
+    fn flags<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        memoryview_of(py, self.flags.as_ptr())
+    }
+
+    fn __len__(&self, py: Python<'_>) -> usize {
+        self.timestamps_us.bind(py).get().as_slice().len()
+    }
+
+    fn __eq__(&self, other: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+        let py = other.py();
+        match other.cast::<PointColumns>() {
+            Ok(other) => {
+                let rhs = other.get();
+                let equal = self
+                    .point_name
+                    .bind(py)
+                    .as_any()
+                    .eq(rhs.point_name.bind(py))?
+                    && self.timestamps_us.bind(py).get().as_slice()
+                        == rhs.timestamps_us.bind(py).get().as_slice()
+                    && self.qualities.bind(py).get().as_slice()
+                        == rhs.qualities.bind(py).get().as_slice()
+                    && self.flags.bind(py).get().as_slice() == rhs.flags.bind(py).get().as_slice()
+                    && self
+                        .values
+                        .bind(py)
+                        .get()
+                        .as_slice()
+                        .iter()
+                        .zip(rhs.values.bind(py).get().as_slice())
+                        .zip(self.flags.bind(py).get().as_slice())
+                        .all(|((&a, &b), &flag)| {
+                            if (flag & COLUMN_FLAG_NUMERIC) == 0 {
+                                true
+                            } else {
+                                a == b
+                            }
+                        });
+                Ok(equal.into_pyobject(py)?.to_owned().into_any().unbind())
+            }
+            Err(_) => Ok(py.NotImplemented()),
+        }
+    }
+
+    fn __repr__(&self, py: Python<'_>) -> PyResult<String> {
+        Ok(format!(
+            "PointColumns(point_name={}, count={})",
+            self.point_name.bind(py).repr()?,
+            self.timestamps_us.bind(py).get().as_slice().len()
+        ))
+    }
+}
+
+fn core_error(py: Python<'_>, error: CoreError) -> PyErr {
+    match error {
+        CoreError::InvalidArgument(message) => invalid_argument(py, &message),
+    }
+}
+
+/// Python の値から列指向の数値（非数値は `None`）を取り出す。
+fn extract_numeric_value(value: &Bound<'_, PyAny>) -> PyResult<Option<f64>> {
+    if value.is_exact_instance_of::<PyFloat>() || value.is_exact_instance_of::<PyInt>() {
+        Ok(Some(value.extract()?))
+    } else if value.is_none() || value.is_exact_instance_of::<PyString>() {
+        Ok(None)
+    } else if value.is_exact_instance_of::<PyBool>() {
+        let flag: bool = value.extract()?;
+        Ok(Some(if flag { 1.0 } else { 0.0 }))
+    } else if value.cast_exact::<DigitalState>().is_ok() {
+        Ok(None)
+    } else if value.is_instance_of::<PyBool>() {
+        let flag: bool = value.extract()?;
+        Ok(Some(if flag { 1.0 } else { 0.0 }))
+    } else if value.is_instance_of::<PyInt>() || value.is_instance_of::<PyFloat>() {
+        Ok(Some(value.extract()?))
+    } else if value.is_instance_of::<PyString>() || value.cast::<DigitalState>().is_ok() {
+        Ok(None)
+    } else {
+        Err(PyTypeError::new_err(format!(
+            "value must be float, int, str, bool, DigitalState or None, not {}",
+            value.get_type().name()?
+        )))
+    }
+}
+
+/// 時刻（`UtcSeconds`）・値・状態（`AFValueStatus` のビット値）から `PointColumns` を組み立てる。
+#[pyfunction]
+pub fn point_columns_from_parts<'py>(
+    py: Python<'py>,
+    point_name: Bound<'py, PyString>,
+    utc_seconds: &Bound<'py, PyAny>,
+    values: &Bound<'py, PyAny>,
+    statuses: &Bound<'py, PyAny>,
+) -> PyResult<PointColumns> {
+    if let (Ok(sec_list), Ok(val_list), Ok(stat_list)) = (
+        utc_seconds.cast::<PyList>(),
+        values.cast::<PyList>(),
+        statuses.cast::<PyList>(),
+    ) {
+        let len = sec_list.len();
+        if len != val_list.len() || len != stat_list.len() {
+            return Err(invalid_argument(
+                py,
+                "utc_seconds, values and statuses must have the same length",
+            ));
+        }
+        let mut timestamps_us = Vec::with_capacity(len);
+        let mut out_values = Vec::with_capacity(len);
+        let mut qualities = Vec::with_capacity(len);
+        let mut flags = Vec::with_capacity(len);
+        for ((sec_obj, val_obj), stat_obj) in
+            sec_list.iter().zip(val_list.iter()).zip(stat_list.iter())
+        {
+            let seconds: f64 = sec_obj.extract()?;
+            let numeric = extract_numeric_value(&val_obj)?;
+            let status: i64 = stat_obj.extract()?;
+            let (ts, val, q, f) =
+                pack_column_entry(seconds, numeric, status).map_err(|err| core_error(py, err))?;
+            timestamps_us.push(ts);
+            out_values.push(val);
+            qualities.push(q);
+            flags.push(f);
+        }
+        return PointColumns::from_vecs(
+            py,
+            point_name,
+            timestamps_us,
+            out_values,
+            qualities,
+            flags,
+        );
+    }
+
+    let sec_vec: Vec<f64> = utc_seconds.extract()?;
+    let val_vec: Vec<Bound<'py, PyAny>> = values.extract()?;
+    let stat_vec: Vec<i64> = statuses.extract()?;
+    let len = sec_vec.len();
+    if len != val_vec.len() || len != stat_vec.len() {
+        return Err(invalid_argument(
+            py,
+            "utc_seconds, values and statuses must have the same length",
+        ));
+    }
+    let mut timestamps_us = Vec::with_capacity(len);
+    let mut out_values = Vec::with_capacity(len);
+    let mut qualities = Vec::with_capacity(len);
+    let mut flags = Vec::with_capacity(len);
+    for ((&seconds, val_obj), &status) in sec_vec.iter().zip(&val_vec).zip(&stat_vec) {
+        let numeric = extract_numeric_value(val_obj)?;
+        let (ts, val, q, f) =
+            pack_column_entry(seconds, numeric, status).map_err(|err| core_error(py, err))?;
+        timestamps_us.push(ts);
+        out_values.push(val);
+        qualities.push(q);
+        flags.push(f);
+    }
+    PointColumns::from_vecs(py, point_name, timestamps_us, out_values, qualities, flags)
+}
+
+/// 列指向の型・定数・関数をモジュールに登録する。
+pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    module.add_class::<PointColumns>()?;
+    module.add("COLUMN_QUALITY_BAD", COLUMN_QUALITY_BAD)?;
+    module.add("COLUMN_QUALITY_QUESTIONABLE", COLUMN_QUALITY_QUESTIONABLE)?;
+    module.add("COLUMN_QUALITY_GOOD", COLUMN_QUALITY_GOOD)?;
+    module.add("COLUMN_FLAG_SUBSTITUTED", COLUMN_FLAG_SUBSTITUTED)?;
+    module.add("COLUMN_FLAG_ANNOTATED", COLUMN_FLAG_ANNOTATED)?;
+    module.add("COLUMN_FLAG_NUMERIC", COLUMN_FLAG_NUMERIC)?;
+    module.add_function(wrap_pyfunction!(point_columns_from_parts, module)?)?;
+    Ok(())
+}

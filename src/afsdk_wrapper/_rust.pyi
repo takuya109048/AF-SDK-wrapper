@@ -278,6 +278,29 @@ class PointValues:
     @property
     def values(self) -> tuple[PIValue, ...]: ...
 
+COLUMN_QUALITY_BAD: int
+COLUMN_QUALITY_QUESTIONABLE: int
+COLUMN_QUALITY_GOOD: int
+COLUMN_FLAG_SUBSTITUTED: int
+COLUMN_FLAG_ANNOTATED: int
+COLUMN_FLAG_NUMERIC: int
+
+@final
+class PointColumns:
+    """1 つの PI Point の値の列指向表現（読み取り専用 1D memoryview）。"""
+
+    @property
+    def point_name(self) -> str: ...
+    @property
+    def timestamps_us(self) -> memoryview: ...
+    @property
+    def values(self) -> memoryview: ...
+    @property
+    def qualities(self) -> memoryview: ...
+    @property
+    def flags(self) -> memoryview: ...
+    def __len__(self) -> int: ...
+
 @final
 class PointSummaries:
     """1 つの PI Point のサマリー。summaries は種別ごとの値の列。"""
@@ -322,6 +345,12 @@ def point_values_from_parts(
     values: Sequence[float | int | str | bool | DigitalState],
     statuses: Sequence[int],
 ) -> PointValues: ...
+def point_columns_from_parts(
+    point_name: str,
+    utc_seconds: Sequence[float],
+    values: Sequence[float | int | str | bool | DigitalState | None],
+    statuses: Sequence[int],
+) -> PointColumns: ...
 def point_summaries_from_parts(
     point_name: str, summary_types: Sequence[int], values: Sequence[tuple[PIValue, ...]]
 ) -> PointSummaries: ...
@@ -339,6 +368,6 @@ def retrieval_mode_af_value(mode: RetrievalMode) -> int: ...
 def order_result_indices(
     requested: Sequence[str], result_names: Sequence[str]
 ) -> list[int | PointError]: ...
-def order_results[T: (PointValue, PointValues, PointSummaries)](
+def order_results[T: (PointValue, PointValues, PointColumns, PointSummaries)](
     requested: Sequence[str], results: Sequence[T | PointError]
 ) -> tuple[T | PointError, ...]: ...

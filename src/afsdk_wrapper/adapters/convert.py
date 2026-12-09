@@ -32,6 +32,7 @@ from afsdk_wrapper.core import (
     InvalidArgumentError,
     PIValue,
     PIValueData,
+    PointColumns,
     PointError,
     PointErrorKind,
     PointInfo,
@@ -46,6 +47,7 @@ from afsdk_wrapper.core import (
     interval_seconds,
     pi_value_from_parts,
     pi_values_from_parts,
+    point_columns_from_parts,
     point_type_from_af_value,
     point_values_from_parts,
     retrieval_mode_af_value,
@@ -228,6 +230,46 @@ def to_point_values(point_name: str, values: AFValues) -> PointValues:
     """AFValues を PointValues にする（生成済みタプルの再検証を省く）。"""
     seconds, data, statuses = _extract_value_parts(values)
     return point_values_from_parts(point_name, seconds, data, statuses)
+
+
+def _extract_column_parts(
+    values: AFValues,
+) -> tuple[list[float], list[float | int | bool | None], list[int]]:
+    """AFValues から列指向変換用の時刻・数値（非数値は None）・状態を取り出す。"""
+    seconds: list[float] = []
+    data: list[float | int | bool | None] = []
+    statuses: list[int] = []
+    add_seconds, add_data, add_status = seconds.append, data.append, statuses.append
+    to_int = Convert.ToInt32
+    last_status: object = _UNSET
+    last_status_int = 0
+    for value in values:
+        timestamp = value.Timestamp
+        if timestamp is None:
+            raise InvalidArgumentError("AFValue has no timestamp")
+        add_seconds(timestamp.UtcSeconds)
+        raw = value.Value
+        if (
+            type(raw) is float
+            or type(raw) is int
+            or type(raw) is bool
+            or isinstance(raw, bool | int | float)
+        ):
+            add_data(raw)
+        else:
+            add_data(None)
+        status = value.Status
+        if status is not last_status:
+            last_status = status
+            last_status_int = to_int(status)
+        add_status(last_status_int)
+    return seconds, data, statuses
+
+
+def to_point_columns(point_name: str, values: AFValues) -> PointColumns:
+    """AFValues を列指向の PointColumns にする（PIValue / DigitalState の生成を省く）。"""
+    seconds, data, statuses = _extract_column_parts(values)
+    return point_columns_from_parts(point_name, seconds, data, statuses)
 
 
 def wrapped_value_error(value: AFValue, point: PIPoint | None = None) -> PointError | None:

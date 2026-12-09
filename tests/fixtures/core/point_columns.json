@@ -1,0 +1,87 @@
+{
+  "cases": [
+    {
+      "name": "numeric_and_non_numeric_mixed",
+      "input": {
+        "point_name": "Plant.Flow",
+        "utc_seconds": [0.0, 1.5, 2.0000005, -0.5],
+        "values": [12.5, null, 0.0, 42.0],
+        "statuses": [192, 0, 64, 32984]
+      },
+      "expected": {
+        "timestamps_us": [0, 1500000, 2000000, -500000],
+        "values": [12.5, "nan", 0.0, 42.0],
+        "qualities": [2, 0, 1, 2],
+        "flags": [4, 0, 4, 7]
+      }
+    },
+    {
+      "name": "empty",
+      "input": {
+        "point_name": "Plant.Empty",
+        "utc_seconds": [],
+        "values": [],
+        "statuses": []
+      },
+      "expected": {
+        "timestamps_us": [],
+        "values": [],
+        "qualities": [],
+        "flags": []
+      }
+    },
+    {
+      "name": "boundary_timestamps",
+      "input": {
+        "point_name": "Plant.Boundary",
+        "utc_seconds": [-62135596800.0, 253402300799.0],
+        "values": [-1.25, 99.5],
+        "statuses": [216, 32768]
+      },
+      "expected": {
+        "timestamps_us": [-62135596800000000, 253402300799000000],
+        "values": [-1.25, 99.5],
+        "qualities": [2, 0],
+        "flags": [5, 6]
+      }
+    }
+  ],
+  "error_cases": [
+    {
+      "name": "length_mismatch",
+      "input": {
+        "point_name": "Plant.Flow",
+        "utc_seconds": [0.0, 1.0],
+        "values": [1.0],
+        "statuses": [192, 192]
+      }
+    },
+    {
+      "name": "negative_status",
+      "input": {
+        "point_name": "Plant.Flow",
+        "utc_seconds": [0.0],
+        "values": [1.0],
+        "statuses": [-1]
+      }
+    },
+    {
+      "name": "nan_timestamp",
+      "input": {
+        "point_name": "Plant.Flow",
+        "utc_seconds": ["nan"],
+        "values": [1.0],
+        "statuses": [192]
+      }
+    },
+    {
+      "name": "timestamp_out_of_range",
+      "input": {
+        "point_name": "Plant.Flow",
+        "utc_seconds": [253402300800.0],
+        "values": [1.0],
+        "statuses": [192]
+      }
+    }
+  ]
+}

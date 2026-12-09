@@ -1,0 +1,164 @@
+"""列指向データ型 PointColumns と point_columns_from_parts の仕様テスト。"""
+
+from __future__ import annotations
+
+import gc
+import math
+
+import pytest
+from fixture_data import load_fixture
+
+from afsdk_wrapper.core import (
+    COLUMN_FLAG_ANNOTATED,
+    COLUMN_FLAG_NUMERIC,
+    COLUMN_FLAG_SUBSTITUTED,
+    COLUMN_QUALITY_BAD,
+    COLUMN_QUALITY_GOOD,
+    COLUMN_QUALITY_QUESTIONABLE,
+    DigitalState,
+    InvalidArgumentError,
+    PointColumns,
+    PointError,
+    PointErrorKind,
+    order_results,
+    point_columns_from_parts,
+)
+
+FIXTURE = load_fixture("point_columns")
+
+
+def _special(value: object) -> float:
+    return (
+        {"nan": math.nan, "inf": math.inf, "-inf": -math.inf}[value]
+        if isinstance(value, str)
+        else float(value)
+    )  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    "case", FIXTURE["cases"], ids=[str(case["name"]) for case in FIXTURE["cases"]]
+)
+def test_point_columns_matches_fixture(case: dict) -> None:
+    inp = case["input"]
+    exp = case["expected"]
+    cols = point_columns_from_parts(
+        inp["point_name"],
+        [_special(s) for s in inp["utc_seconds"]],
+        [None if v is None else _special(v) for v in inp["values"]],
+        inp["statuses"],
+    )
+    assert isinstance(cols, PointColumns)
+    assert cols.point_name == inp["point_name"]
+    assert len(cols) == len(exp["timestamps_us"])
+    assert cols.timestamps_us.tolist() == exp["timestamps_us"]
+    assert cols.qualities.tolist() == exp["qualities"]
+    assert cols.flags.tolist() == exp["flags"]
+    actual_vals = cols.values.tolist()
+    expected_vals = [_special(v) for v in exp["values"]]
+    assert len(actual_vals) == len(expected_vals)
+    for actual, expected in zip(actual_vals, expected_vals, strict=True):
+        if math.isnan(expected):
+            assert math.isnan(actual)
+        else:
+            assert actual == expected
+
+
+@pytest.mark.parametrize(
+    "case", FIXTURE["error_cases"], ids=[str(case["name"]) for case in FIXTURE["error_cases"]]
+)
+def test_point_columns_errors_match_fixture(case: dict) -> None:
+    inp = case["input"]
+    with pytest.raises(InvalidArgumentError):
+        point_columns_from_parts(
+            inp["point_name"],
+            [_special(s) for s in inp["utc_seconds"]],
+            [None if v is None else _special(v) for v in inp["values"]],
+            inp["statuses"],
+        )
+
+
+def test_memoryview_protocol_properties_and_lifetime_safety() -> None:
+    cols = point_columns_from_parts(
+        "Plant.Flow",
+        [0.0, 1.0, 2.0],
+        [10.5, 20, True],
+        [192, 64 | 24, 0 | 32768],
+    )
+    ts_mv = cols.timestamps_us
+    val_mv = cols.values
+    q_mv = cols.qualities
+    f_mv = cols.flags
+
+    assert (ts_mv.format, ts_mv.itemsize, ts_mv.ndim, ts_mv.readonly) == ("q", 8, 1, True)
+    assert (val_mv.format, val_mv.itemsize, val_mv.ndim, val_mv.readonly) == ("d", 8, 1, True)
+    assert (q_mv.format, q_mv.itemsize, q_mv.ndim, q_mv.readonly) == ("B", 1, 1, True)
+    assert (f_mv.format, f_mv.itemsize, f_mv.ndim, f_mv.readonly) == ("B", 1, 1, True)
+    assert ts_mv.c_contiguous and val_mv.c_contiguous and q_mv.c_contiguous and f_mv.c_contiguous
+
+    # 読み取り専用のため書き込みは TypeError
+    with pytest.raises(TypeError):
+        val_mv[0] = 99.0  # type: ignore[index]
+
+    # 1 つの memoryview を release しても再取得できる
+    val_mv.release()
+    val_mv2 = cols.values
+    assert val_mv2.tolist() == [10.5, 20.0, 1.0]
+    assert q_mv.tolist() == [
+        COLUMN_QUALITY_GOOD,
+        COLUMN_QUALITY_QUESTIONABLE,
+        COLUMN_QUALITY_BAD,
+    ]
+    assert f_mv.tolist() == [
+        COLUMN_FLAG_NUMERIC,
+        COLUMN_FLAG_NUMERIC | COLUMN_FLAG_SUBSTITUTED,
+        COLUMN_FLAG_NUMERIC | COLUMN_FLAG_ANNOTATED,
+    ]
+
+    # PointColumns 本体を先に解放しても memoryview は安全に生存する
+    del cols
+    gc.collect()
+    assert ts_mv.tolist() == [0, 1_000_000, 2_000_000]
+    assert val_mv2.tolist() == [10.5, 20.0, 1.0]
+
+
+def test_empty_and_non_list_and_non_numeric_inputs() -> None:
+    empty = point_columns_from_parts("Plant.Empty", (), (), ())
+    assert len(empty) == 0
+    assert empty.timestamps_us.tolist() == []
+    assert empty.values.tolist() == []
+    assert empty.qualities.tolist() == []
+    assert empty.flags.tolist() == []
+    assert repr(empty) == "PointColumns(point_name='Plant.Empty', count=0)"
+
+    cols = point_columns_from_parts(
+        "Plant.Mixed",
+        (0.0, 1.0, 2.0, 3.0),
+        (False, "text", DigitalState("No Data", 248), None),
+        (192, 192, 0, 0),
+    )
+    assert cols.values[0] == 0.0
+    assert math.isnan(cols.values[1])
+    assert math.isnan(cols.values[2])
+    assert math.isnan(cols.values[3])
+    assert cols.flags.tolist() == [COLUMN_FLAG_NUMERIC, 0, 0, 0]
+
+    with pytest.raises(TypeError):
+        point_columns_from_parts("A", [0.0], [[1.0]], [192])  # type: ignore[list-item]
+
+
+def test_equality_and_order_results_with_point_columns() -> None:
+    a = point_columns_from_parts("A", [0.0, 1.0], [1.5, None], [192, 0])
+    b = point_columns_from_parts("A", [0.0, 1.0], [1.5, DigitalState("No Data", 248)], [192, 0])
+    c = point_columns_from_parts("A", [0.0, 1.0], [math.nan, None], [192, 0])
+    assert a == b
+    assert c != c  # 数値 NaN は IEEE 754 に従い不一致
+    assert a != point_columns_from_parts("B", [0.0, 1.0], [1.5, None], [192, 0])
+
+    other = point_columns_from_parts("b", [2.0], [3.0], [192])
+    ordered = order_results(["B", "Missing", "a", "B"], [a, other])
+    assert ordered[0] is other
+    assert ordered[1] == PointError(
+        "Missing", PointErrorKind.NOT_FOUND, "PI Point not found: Missing"
+    )
+    assert ordered[2] is a
+    assert ordered[3] is other

@@ -37,16 +37,18 @@ values = client.recorded_values(["Plant.Flow", "Plant.Valve"], "*-1d", "*")
 | `current_value(tags)` | `PIPoint` / `PIPointList` の `CurrentValue` | 下記 |
 | `recorded_value(tags, time, mode=RetrievalMode.AUTO)` | `PIPoint` / `PIPointList` の `RecordedValue` | 下記 |
 | `recorded_values(tags, start, end, boundary=BoundaryType.INSIDE, max_count=0, *, filter_expression=None, include_filtered=False)` | `PIPoint` / `PIPointList` の `RecordedValues` | 下記 |
+| `recorded_values_columns(tags, start, end, boundary=BoundaryType.INSIDE, max_count=0, *, filter_expression=None, include_filtered=False)` | `PIPoint` / `PIPointList` の `RecordedValues` | `PointColumns` / `tuple[ColumnsResult, ...]` |
 | `recorded_values_by_count(tags, start, count, forward=True, boundary=BoundaryType.INSIDE, *, filter_expression=None, include_filtered=False)` | `PIPoint` / `PIPointList` の `RecordedValuesByCount` | 下記 |
 | `interpolated_value(tags, time)` | `PIPoint` / `PIPointList` の `InterpolatedValue` | 下記 |
 | `interpolated_values(tags, start, end, interval, *, filter_expression=None, include_filtered=False)` | `InterpolatedValues` | 下記 |
+| `interpolated_values_columns(tags, start, end, interval, *, filter_expression=None, include_filtered=False)` | `InterpolatedValues` | `PointColumns` / `tuple[ColumnsResult, ...]` |
 | `interpolated_values_by_count(tags, start, end, count, *, filter_expression=None, include_filtered=False)` | `InterpolatedValuesByCount` | 下記 |
 | `interpolated_values_at_times(tags, times, *, filter_expression=None, include_filtered=False)` | `InterpolatedValuesAtTimes` | 下記 |
 | `summaries(tags, start, end, duration, summary_types, basis=CalculationBasis.TIME_WEIGHTED, timestamp=TimestampCalculation.AUTO)` | `Summaries` | 下記 |
 | `summary(tags, start, end, summary_types, basis=..., timestamp=...)` | `PIPoint.Summary` | 下記 |
 
-- `tags` にタグ名を 1 つ（`str`）渡した場合は、その PI Point の結果（`PointValue` / `PointValues` / `PointSummaries`）を返し、PI Point 単位の失敗は例外にする
-- `tags` にタグ名の列を渡した場合は、`PIPointList` で一括取得し、要求した順の `tuple[ValueResult, ...]` / `tuple[ValuesResult, ...]` / `tuple[SummariesResult, ...]` を返す（並べ替えは core の `order_results`）。PI Point 単位の失敗は例外にせず `PointError` として返す
+- `tags` にタグ名を 1 つ（`str`）渡した場合は、その PI Point の結果（`PointValue` / `PointValues` / `PointColumns` / `PointSummaries`）を返し、PI Point 単位の失敗は例外にする
+- `tags` にタグ名の列を渡した場合は、`PIPointList` で一括取得し、要求した順の `tuple[ValueResult, ...]` / `tuple[ValuesResult, ...]` / `tuple[ColumnsResult, ...]` / `tuple[SummariesResult, ...]` を返す（並べ替えは core の `order_results`）。PI Point 単位の失敗は例外にせず `PointError` として返す
 - `summary` の一括版は、疑似 AF SDK の対象範囲に `PIPointList.Summary` がないため、PI Point ごとに `PIPoint.Summary` を呼んで同じ形に揃える（リファレンスと異なる実装）
 - 一括取得のページング設定は `PIClient.connect(..., page_size=1000)` で指定する（`PIPageType.TagCount`）。`page_size` と `count` の検査（正の整数）は core の `check_positive`（Rust）で行う
 - `filter_expression` は AF SDK の `filterExpression`（Performance Equation の真偽の式。例: `"'Plant.Flow' > 50"`）にそのまま渡し、偽になった値を結果から除く。`include_filtered=True` なら、除いた区間の先頭に SYSTEM デジタルステート `Filtered` の Bad 値（`PIValue(value=DigitalState("Filtered", 244), quality=BAD)`）を入れる（`includeFilteredValues`）。式の解釈はラッパーでは行わない
@@ -99,6 +101,7 @@ values = client.recorded_values(["Plant.Flow", "Plant.Valve"], "*-1d", "*")
 | 変換 | 内容 |
 | --- | --- |
 | `AFValue` → `PIValue` | adapters は `Timestamp.UtcSeconds`（本物・疑似とも `float`）、`Value`（`AFEnumerationValue` は `DigitalState` に変換）、`Status` のビット値を取り出し、core の `pi_value_from_parts` / `pi_values_from_parts` / `point_values_from_parts`（Rust）で `PIValue`・`PointValues` を作る（時刻はマイクロ秒に丸める）。`DateTime` を介さないのは、pythonnet 3 では .NET の `DateTime` が Python の `datetime` に自動変換されないため。値の数だけ .NET を呼び出すため、`Timestamp` などのプロパティの参照は 1 値につき 1 回にし、連続して同じ `Status` オブジェクト（`is` で同一）が返る場合は `Convert.ToInt32` の再呼び出しを省く |
+| `AFValues` → `PointColumns` | `convert.to_point_columns` は `Timestamp.UtcSeconds`・数値（非数値は `None` として `DigitalState` 生成を省く）・`Status` のビット値を取り出し、core の `point_columns_from_parts`（Rust）で列指向の `PointColumns` を作る |
 | エラーを包んだ `AFValue` / `AFValues` → `PointError` | 一括取得で `Status=Bad` かつ `Value` が例外の `AFValue`（またはその 1 件だけの `AFValues`）を `PointError(kind=DATA_ERROR)` にする |
 | `PIPoint` → `PointInfo` | `Name`, `PointType`, `Step`。`PointType` は `System.Convert.ToInt32` で取り出した値を core の `point_type_from_af_value`（Rust）で変換する |
 | core の列挙型 ↔ AF SDK の列挙型 | 値の対応は core（Rust）の `*_af_value` / `*_from_af_value` で求め、AF SDK の列挙型は値から列挙型のコンストラクター（`AFBoundaryType(値)` など）で作る。`SummaryType` の集合は `summary_types_af_value` で `AFSummaryTypes` のフラグの値に合成する。サマリーの結果のキー（`AFSummaryTypes`）は `summary_type_from_af_value` で `SummaryType` にする |

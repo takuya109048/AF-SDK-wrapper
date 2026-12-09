@@ -24,15 +24,21 @@ AF SDK に依存しない、ラッパーのデータ型と純粋関数。Rust �
 | `AttributeInfo` | AF の属性の情報: `name`, `path`（要素のパスに `\|属性` を続けた完全なパス）, `description`, `has_children`, `pi_point`（PI Point データ参照のタグ名。なければ `None`） | `struct`（`pi_point` は `Option<String>`） |
 | `AttributeValue` | AF の属性の値: `attribute_path`, `value: PIValue \| None`（値が `null` の属性は `None`） | `struct`（`value` は `Option<PIValue>`） |
 | `PointValues` | 1 つの PI Point の値の列: `point_name`, `values: tuple[PIValue, ...]` | `struct` |
+| `PointColumns` | 1 つの PI Point の値の列指向表現: `point_name`, `timestamps_us`（`int64` `memoryview`）, `values`（`float64` `memoryview`）, `qualities`（`uint8` `memoryview`）, `flags`（`uint8` `memoryview`） | `struct`（連続 `Vec`） |
 | `PointSummaries` | 1 つの PI Point のサマリー: `point_name`, `summaries: Mapping[SummaryType, tuple[PIValue, ...]]` | `struct`（`BTreeMap`） |
 | `PointError` | PI Point 単位の失敗: `point_name`, `kind: PointErrorKind`, `message` | `struct` |
 | `PointErrorKind` | 失敗の種類: `NOT_FOUND`（PI Point が存在しない）/ `DATA_ERROR`（PI Data Archive からのエラー） | `enum` |
-| `ValueResult` / `ValuesResult` / `SummariesResult` | `PointValue \| PointError` / `PointValues \| PointError` / `PointSummaries \| PointError` | `Result<T, PointError>` |
+| `ValueResult` / `ValuesResult` / `ColumnsResult` / `SummariesResult` | `PointValue \| PointError` / `PointValues \| PointError` / `PointColumns \| PointError` / `PointSummaries \| PointError` | `Result<T, PointError>` |
 | `SummaryType` | `TOTAL`, `AVERAGE`, `MINIMUM`, `MAXIMUM`, `RANGE`, `STD_DEV`, `POPULATION_STD_DEV`, `COUNT`, `PERCENT_GOOD`。複数指定は `frozenset[SummaryType]` で表す（`AFSummaryTypes` のフラグの合成は使わない） | `enum`（集合は `BTreeSet`） |
 | `CalculationBasis` / `TimestampCalculation` / `BoundaryType` / `RetrievalMode` | `AFCalculationBasis` / `AFTimestampCalculation` / `AFBoundaryType` / `AFRetrievalMode` と同じメンバー | `enum` |
 
 - AF SDK の `TotalWithUOM` は単位（UOM）を扱わないため `SummaryType` に含めない
 - 品質が Bad の値も結果から除かず、`quality=BAD` の `PIValue` として返す（値は多くの場合 `DigitalState`）
+- `PointColumns` は 1 値ごとに Python の `PIValue` を作らず、Rust の連続配列を Python 標準の読み取り専用 1D `memoryview` としてゼロコピー公開する（外部依存なしで NumPy / Arrow / Polars 等へそのまま渡せる）
+  - `timestamps_us`: `format="q"`（`int64`）、UNIX エポックからのマイクロ秒
+  - `values`: `format="d"`（`float64`）、数値（`float` / `int` / `bool`）を格納し、非数値（`DigitalState` / `str` / `None`）は `NaN`
+  - `qualities`: `format="B"`（`uint8`）、`COLUMN_QUALITY_BAD=0` / `COLUMN_QUALITY_QUESTIONABLE=1` / `COLUMN_QUALITY_GOOD=2`
+  - `flags`: `format="B"`（`uint8`）、`COLUMN_FLAG_SUBSTITUTED=1` / `COLUMN_FLAG_ANNOTATED=2` / `COLUMN_FLAG_NUMERIC=4`（数値が格納されている場合に立つ）のビット和
 
 ## 純粋関数
 
@@ -45,6 +51,7 @@ AF SDK に依存しない、ラッパーのデータ型と純粋関数。Rust �
 | `pi_value_from_parts(utc_seconds, value, status) -> PIValue` | AF SDK の値から取り出した時刻（`UtcSeconds`）・値（`float` / `int` / `str` / `bool` / `DigitalState`）・状態（`AFValueStatus` のビット値）から `PIValue` を作る（時刻は `datetime_from_utc_seconds`、品質は `quality_from_status` と同じ） |
 | `pi_values_from_parts(utc_seconds, values, statuses) -> tuple[PIValue, ...]` | `pi_value_from_parts` を列でまとめて行う（3 つの列の長さが異なれば `InvalidArgumentError`） |
 | `point_values_from_parts(point_name, utc_seconds, values, statuses) -> PointValues` | `pi_values_from_parts` と同じ変換を行い、生成済みの `PIValue` タプルの再検証を省いて `PointValues` を作る |
+| `point_columns_from_parts(point_name, utc_seconds, values, statuses) -> PointColumns` | 時刻（`UtcSeconds`）・値（数値または非数値 `str` / `DigitalState` / `None`）・状態から、`PIValue` を生成せずに列指向の `PointColumns` を作る（時刻の丸め・範囲検査・品質判定は `pi_values_from_parts` と同じ） |
 | `point_type_from_af_value(value: int) -> PointType` | AF SDK の `PIPointType` の値（リファレンス記載の数値）を `PointType` にする。対応しない値は `InvalidArgumentError` |
 | `summary_type_from_af_value(value: int) -> SummaryType` | `AFSummaryTypes` の 1 つのフラグの値を `SummaryType` にする。対応しない値（`None`、`TotalWithUOM`、複数のフラグの合成など）は `InvalidArgumentError` |
 | `summary_types_af_value(types: Iterable[SummaryType]) -> int` | `SummaryType` の集合を `AFSummaryTypes` のフラグの値（ビット和）に合成する。重複は 1 つとみなす。空なら `InvalidArgumentError`、`SummaryType` 以外の要素は `TypeError` |

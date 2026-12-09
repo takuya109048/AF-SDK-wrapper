@@ -8,7 +8,8 @@ use afsdk_core::{
     AssetPath, BoundaryType, CalculationBasis, CivilDateTime, PIValue, PIValueData, PointError,
     PointErrorKind, PointSummaries, PointType, PointValue, PointValues, Quality, RetrievalMode,
     StatusFlags, SummaryType, TimestampCalculation, UtcTimestamp, asset_path, check_positive,
-    order_results, quality_from_status, summary_types_af_value, summary_types_from_af_values,
+    order_results, point_columns_from_parts, quality_from_status, summary_types_af_value,
+    summary_types_from_af_values,
 };
 use serde::Deserialize;
 
@@ -669,5 +670,111 @@ fn validation_matches_shared_fixtures() {
                 "mismatch in case '{name}'"
             ),
         }
+    }
+}
+
+#[test]
+fn point_columns_matches_shared_fixtures() {
+    let content = fs::read_to_string(fixture_path("point_columns"))
+        .expect("point_columns.json must be readable");
+    let fixture: serde_json::Value =
+        serde_json::from_str(&content).expect("point_columns.json must be valid JSON");
+
+    let parse_seconds = |arr: &serde_json::Value| -> Vec<f64> {
+        arr.as_array()
+            .expect("utc_seconds must be an array")
+            .iter()
+            .map(special_seconds)
+            .collect()
+    };
+    let parse_opt_values = |arr: &serde_json::Value| -> Vec<Option<f64>> {
+        arr.as_array()
+            .expect("values must be an array")
+            .iter()
+            .map(|item| {
+                if item.is_null() {
+                    None
+                } else {
+                    Some(special_seconds(item))
+                }
+            })
+            .collect()
+    };
+    let parse_statuses = |arr: &serde_json::Value| -> Vec<i64> {
+        arr.as_array()
+            .expect("statuses must be an array")
+            .iter()
+            .map(|item| item.as_i64().expect("status must be an integer"))
+            .collect()
+    };
+
+    for case in fixture["cases"].as_array().expect("cases must be an array") {
+        let name = case["name"].as_str().expect("name must be a string");
+        let input = &case["input"];
+        let expected = &case["expected"];
+        let actual = point_columns_from_parts(
+            input["point_name"]
+                .as_str()
+                .expect("point_name must be a string"),
+            &parse_seconds(&input["utc_seconds"]),
+            &parse_opt_values(&input["values"]),
+            &parse_statuses(&input["statuses"]),
+        )
+        .unwrap_or_else(|err| panic!("case '{name}' failed unexpectedly: {err}"));
+
+        let expected_ts: Vec<i64> = expected["timestamps_us"]
+            .as_array()
+            .expect("timestamps_us must be an array")
+            .iter()
+            .map(|item| item.as_i64().expect("timestamp must be an integer"))
+            .collect();
+        let expected_vals = parse_seconds(&expected["values"]);
+        let expected_qualities: Vec<u8> = expected["qualities"]
+            .as_array()
+            .expect("qualities must be an array")
+            .iter()
+            .map(|item| u8::try_from(item.as_u64().expect("u8")).expect("u8 range"))
+            .collect();
+        let expected_flags: Vec<u8> = expected["flags"]
+            .as_array()
+            .expect("flags must be an array")
+            .iter()
+            .map(|item| u8::try_from(item.as_u64().expect("u8")).expect("u8 range"))
+            .collect();
+
+        assert_eq!(actual.timestamps_us, expected_ts, "timestamps in '{name}'");
+        assert_eq!(
+            actual.qualities, expected_qualities,
+            "qualities in '{name}'"
+        );
+        assert_eq!(actual.flags, expected_flags, "flags in '{name}'");
+        assert_eq!(actual.values.len(), expected_vals.len(), "len in '{name}'");
+        for (a, e) in actual.values.iter().zip(&expected_vals) {
+            if e.is_nan() {
+                assert!(a.is_nan(), "expected NaN in '{name}', got {a}");
+            } else {
+                assert_eq!(a, e, "value mismatch in '{name}'");
+            }
+        }
+    }
+
+    for case in fixture["error_cases"]
+        .as_array()
+        .expect("error_cases must be an array")
+    {
+        let name = case["name"].as_str().expect("name must be a string");
+        let input = &case["input"];
+        assert!(
+            point_columns_from_parts(
+                input["point_name"]
+                    .as_str()
+                    .expect("point_name must be a string"),
+                &parse_seconds(&input["utc_seconds"]),
+                &parse_opt_values(&input["values"]),
+                &parse_statuses(&input["statuses"]),
+            )
+            .is_err(),
+            "case '{name}' must be an error"
+        );
     }
 }

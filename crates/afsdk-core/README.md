@@ -26,11 +26,12 @@
 | `AttributeInfo` | `AttributeInfo` | `name`, `path`, `description`, `has_children`, `pi_point: Option<String>` |
 | `AttributeValue` | `AttributeValue` | `attribute_path`, `value: Option<PIValue>` |
 | `PointValues` | `PointValues` | `point_name`, `values: Vec<PIValue>` |
+| `PointColumns` | `PointColumns` | `point_name`, `timestamps_us: Vec<i64>`, `values: Vec<f64>`, `qualities: Vec<u8>`, `flags: Vec<u8>`（`COLUMN_QUALITY_*` / `COLUMN_FLAG_*` 定数） |
 | `SummaryType` | `SummaryType` | `Ord` を実装し `BTreeMap` / `BTreeSet` のキーに使える |
 | `PointSummaries` | `PointSummaries` | `point_name`, `summaries: BTreeMap<SummaryType, Vec<PIValue>>` |
 | `PointErrorKind` | `PointErrorKind` | `NotFound` / `DataError` |
 | `PointError` | `PointError` | `point_name`, `kind`, `message` |
-| `ValueResult` / `ValuesResult` / `SummariesResult` | 同名型エイリアス | `Result<PointValue, PointError>` / `Result<PointValues, PointError>` / `Result<PointSummaries, PointError>` |
+| `ValueResult` / `ValuesResult` / `ColumnsResult` / `SummariesResult` | 同名型エイリアス | `Result<PointValue, PointError>` / `Result<PointValues, PointError>` / `Result<PointColumns, PointError>` / `Result<PointSummaries, PointError>` |
 | `CalculationBasis` / `TimestampCalculation` / `BoundaryType` / `RetrievalMode` | 同名 `Enum` | メンバー構成は Python 版と同一 |
 | `CoreError` | `AfsdkWrapperError` / `InvalidArgumentError` | `InvalidArgument(String)` |
 
@@ -43,6 +44,7 @@
 - `PointType::from_af_value(value: i64) -> Result<PointType, CoreError>`、`SummaryType::from_af_value`、`summary_types_af_value(types) -> Result<i64, CoreError>`、各列挙型の `af_value(self) -> i64`（AF SDK の列挙型の値との対応。`src/af_codes.rs`、`tests/fixtures/core/af_enum_values.json` で Python 版と一致を確認）
 - `summary_types_from_af_values(values: &[i64]) -> Result<Vec<SummaryType>, CoreError>`（サマリーの結果のキー。重複は `CoreError`）
 - `check_positive`、`element_path`、`attribute_path`、`asset_path`（`AssetPath` を返す。`src/validation.rs`、`tests/fixtures/core/validation.json` で Python 版と一致を確認）
+- `pack_column_entry` / `point_columns_from_parts`（時刻の丸め・範囲検査・品質/フラグのバイト化と列指向 `PointColumns` の組み立て。`src/columns.rs`、`tests/fixtures/core/point_columns.json` で Python 版と一致を確認）
 - `order_results<T: HasPointName + Clone, S: AsRef<str>>(requested: &[S], results: &[Result<T, PointError>]) -> Vec<Result<T, PointError>>`、`order_result_indices<S1: AsRef<str>, S2: AsRef<str>>(requested: &[S1], result_names: &[S2]) -> Vec<Result<usize, PointError>>`（照合は ASCII 大文字・小文字無視の借用キーで行い、キーの小文字化コピーを避ける）
 
 ## 検証コマンド
