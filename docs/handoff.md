@@ -5,18 +5,21 @@
 ```text
 AGENTS.md（または CLAUDE.md）、README.md、docs/usage.md、src/afsdk_wrapper/core/README.md（特に「純粋関数」と「Rust 移行」）、crates/afsdk-core/README.md、crates/afsdk-python/README.md、src/afsdk_wrapper/adapters/README.md、fakes/afsdk/README.md、tests/fixtures/README.md を読んでから作業を再開してください。
 
-## 現在の状態（main は #46 まで）
+## 現在の状態（main は #50 まで）
 - 疑似 AF SDK（fakes/afsdk）: PI Data Archive（タグ検索・記録値・内挿値・サマリー・一括取得・filterExpression）と AF の階層（要素・属性・属性の現在値）。.NET の System 名前空間の疑似を含む。範囲は #35 の時点から変わっていない
 - core（Python 公開 API。実装はすべて Rust）:
   - データ型（列挙型、StatusFlags、DigitalState、PIValue、PointValue(s)、PointSummaries、PointError、ElementInfo、AttributeInfo、AttributeValue など）は PyO3 のクラス（#40〜#42）
   - 純粋関数: quality_from_status、order_results、時刻と値の変換（utc_seconds など。#43）、AF SDK の列挙型の値との対応（point_type_from_af_value、summary_types_af_value など。#45）、パスと引数の検査（parse_element_path / parse_attribute_path / parse_asset_path / check_positive）とサマリーの組み立て（point_summaries_from_parts）（#46）
   - Rust: 純粋クレート crates/afsdk-core と PyO3 バインディング crates/afsdk-python（afsdk_wrapper._rust）
 - adapters: PIClient と AFClient。.NET のオブジェクトから値を取り出して core（Rust）に渡すだけの層になった（Rust 移行の段階 1〜3 はすべて済み）
-- リリース: v0.1.0 は 2026-12-08 にリリース済み（#37 のコミット）。手動実行のリリースワークフロー（#37、#38）。v0.2.0 のバージョン更新とリリースノートを準備中
+- リリース: v0.1.0（2026-12-08、#37 のコミット）と v0.2.0（2026-12-09、#49 のコミット 58a3eb7。Rust 移行を含む）をリリース済み。どちらも Release ワークフロー（#37、#38）で作成し、zip に wheel（_rust.pyd を含む）・README.md・RELEASE_NOTES.md・usage.md を入れている。main のバージョンは 0.2.0
 - テスト: Python 543 件・Rust 29 件。tests/fixtures/core/ の JSON（quality_from_status、order_results、utc_timestamp、af_enum_values、validation）を Python と Rust の両方で検証する
 
 ## 決定済みの方針
 - Rust 優先: .NET に触れない処理はすべて Rust で実装し、adapters には .NET・pythonnet に触れる処理だけを置く（#39。CLAUDE.md・AGENTS.md・core/README.md の「Rust 移行」）
+- Rust 化の目的は Python 実装よりも高速にすること。Rust に移す・追加する処理は、移行前の版と同じ入力で処理時間を比べ、速いことを PR 本文に書く。境界のコスト（値ごとの呼び出し、不要な Python のオブジェクトの生成）を減らす（#50）
+  - v0.1.0 と v0.2.0 の比較（疑似 AF SDK、Linux・Python 3.13）: AF SDK の値の変換（10 万件）299 ms → 148 ms、recorded_values（10 万件）432 ms → 195 ms、summaries 782 ms → 583 ms、PIValue の生成 1.27 µs → 0.70 µs
+  - v0.2.0 の変換 148 ms の内訳は、.NET（疑似）から値を取り出す Python の処理が約 94 ms、Rust の組み立てが約 63 ms。Rust 側の大半は Python の datetime などのオブジェクトの生成（abi3 のため PyO3 の datetime の API を使えず、Python の datetime を呼び出している）
 - adapters に残すもの: .NET のオブジェクトの判定（エラーを包んだ値か、null か）とそれに基づく分岐、.NET のコレクションの選択（elements("") の AF データベース直下など）（#46）
 - AF SDK の列挙型の値はリファレンスに記載の数値を Rust に持つ。AF SDK の列挙型は値から列挙型のコンストラクター（AFBoundaryType(値) など）で作る（#45）
 - core のデータ型は Python と Rust で 1 対 1 に対応させる。PyO3 のクラスと Enum・dataclass の違いは crates/afsdk-python/README.md
@@ -27,7 +30,7 @@ AGENTS.md（または CLAUDE.md）、README.md、docs/usage.md、src/afsdk_wrapp
 - AGENTS.md と CLAUDE.md は単独の本文として並存させ、片方を更新したらもう片方も同期する（#25）
 
 ## 次の作業の候補（未決定。ユーザーに確認する）
-1. v0.2.0 のリリース（バージョン更新とリリースノート docs/releases/v0.2.0.md の PR をマージした後、CLAUDE.md の手順で Release ワークフローを実行する）
+1. 高速化: 境界のコストを減らす（例: Python の datetime の生成を減らす、.NET から値を取り出す Python のループを短くする）。計測で効果を確かめてから進める
 2. AF の属性の時系列データ（AFAttribute.Data）や複数属性の一括取得（AFAttributeList）に対応する
 3. core に新しい計算処理（時系列の前処理・集計など）を Rust で追加する（どの計算かの要件はユーザーの指定が必要）
 4. 本物の AF SDK で動かすときの注意点（暫定仕様に依存しない使い方、確認できていない挙動の一覧）を利用者向けにまとめる
@@ -38,6 +41,8 @@ AGENTS.md（または CLAUDE.md）、README.md、docs/usage.md、src/afsdk_wrapp
 - 並行して別のセッションが同じ範囲の作業をすることがある。作業の開始前にオープンの PR（gh api "repos/{owner}/{repo}/pulls?state=open"）を確認する
 - Rust を変更したら python -m pip install -e ".[dev]" で拡張を再ビルドしてから pytest を実行する。PR 作成前に Python（pytest / ruff check / ruff format --check / mypy src/ fakes/afsdk/）と Rust（cargo test / cargo clippy --all-targets -- -D warnings / cargo fmt --check）をすべて確認する
 - core に関数を追加するときは、Rust（crates/afsdk-core）・バインディング（crates/afsdk-python）・型スタブ（src/afsdk_wrapper/_rust.pyi）・core の再エクスポート（core/*.py と core/__init__.py）・tests/fixtures/core/ の JSON（Rust の tests/fixtures.rs と Python のテストの両方で検証）をそろえる
+- 処理時間の比較: 比べたい版（タグなど）を git worktree でスクラッチパッドなどに取り出し、別の仮想環境で pip install -e ".[dev]" してから、同じスクリプトを両方の環境で実行する（疑似 AF SDK は sys.path に <リポジトリ>/fakes/afsdk を加えて import する）。CI の共有ランナーは時間のばらつきが大きいため、計測には使わない
+- リリースは CLAUDE.md の手順どおり、バージョン更新とリリースノートの PR をマージしてから gh api -X POST repos/{owner}/{repo}/actions/workflows/release.yml/dispatches -f ref=main で実行し、実行結果・タグ・Release・zip の中身を確認する
 - docs/usage.md を変えたら tests/docs/test_usage_guide.py が出力例を照合する（出力例のバックスラッシュの数に注意）
 - AF SDK の文書は docs-be.aveva.com/api/bundle/af-sdk/page/html/<ページID>.htm の JSON（topic_html）で取得できる（例: T_OSIsoft_AF_PI_PIPointType、M_OSIsoft_AF_Asset_AFAttribute_GetValue）
 - PI Server などほかの文書は docs-be.aveva.com/api/search?q=... で検索し、/api/bundle/<bundle>/page/<id>.html で取得する
