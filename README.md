@@ -7,7 +7,7 @@ AVEVA PI AF SDK を Python から扱うためのラッパーライブラリ。
 ## 概要
 
 - **目的**: AF SDK（.NET）へのアクセスを Python から簡潔かつ型安全に行えるようにする
-- **Rust 優先**: AF SDK（.NET）の呼び出しなど Rust で実装できない部分だけを Python（pythonnet 経由の I/O 層 adapters）に置き、それ以外のデータ型・変換・検査・計算はすべて Rust（PyO3 拡張モジュール）で実装する。既存の Python 実装は段階的に Rust へ移す
+- **Rust 優先**: AF SDK（.NET）の呼び出しなど Rust で実装できない部分だけを Python（pythonnet 経由の I/O 層 adapters）に置き、それ以外のデータ型・変換・検査・計算はすべて Rust（PyO3 拡張モジュール）で実装する。Rust 化の目的は Python 実装よりも高速にすること。既存の Python 実装は段階的に Rust へ移す
 - **検証環境**: 本物の AF SDK はリポジトリ・開発環境に含まれないため、リファレンスに基づいて作成する疑似 AF SDK に対して開発・テストを行う
 
 ## アーキテクチャ

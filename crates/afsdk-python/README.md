@@ -51,7 +51,7 @@ Python の `@dataclass(frozen=True)` と同じように使える。
   - 値が上記の型でなければ `TypeError`（`bool` は `int` より先に判定し、型を保つ）
 - 値を含む型は、中身（`PIValue`、値のタプル、サマリーの対応表）を Python のオブジェクトへの参照で保持する。取り出すたびに全件を作り直す複製を避け、同一性（`values.values[0] is first`）も保つため。`PointValues` はタプル以外の列も受け付けてタプルにし、要素が `PIValue` でなければ `TypeError`。`PointSummaries` は受け取った対応表をそのまま保持し、キーが `SummaryType`・値が `PIValue` のタプルでなければ `TypeError`
 - `==` / `hash` / repr は、dataclass と同じくフィールドの Python のオブジェクトで行う（`PIValue(t, 1) == PIValue(t, 1.0)` など Python の規則に従う）。`PIValue` は時刻が異なれば Python のオブジェクトを作らずに偽とする
-- 生成と値の参照の速さは、Python の dataclass とほぼ同じ（1 件あたり約 1 µs と約 0.04 µs）
+- `PIValue` の生成は 1 件あたり約 0.7 µs で、v0.1.0 の Python の dataclass（約 1.3 µs）より速い。値の参照は約 0.03 µs（dataclass は約 0.04 µs）（Linux・Python 3.13 で v0.1.0 と v0.2.0 を比べた値）
 
 ## 公開する内部関数（`afsdk_wrapper._rust`）
 
