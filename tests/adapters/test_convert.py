@@ -93,3 +93,57 @@ def test_net_lists_are_dotnet_collections() -> None:
 def test_enum_value() -> None:
     assert convert.enum_value(PIPointType.Float32) == 12
     assert convert.enum_value(AFValueStatus.Good | AFValueStatus.Annotated) == 32960
+
+
+def test_core_af_values_match_fake_enums() -> None:
+    """core（Rust）の対応表の値が、疑似 AF SDK の列挙型（リファレンス記載の値）と一致する。"""
+    from OSIsoft.AF.Data import (
+        AFBoundaryType,
+        AFCalculationBasis,
+        AFRetrievalMode,
+        AFTimestampCalculation,
+    )
+
+    from afsdk_wrapper.core import (
+        BoundaryType,
+        CalculationBasis,
+        PointType,
+        RetrievalMode,
+        TimestampCalculation,
+    )
+
+    def pascal(name: str) -> str:
+        return "".join(part.capitalize() for part in name.split("_"))
+
+    for point_type in PIPointType:
+        assert convert.to_point_type(point_type) == PointType(point_type.name.lower())
+    for summary_type in AFSummaryTypes:
+        if summary_type.name in {"None", "TotalWithUOM", "All", "AllForNonNumeric"}:
+            continue
+        assert convert.to_summary_type(summary_type).name.replace("_", "") == (
+            summary_type.name.upper()
+        )
+    for basis in CalculationBasis.__dict__.values():
+        if isinstance(basis, CalculationBasis):
+            assert convert.to_af_calculation_basis(basis) is getattr(
+                AFCalculationBasis, pascal(basis.value)
+            )
+    for timestamp in TimestampCalculation.__dict__.values():
+        if isinstance(timestamp, TimestampCalculation):
+            assert convert.to_af_timestamp_calculation(timestamp) is getattr(
+                AFTimestampCalculation, pascal(timestamp.value)
+            )
+    for boundary in BoundaryType.__dict__.values():
+        if isinstance(boundary, BoundaryType):
+            assert convert.to_af_boundary_type(boundary) is getattr(
+                AFBoundaryType, pascal(boundary.value)
+            )
+    for mode in RetrievalMode.__dict__.values():
+        if isinstance(mode, RetrievalMode):
+            expected = getattr(AFRetrievalMode, pascal(mode.value))
+            assert convert.to_af_retrieval_mode(mode) is expected
+
+
+def test_unknown_point_type_value_is_invalid_argument() -> None:
+    with pytest.raises(InvalidArgumentError):
+        convert.to_point_type(7)
