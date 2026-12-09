@@ -1,4 +1,4 @@
-from datetime import UTC, datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta, timezone, tzinfo
 
 import pytest
 
@@ -10,6 +10,8 @@ from afsdk_wrapper.core import (
     InvalidArgumentError,
     PIValue,
     Quality,
+    pi_value_from_parts,
+    utc_seconds,
 )
 
 
@@ -38,6 +40,33 @@ def test_zero_offset_timezone_is_accepted() -> None:
 def test_timestamp_must_be_utc(timestamp: datetime) -> None:
     with pytest.raises(InvalidArgumentError):
         PIValue(timestamp, 1.0)
+
+
+class _NoOffset(tzinfo):
+    """utcoffset が None を返すタイムゾーン（タイムゾーンなしと同じ扱い）。"""
+
+    def utcoffset(self, dt: datetime | None) -> timedelta | None:
+        return None
+
+
+def test_timestamp_without_offset_is_invalid() -> None:
+    with pytest.raises(InvalidArgumentError):
+        PIValue(datetime(2026, 1, 1, tzinfo=_NoOffset()), 1.0)
+
+
+@pytest.mark.parametrize(
+    ("timestamp", "seconds"),
+    [
+        (datetime.min.replace(tzinfo=UTC), -62_135_596_800.0),
+        (datetime(1969, 12, 31, 23, 59, 59, 999_999, tzinfo=UTC), -0.000001),
+        (datetime.max.replace(microsecond=0, tzinfo=UTC), 253_402_300_799.0),
+    ],
+)
+def test_utc_timestamp_boundaries(timestamp: datetime, seconds: float) -> None:
+    value = PIValue(timestamp, 1.0)
+    assert value.timestamp is timestamp
+    assert value == pi_value_from_parts(seconds, 1.0, 192)
+    assert utc_seconds(timestamp) == seconds
 
 
 def test_af_types_are_immutable_and_comparable() -> None:

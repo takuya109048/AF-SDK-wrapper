@@ -18,11 +18,15 @@ use crate::enums::{Quality, SummaryType};
 use crate::records::DigitalState;
 
 /// Python の `datetime` モジュールの参照（UNIX エポック・`timedelta`・`timezone.utc`）。
+///
+/// 長さ 0 と 1 µs の `timedelta` も持ち、変換のたびに作らない。
 struct DateTimeApi {
     datetime: Py<PyAny>,
     timedelta: Py<PyAny>,
     utc: Py<PyAny>,
     epoch: Py<PyAny>,
+    zero: Py<PyAny>,
+    microsecond: Py<PyAny>,
 }
 
 static DATETIME_API: PyOnceLock<DateTimeApi> = PyOnceLock::new();
@@ -33,9 +37,12 @@ fn datetime_api(py: Python<'_>) -> PyResult<&DateTimeApi> {
         let datetime = module.getattr("datetime")?;
         let utc = module.getattr("timezone")?.getattr("utc")?;
         let epoch = datetime.call1((1970, 1, 1, 0, 0, 0, 0, &utc))?;
+        let timedelta = module.getattr("timedelta")?;
         Ok::<_, PyErr>(DateTimeApi {
             datetime: datetime.unbind(),
-            timedelta: module.getattr("timedelta")?.unbind(),
+            zero: timedelta.call0()?.unbind(),
+            microsecond: timedelta.call1((0, 0, 1))?.unbind(),
+            timedelta: timedelta.unbind(),
             utc: utc.unbind(),
             epoch: epoch.unbind(),
         })
@@ -57,27 +64,37 @@ pub(crate) fn invalid_argument(py: Python<'_>, message: &str) -> PyErr {
 }
 
 /// タイムゾーン付きの UTC の `datetime` を、UNIX エポックからのマイクロ秒と UTC の `datetime` にする。
+///
+/// タイムゾーンが `timezone.utc` の場合（ほとんどの入力）は、オフセットの確認と作り直しを省く。
 fn utc_timestamp<'py>(timestamp: &Bound<'py, PyAny>) -> PyResult<(i64, Bound<'py, PyAny>)> {
     let py = timestamp.py();
     let api = datetime_api(py)?;
     if !timestamp.is_instance(api.datetime.bind(py))? {
         return Err(PyTypeError::new_err("timestamp must be a datetime"));
     }
-    let zero = api.timedelta.bind(py).call0()?;
-    let offset = timestamp.call_method0("utcoffset")?;
-    if timestamp.getattr("tzinfo")?.is_none() || !offset.eq(&zero)? {
+    let tzinfo = timestamp.getattr("tzinfo")?;
+    if tzinfo.is(api.utc.bind(py)) {
+        return Ok((since_epoch_micros(api, timestamp)?, timestamp.clone()));
+    }
+    if tzinfo.is_none() || !timestamp.call_method0("utcoffset")?.eq(api.zero.bind(py))? {
         return Err(invalid_argument(
             py,
             "timestamp must be a timezone-aware UTC datetime",
         ));
     }
-    let micros = timedelta_micros(&timestamp.sub(api.epoch.bind(py))?)?;
-    let normalized = if timestamp.getattr("tzinfo")?.is(api.utc.bind(py)) {
-        timestamp.clone()
-    } else {
-        utc_datetime(py, micros)?
-    };
-    Ok((micros, normalized))
+    let micros = since_epoch_micros(api, timestamp)?;
+    Ok((micros, utc_datetime(py, micros)?))
+}
+
+/// タイムゾーン付きの `datetime` の UNIX エポックからのマイクロ秒。
+fn since_epoch_micros(api: &DateTimeApi, timestamp: &Bound<'_, PyAny>) -> PyResult<i64> {
+    let py = timestamp.py();
+    delta_micros(api, &timestamp.sub(api.epoch.bind(py))?)
+}
+
+/// `timedelta` の長さのマイクロ秒（`timedelta // timedelta(microseconds=1)` で正確に求める）。
+fn delta_micros(api: &DateTimeApi, delta: &Bound<'_, PyAny>) -> PyResult<i64> {
+    delta.floor_div(api.microsecond.bind(delta.py()))?.extract()
 }
 
 /// `timedelta` の長さをマイクロ秒で返す（`timedelta` は日・秒・マイクロ秒で正確に表す）。
@@ -86,10 +103,7 @@ pub(crate) fn timedelta_micros(delta: &Bound<'_, PyAny>) -> PyResult<i64> {
     if !delta.is_instance(api.timedelta.bind(delta.py()))? {
         return Err(PyTypeError::new_err("interval must be a timedelta"));
     }
-    let days: i64 = delta.getattr("days")?.extract()?;
-    let seconds: i64 = delta.getattr("seconds")?.extract()?;
-    let microseconds: i64 = delta.getattr("microseconds")?.extract()?;
-    Ok((days * 86_400 + seconds) * 1_000_000 + microseconds)
+    delta_micros(api, delta)
 }
 
 /// タイムゾーン付きの `datetime`（オフセットは任意）を UNIX エポックからのマイクロ秒にする。
@@ -102,7 +116,7 @@ pub(crate) fn aware_micros(timestamp: &Bound<'_, PyAny>) -> PyResult<i64> {
     if timestamp.getattr("tzinfo")?.is_none() {
         return Err(invalid_argument(py, "datetime must be timezone-aware"));
     }
-    timedelta_micros(&timestamp.sub(api.epoch.bind(py))?)
+    since_epoch_micros(api, timestamp)
 }
 
 /// UNIX エポックからのマイクロ秒を UTC の `datetime` にする。
