@@ -1,7 +1,8 @@
 # CLAUDE.md
 
 ## プロジェクト概要
-- 本リポジトリは AVEVA PI AF SDK の Python ラッパーである。AF SDK との連携（adapters）は Python に残し、計算処理（core）を Python で仕様・参照実装として構築したうえで、段階的に Rust へ移行する
+- 本リポジトリは AVEVA PI AF SDK の Python ラッパーである。Rust で実装できない部分（AF SDK（.NET）の読み込み・呼び出しと pythonnet での .NET の型の扱い）だけを Python の薄い層（adapters）に置き、それ以外（データ型、変換・検査・計算・結果の組み立てなどの純粋な処理）はすべて Rust で実装して PyO3 で Python に公開する（Rust 優先）
+- 既存の Python 実装は段階的に Rust へ移す（移行の計画と状況は `src/afsdk_wrapper/core/README.md` の「Rust 移行」）。新しい処理は、.NET に触れないものを Python で実装しない
 - 本物の AF SDK はリポジトリ・開発環境に存在しないため、開発・テストはリファレンスに基づいて作成した疑似 AF SDK に対して行う
 - Python 3.12+ / パッケージ管理: `pip`（仮想環境 `.venv` を使用、設定は `pyproject.toml` に集約）
 
@@ -58,11 +59,12 @@ cargo clippy --all-targets -- -D warnings
 cargo fmt --check
 ```
 
-## アーキテクチャと境界（Rust 移行前提）
-- `src/afsdk_wrapper/core/`: 純粋なドメインロジック・データ型の公開インターフェース（I/O・外部依存禁止、移行済み関数は `afsdk_wrapper._rust` へ委譲）
-- `crates/afsdk-core/`: `core` の純粋な Rust 実装（I/O・ランタイム外部依存禁止）
+## アーキテクチャと境界（Rust 優先）
+- `crates/afsdk-core/`: データ型と純粋な処理の Rust 実装（I/O・ランタイム外部依存禁止）。仕様は README と `tests/fixtures/` の言語非依存データで定める
 - `crates/afsdk-python/`: `afsdk-core` を `afsdk_wrapper._rust` として公開する薄い PyO3 バインディング層（ドメインロジックを持たない）
-- `src/afsdk_wrapper/adapters/`: ファイル・ネットワーク・CLI 等の薄い I/O 層
+- `src/afsdk_wrapper/core/`: Rust 実装（`afsdk_wrapper._rust`）を公開する Python の窓口（再エクスポート・型スタブ）。移行が済むまでは Python の実装が残る
+- `src/afsdk_wrapper/adapters/`: AF SDK（.NET）に触れる処理だけを置く薄い I/O 層。.NET のオブジェクトから値を取り出して Rust に渡し、Rust の結果を返す。.NET に触れない変換・検査・組み立ては Rust に置く
+- `fakes/afsdk/`（疑似 AF SDK）は開発・テスト専用のため Python のままとする
 - `tests/`: 公開インターフェース経由の仕様テスト、および `tests/fixtures/` に言語非依存の入出力テストデータを配置
 - `core/` から `adapters/` へのインポートは禁止し、層間の受け渡しは明示的なデータ型のみで行う
 

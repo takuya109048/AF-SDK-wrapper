@@ -7,8 +7,7 @@ AVEVA PI AF SDK を Python から扱うためのラッパーライブラリ。
 ## 概要
 
 - **目的**: AF SDK（.NET）へのアクセスを Python から簡潔かつ型安全に行えるようにする
-- **AF SDK との連携**: Python（pythonnet 経由）で行い、Windows / .NET 固有の事情は I/O 層（adapters）に閉じ込める
-- **計算処理**: 純粋なドメインロジック（core）として Python で仕様を構築し、段階的に Rust（PyO3 拡張モジュール）へ移行する
+- **Rust 優先**: AF SDK（.NET）の呼び出しなど Rust で実装できない部分だけを Python（pythonnet 経由の I/O 層 adapters）に置き、それ以外のデータ型・変換・検査・計算はすべて Rust（PyO3 拡張モジュール）で実装する。既存の Python 実装は段階的に Rust へ移す
 - **検証環境**: 本物の AF SDK はリポジトリ・開発環境に含まれないため、リファレンスに基づいて作成する疑似 AF SDK に対して開発・テストを行う
 
 ## アーキテクチャ
@@ -17,7 +16,7 @@ AVEVA PI AF SDK を Python から扱うためのラッパーライブラリ。
 AF SDK (.NET) ── pythonnet ── adapters/（Python：接続・データ取得）
                                    │ 独自のデータ型で受け渡し
                                    ▼
-                              core/（Python 公開 API ── PyO3 ── afsdk-core (Rust)）
+                              core/（Python の窓口 ── PyO3 ── afsdk-core (Rust)：データ型・純粋な処理）
 ```
 
 - `core/` は AF SDK の型に依存せず、独自のデータ型のみを扱う
@@ -27,10 +26,10 @@ AF SDK (.NET) ── pythonnet ── adapters/（Python：接続・データ取
 
 | パス | 内容 |
 | --- | --- |
-| `src/afsdk_wrapper/core/` | 計算処理の公開インターフェース・データ型 |
-| `crates/afsdk-core/` | 計算処理の Rust 実装（純粋なドメインロジック） |
+| `src/afsdk_wrapper/core/` | データ型・純粋な処理の Python の窓口（Rust 実装を公開する） |
+| `crates/afsdk-core/` | データ型・純粋な処理の Rust 実装 |
 | `crates/afsdk-python/` | `afsdk-core` の PyO3 / maturin バインディング（`afsdk_wrapper._rust`） |
-| `src/afsdk_wrapper/adapters/` | AF SDK との連携（I/O 層） |
+| `src/afsdk_wrapper/adapters/` | AF SDK（.NET）との連携（.NET に触れる処理だけを置く I/O 層） |
 | `fakes/afsdk/` | 疑似 AF SDK（開発・テスト用） |
 | `tests/` | 仕様テスト、`tests/fixtures/` に言語非依存のテストデータ |
 
