@@ -26,15 +26,5 @@ def order_results[T: (PointValue, PointValues, PointSummaries)](
     plan = _rust.order_result_indices(list(requested), [result.point_name for result in results])
     ordered: list[T | PointError] = []
     for entry in plan:
-        if isinstance(entry, int):
-            ordered.append(results[entry])
-        else:
-            point_name, kind, message = entry
-            ordered.append(
-                PointError(
-                    point_name=point_name,
-                    kind=kind,
-                    message=message,
-                )
-            )
+        ordered.append(results[entry] if isinstance(entry, int) else entry)
     return tuple(ordered)

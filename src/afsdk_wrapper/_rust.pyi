@@ -1,6 +1,6 @@
 """PyO3 拡張モジュール `afsdk_wrapper._rust` の型スタブ。
 
-列挙型は Rust の PyO3 クラスで、Python の enum.Enum と同じように使える
+列挙型とデータ型は Rust の PyO3 クラスで、Python の enum.Enum・dataclass と同じように使える
 （crates/afsdk-python/README.md）。
 """
 
@@ -138,7 +138,97 @@ class RetrievalMode:
     @property
     def value(self) -> str: ...
 
-def quality_from_status(status: int) -> tuple[Quality, bool, bool]: ...
+@final
+class StatusFlags:
+    """値の状態から求めた品質とフラグ。"""
+
+    __match_args__: ClassVar[tuple[str, ...]]
+
+    def __init__(self, quality: Quality, substituted: bool, annotated: bool) -> None: ...
+    @property
+    def quality(self) -> Quality: ...
+    @property
+    def substituted(self) -> bool: ...
+    @property
+    def annotated(self) -> bool: ...
+
+@final
+class DigitalState:
+    """デジタルステート（SYSTEM デジタルステートを含む）。"""
+
+    __match_args__: ClassVar[tuple[str, ...]]
+
+    def __init__(self, name: str, code: int) -> None: ...
+    @property
+    def name(self) -> str: ...
+    @property
+    def code(self) -> int: ...
+
+@final
+class PointInfo:
+    """PI Point の情報。"""
+
+    __match_args__: ClassVar[tuple[str, ...]]
+
+    def __init__(self, name: str, point_type: PointType, step: bool) -> None: ...
+    @property
+    def name(self) -> str: ...
+    @property
+    def point_type(self) -> PointType: ...
+    @property
+    def step(self) -> bool: ...
+
+@final
+class ElementInfo:
+    """AF の要素の情報。path は \\\\PI System\\データベース\\要素 の完全なパス。"""
+
+    __match_args__: ClassVar[tuple[str, ...]]
+
+    def __init__(self, name: str, path: str, description: str, has_children: bool) -> None: ...
+    @property
+    def name(self) -> str: ...
+    @property
+    def path(self) -> str: ...
+    @property
+    def description(self) -> str: ...
+    @property
+    def has_children(self) -> bool: ...
+
+@final
+class AttributeInfo:
+    """AF の属性の情報。pi_point は PI Point データ参照のタグ名（なければ None）。"""
+
+    __match_args__: ClassVar[tuple[str, ...]]
+
+    def __init__(
+        self, name: str, path: str, description: str, has_children: bool, pi_point: str | None
+    ) -> None: ...
+    @property
+    def name(self) -> str: ...
+    @property
+    def path(self) -> str: ...
+    @property
+    def description(self) -> str: ...
+    @property
+    def has_children(self) -> bool: ...
+    @property
+    def pi_point(self) -> str | None: ...
+
+@final
+class PointError:
+    """PI Point 単位の失敗。"""
+
+    __match_args__: ClassVar[tuple[str, ...]]
+
+    def __init__(self, point_name: str, kind: PointErrorKind, message: str) -> None: ...
+    @property
+    def point_name(self) -> str: ...
+    @property
+    def kind(self) -> PointErrorKind: ...
+    @property
+    def message(self) -> str: ...
+
+def quality_from_status(status: int) -> StatusFlags: ...
 def order_result_indices(
     requested: Sequence[str], result_names: Sequence[str]
-) -> list[int | tuple[str, PointErrorKind, str]]: ...
+) -> list[int | PointError]: ...
