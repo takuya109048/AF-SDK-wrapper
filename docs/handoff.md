@@ -12,8 +12,8 @@ AGENTS.md（または CLAUDE.md）、README.md、docs/usage.md、src/afsdk_wrapp
   - 純粋関数: quality_from_status、order_results、時刻と値の変換（utc_seconds など。#43）、AF SDK の列挙型の値との対応（point_type_from_af_value、summary_types_af_value など。#45）、パスと引数の検査（parse_element_path / parse_attribute_path / parse_asset_path / check_positive）とサマリーの組み立て（point_summaries_from_parts）（#46）
   - Rust: 純粋クレート crates/afsdk-core と PyO3 バインディング crates/afsdk-python（afsdk_wrapper._rust）
 - adapters: PIClient と AFClient。.NET のオブジェクトから値を取り出して core（Rust）に渡すだけの層になった（Rust 移行の段階 1〜3 はすべて済み）
-- 高速化（#52）: AF SDK の値から作る PIValue は時刻の datetime を最初の参照で作って保持する（遅延生成）。datetime は afsdk-core の UtcTimestamp::to_civil で暦の日時に分解し、Python の datetime(...) を 1 回呼び出して作る。adapters の to_pi_values は .NET のプロパティの参照を 1 値につき 1 回にした。リリースはまだ（main のバージョンは 0.2.0 のまま）
-- リリース: v0.1.0（2026-12-08、#37 のコミット）と v0.2.0（2026-12-09、#49 のコミット 58a3eb7。Rust 移行を含む）をリリース済み。どちらも Release ワークフロー（#37、#38）で作成し、zip に wheel（_rust.pyd を含む）・README.md・RELEASE_NOTES.md・usage.md を入れている。main のバージョンは 0.2.0
+- 高速化（#52）: AF SDK の値から作る PIValue は時刻の datetime を最初の参照で作って保持する（遅延生成）。datetime は afsdk-core の UtcTimestamp::to_civil で暦の日時に分解し、Python の datetime(...) を 1 回呼び出して作る。adapters の to_pi_values は .NET のプロパティの参照を 1 値につき 1 回にした。v0.3.0 でリリースする
+- リリース: v0.1.0（2026-12-08、#37 のコミット）、v0.2.0（2026-12-09、#49 のコミット 58a3eb7。Rust 移行を含む）、v0.3.0（2026-12-09、#52 の高速化）をリリース済み。いずれも Release ワークフロー（#37、#38）で作成し、zip に wheel（_rust.pyd を含む）・README.md・RELEASE_NOTES.md・usage.md を入れている。main のバージョンは 0.3.0
 - テスト: Python 553 件・Rust 29 件。tests/fixtures/core/ の JSON（quality_from_status、order_results、utc_timestamp、af_enum_values、validation）を Python と Rust の両方で検証する
 
 ## 決定済みの方針
