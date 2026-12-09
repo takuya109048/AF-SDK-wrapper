@@ -49,6 +49,7 @@ AF SDK (.NET) ── pythonnet ── adapters/（Python：接続・データ取
 | adapters | AF SDK との連携方針、公開 API（`PIClient`）、例外 | [src/afsdk_wrapper/adapters/README.md](src/afsdk_wrapper/adapters/README.md) |
 | 疑似 AF SDK | 再現範囲、リファレンスとの対応 | [fakes/afsdk/README.md](fakes/afsdk/README.md) |
 | テストデータ | 言語非依存の入出力データ形式 | [tests/fixtures/README.md](tests/fixtures/README.md) |
+| 実機計測スクリプト | 本物・疑似 AF SDK でのボトルネック内訳計測ツールと手順 | [scripts/README.md](scripts/README.md) |
 | 引き継ぎ | セッション間の作業引き継ぎメッセージ（現在の状態・次の作業の候補） | [docs/handoff.md](docs/handoff.md) |
 
 ## リファレンス
