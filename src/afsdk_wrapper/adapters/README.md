@@ -6,7 +6,7 @@ AF SDK を呼び出し、結果を [core](../core/README.md) のデータ型に�
 
 - AF SDK の API は `OSIsoft.AF.*` から import して直接呼び出す。本物（pythonnet 経由）と [疑似 AF SDK](../../../fakes/afsdk/README.md) で import 文と呼び出しコードを同一にする
 - .NET の型と Python の型の差（[疑似 AF SDK の「本物との差異」](../../../fakes/afsdk/README.md)）は、両方を受け付ける変換関数に閉じ込める
-- 計算・並べ替えなど AF SDK に依存しない処理は core に置き、adapters には置かない
+- adapters には AF SDK（.NET）・pythonnet に触れる処理だけを置く。.NET に触れない処理（時刻の変換・丸め、列挙の対応表、フラグの合成、パス・引数の検査、結果の組み立て、並べ替えなど）は core（Rust 実装）に置く（Rust 優先。移行の状況は [core の README の「Rust 移行」](../core/README.md#rust-移行)）
 - 対象の機能は疑似 AF SDK の対象範囲（PI タグ検索・生データ・内挿値・サマリー・一括取得の読み取り、AF の階層と属性の現在値の読み取り）に限る
 
 ## AF SDK の読み込み
