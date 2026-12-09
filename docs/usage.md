@@ -23,7 +23,7 @@ python -m venv .venv
 ```
 
 ```bash
-python -m pip install "afsdk_wrapper-0.3.2-cp312-abi3-win_amd64.whl[afsdk]"
+python -m pip install "afsdk_wrapper-0.4.0-cp312-abi3-win_amd64.whl[afsdk]"
 ```
 
 wheel のファイル名はバージョンに合わせて読み替える。ソースからインストールする場合は、リポジトリで `python -m pip install ".[afsdk]"` を実行する（Rust ツールチェーンが必要）。
