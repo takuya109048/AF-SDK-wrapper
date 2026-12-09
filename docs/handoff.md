@@ -5,7 +5,7 @@
 ```text
 AGENTS.md（または CLAUDE.md）、README.md、docs/usage.md、src/afsdk_wrapper/core/README.md（特に「純粋関数」と「Rust 移行」）、crates/afsdk-core/README.md、crates/afsdk-python/README.md、src/afsdk_wrapper/adapters/README.md、fakes/afsdk/README.md、tests/fixtures/README.md を読んでから作業を再開してください。
 
-## 現在の状態（main は #54 まで）
+## 現在の状態（main は #56 まで）
 - 疑似 AF SDK（fakes/afsdk）: PI Data Archive（タグ検索・記録値・内挿値・サマリー・一括取得・filterExpression）と AF の階層（要素・属性・属性の現在値）。.NET の System 名前空間の疑似を含む。範囲は #35 の時点から変わっていない
 - core（Python 公開 API。実装はすべて Rust）:
   - データ型（列挙型、StatusFlags、DigitalState、PIValue、PointValue(s)、PointSummaries、PointError、ElementInfo、AttributeInfo、AttributeValue など）は PyO3 のクラス（#40〜#42）
@@ -13,8 +13,9 @@ AGENTS.md（または CLAUDE.md）、README.md、docs/usage.md、src/afsdk_wrapp
   - Rust: 純粋クレート crates/afsdk-core と PyO3 バインディング crates/afsdk-python（afsdk_wrapper._rust）
 - adapters: PIClient と AFClient。.NET のオブジェクトから値を取り出して core（Rust）に渡すだけの層になった（Rust 移行の段階 1〜3 はすべて済み）
 - 高速化（#52）: AF SDK の値から作る PIValue は時刻の datetime を最初の参照で作って保持する（遅延生成）。datetime は afsdk-core の UtcTimestamp::to_civil で暦の日時に分解し、Python の datetime(...) を 1 回呼び出して作る。adapters の to_pi_values は .NET のプロパティの参照を 1 値につき 1 回にした。v0.3.0 でリリースした
+- 高速化（#56）: datetime / timedelta からマイクロ秒を求めるときは、エポックとの差を timedelta(microseconds=1) で切り捨て除算して 1 回で求める。timezone.utc の datetime はオフセットの確認と作り直しを省く。Python から PIValue(...) を作る処理が約 1.9 倍速くなった。リリースはまだ（main のバージョンは 0.3.0 のまま）
 - リリース: v0.1.0（2026-12-08、#37 のコミット）、v0.2.0（2026-12-09、#49 のコミット 58a3eb7。Rust 移行を含む）、v0.3.0（2026-12-09、#54 のコミット 0e7895a。#52 の高速化）をリリース済み。いずれも Release ワークフロー（#37、#38）で作成し、zip に wheel（_rust.pyd を含む）・README.md・RELEASE_NOTES.md・usage.md を入れている。main のバージョンは 0.3.0
-- テスト: Python 553 件・Rust 29 件。tests/fixtures/core/ の JSON（quality_from_status、order_results、utc_timestamp、af_enum_values、validation）を Python と Rust の両方で検証する
+- テスト: Python 557 件・Rust 29 件。tests/fixtures/core/ の JSON（quality_from_status、order_results、utc_timestamp、af_enum_values、validation）を Python と Rust の両方で検証する
 
 ## 決定済みの方針
 - Rust 優先: .NET に触れない処理はすべて Rust で実装し、adapters には .NET・pythonnet に触れる処理だけを置く（#39。CLAUDE.md・AGENTS.md・core/README.md の「Rust 移行」）
@@ -23,6 +24,9 @@ AGENTS.md（または CLAUDE.md）、README.md、docs/usage.md、src/afsdk_wrapp
   - v0.2.0 の変換 148 ms の内訳は、.NET（疑似）から値を取り出す Python の処理が約 94 ms、Rust の組み立てが約 63 ms。Rust 側の大半は Python の datetime などのオブジェクトの生成（abi3 のため PyO3 の datetime の API を使えず、Python の datetime を呼び出している）
   - #52 で main（v0.2.0 相当）と比べた結果（疑似 AF SDK、Linux・Python 3.13）: to_pi_values（10 万件）110 ms → 56 ms、recorded_values 単一タグ（10 万件）181 ms → 103 ms、一括 10 タグ×1 万件 154 ms → 103 ms。Python から PIValue(...) を作る経路は同等。残りの時間の大部分は .NET（疑似）から値を取り出す Python のループ
   - 時刻の datetime は参照されるまで作らない。範囲の検査は PIValue を作るときに行い、エラーの種類と出る時点は変えない（#52。crates/afsdk-python/README.md）
+  - #56 で v0.3.0 と比べた結果（1 回の呼び出し）: PIValue(UTC の datetime) 639 ns → 338 ns、interval_seconds 184 ns → 139 ns、utc_seconds は同等（datetime の引き算が大半）
+  - v0.3.0 の AF SDK の値の変換（10 万件、約 51 ms）の内訳は、疑似 AF SDK の .NET の参照が約 30 ms、Rust の組み立てが約 11 ms、adapters の Python のループが約 9 ms。ループはリスト内包表記などに変えても速くならなかった（#56）
+  - .NET の呼び出しの回数を減らす案は見送った（#56）。AFValues.GetValueArrays を使っても要素ごとの参照と DateTime の変換が残り、状態の整数化（Convert.ToInt32）は pythonnet 3 が列挙型と int の暗黙の変換を廃止したため省けない。疑似 AF SDK では pythonnet の呼び出しのコストを測れないため、本物の AF SDK がある環境で測ってから判断する
 - adapters に残すもの: .NET のオブジェクトの判定（エラーを包んだ値か、null か）とそれに基づく分岐、.NET のコレクションの選択（elements("") の AF データベース直下など）（#46）
 - AF SDK の列挙型の値はリファレンスに記載の数値を Rust に持つ。AF SDK の列挙型は値から列挙型のコンストラクター（AFBoundaryType(値) など）で作る（#45）
 - core のデータ型は Python と Rust で 1 対 1 に対応させる。PyO3 のクラスと Enum・dataclass の違いは crates/afsdk-python/README.md
@@ -33,10 +37,11 @@ AGENTS.md（または CLAUDE.md）、README.md、docs/usage.md、src/afsdk_wrapp
 - AGENTS.md と CLAUDE.md は単独の本文として並存させ、片方を更新したらもう片方も同期する（#25）
 
 ## 次の作業の候補（未決定。ユーザーに確認する）
-1. 高速化の続き: 残りの境界のコスト（.NET から値を取り出す Python のループ、Python から PIValue(...) を作るときの datetime の検査で Python を何度も呼び出している部分、サマリーや一括取得の経路）を計測し、効果があれば減らす
+1. #56 の内容のリリース（v0.3.1 など。ユーザーの指示があれば行う）
 2. AF の属性の時系列データ（AFAttribute.Data）や複数属性の一括取得（AFAttributeList）に対応する
 3. core に新しい計算処理（時系列の前処理・集計など）を Rust で追加する（どの計算かの要件はユーザーの指定が必要）
 4. 本物の AF SDK で動かすときの注意点（暫定仕様に依存しない使い方、確認できていない挙動の一覧）を利用者向けにまとめる
+5. 高速化の続き: 疑似 AF SDK で測れるラッパー側のコストはほぼ減らし終えた。残りは .NET の呼び出しの回数で、本物の AF SDK がある環境で計測できるようになってから検討する
 
 ## 注意点
 - README を先に更新する。1 PR = 1 目的。PR はドラフトで作り、ユーザーが「マージ」と言ったらスカッシュマージする（ドラフトのままでは API でマージできないため、先に pulls/{n}/ccr/ready_for_review を呼ぶ）
