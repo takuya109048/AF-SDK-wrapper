@@ -12,7 +12,7 @@ AGENTS.md（または CLAUDE.md）、README.md、docs/usage.md、src/afsdk_wrapp
   - 純粋関数: quality_from_status、order_results、時刻と値の変換（utc_seconds など。#43）、AF SDK の列挙型の値との対応（point_type_from_af_value、summary_types_af_value など。#45）、パスと引数の検査（parse_element_path / parse_attribute_path / parse_asset_path / check_positive）とサマリーの組み立て（point_summaries_from_parts）（#46）
   - Rust: 純粋クレート crates/afsdk-core と PyO3 バインディング crates/afsdk-python（afsdk_wrapper._rust）
 - adapters: PIClient と AFClient。.NET のオブジェクトから値を取り出して core（Rust）に渡すだけの層になった（Rust 移行の段階 1〜3 はすべて済み）
-- リリース: v0.1.0 のリリースノートと手動実行のリリースワークフロー（#37、#38）。リリースはまだ実行していない
+- リリース: v0.1.0 は 2026-12-08 にリリース済み（#37 のコミット）。手動実行のリリースワークフロー（#37、#38）。v0.2.0 のバージョン更新とリリースノートを準備中
 - テスト: Python 543 件・Rust 29 件。tests/fixtures/core/ の JSON（quality_from_status、order_results、utc_timestamp、af_enum_values、validation）を Python と Rust の両方で検証する
 
 ## 決定済みの方針
@@ -27,7 +27,7 @@ AGENTS.md（または CLAUDE.md）、README.md、docs/usage.md、src/afsdk_wrapp
 - AGENTS.md と CLAUDE.md は単独の本文として並存させ、片方を更新したらもう片方も同期する（#25）
 
 ## 次の作業の候補（未決定。ユーザーに確認する）
-1. v0.1.0 のリリース（Rust 移行を含めるなら、リリースノート docs/releases/v0.1.0.md の内容の見直しが必要か確認する）
+1. v0.2.0 のリリース（バージョン更新とリリースノート docs/releases/v0.2.0.md の PR をマージした後、CLAUDE.md の手順で Release ワークフローを実行する）
 2. AF の属性の時系列データ（AFAttribute.Data）や複数属性の一括取得（AFAttributeList）に対応する
 3. core に新しい計算処理（時系列の前処理・集計など）を Rust で追加する（どの計算かの要件はユーザーの指定が必要）
 4. 本物の AF SDK で動かすときの注意点（暫定仕様に依存しない使い方、確認できていない挙動の一覧）を利用者向けにまとめる
