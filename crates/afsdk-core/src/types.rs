@@ -49,6 +49,66 @@ impl UtcTimestamp {
     pub fn as_seconds(self) -> f64 {
         self.0 as f64 / 1_000_000.0
     }
+
+    /// UTC の暦の日時（年・月・日・時・分・秒・マイクロ秒）に分解する。
+    ///
+    /// Python の `datetime` と同じく、年は 1〜9999 に限る（範囲外は `CoreError::InvalidArgument`）。
+    pub fn to_civil(self) -> Result<CivilDateTime, CoreError> {
+        const MICROS_PER_DAY: i64 = 86_400_000_000;
+        if !(MIN_CIVIL_MICROS..=MAX_CIVIL_MICROS).contains(&self.0) {
+            return Err(CoreError::InvalidArgument(format!(
+                "time out of range: {} microseconds from the epoch",
+                self.0
+            )));
+        }
+        let days = self.0.div_euclid(MICROS_PER_DAY);
+        let of_day = self.0.rem_euclid(MICROS_PER_DAY);
+        let (year, month, day) = civil_from_days(days);
+        let seconds = of_day / 1_000_000;
+        // 範囲の検査の後なので、どの値も各型に収まる
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        Ok(CivilDateTime {
+            year: year as u16,
+            month,
+            day,
+            hour: (seconds / 3600) as u8,
+            minute: (seconds / 60 % 60) as u8,
+            second: (seconds % 60) as u8,
+            microsecond: (of_day % 1_000_000) as u32,
+        })
+    }
+}
+
+/// `0001-01-01T00:00:00Z` の UNIX エポックからのマイクロ秒（Python の `datetime.min`）。
+const MIN_CIVIL_MICROS: i64 = -62_135_596_800_000_000;
+/// `9999-12-31T23:59:59.999999Z` の UNIX エポックからのマイクロ秒（Python の `datetime.max`）。
+const MAX_CIVIL_MICROS: i64 = 253_402_300_799_999_999;
+
+/// UTC の暦の日時（`UtcTimestamp::to_civil` の結果）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CivilDateTime {
+    pub year: u16,
+    pub month: u8,
+    pub day: u8,
+    pub hour: u8,
+    pub minute: u8,
+    pub second: u8,
+    pub microsecond: u32,
+}
+
+/// 1970-01-01 からの日数を先発グレゴリオ暦の年月日にする（H. Hinnant の civil_from_days）。
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+fn civil_from_days(days: i64) -> (i64, u8, u8) {
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = (doy - (153 * mp + 2) / 5 + 1) as u8;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 } as u8;
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    (year, month, day)
 }
 
 /// 値の品質。

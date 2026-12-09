@@ -47,6 +47,8 @@ Python の `@dataclass(frozen=True)` と同じように使える。
 `PIValue` とそれを含む型（`PointValue`、`PointValues`、`PointSummaries`、`AttributeValue`）を PyO3 のクラスとして公開する（`src/values.rs`）。使い方は上記のデータ型と同じく `@dataclass(frozen=True)` と互換。
 
 - `PIValue` は時刻を UNIX エポックからのマイクロ秒、値を `afsdk_core::PIValueData` と同じ列挙（`float` / `int` / `str` / `bool` / `DigitalState`）で保持する。abi3 では PyO3 の `datetime` の API が使えないため、Python の `datetime` / `timedelta` を呼び出して変換する
+  - マイクロ秒から `datetime` を作るときは、`afsdk_core` の `UtcTimestamp::to_civil` で暦の日時に分解し、`datetime(年, 月, 日, 時, 分, 秒, マイクロ秒, timezone.utc)` を 1 回呼び出す（エポックに `timedelta` を足すより Python の呼び出しが少ない）
+  - AF SDK の値から作る `PIValue`（`pi_value_from_parts` / `pi_values_from_parts`）は、時刻の `datetime` を最初に `timestamp` を参照したとき（`==`・`hash`・repr を含む）に作って保持する。`timestamp` を参照しない処理で `datetime` を作らないため。範囲は作るときに検査し、2 回目以降の参照は同じオブジェクトを返す
   - `timestamp` はタイムゾーン付きの UTC の `datetime`。オフセットが 0 の別のタイムゾーンは `timezone.utc` にそろえる。タイムゾーンがない、またはオフセットが 0 でなければ `InvalidArgumentError`、`datetime` でなければ `TypeError`
   - 値が上記の型でなければ `TypeError`（`bool` は `int` より先に判定し、型を保つ）
 - 値を含む型は、中身（`PIValue`、値のタプル、サマリーの対応表）を Python のオブジェクトへの参照で保持する。取り出すたびに全件を作り直す複製を避け、同一性（`values.values[0] is first`）も保つため。`PointValues` はタプル以外の列も受け付けてタプルにし、要素が `PIValue` でなければ `TypeError`。`PointSummaries` は受け取った対応表をそのまま保持し、キーが `SummaryType`・値が `PIValue` のタプルでなければ `TypeError`

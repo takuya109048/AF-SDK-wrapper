@@ -157,5 +157,168 @@
         "seconds": 1e-06
       }
     }
+  ],
+  "civil_cases": [
+    {
+      "name": "エポック",
+      "input": {
+        "micros": 0
+      },
+      "expected": {
+        "year": 1970,
+        "month": 1,
+        "day": 1,
+        "hour": 0,
+        "minute": 0,
+        "second": 0,
+        "microsecond": 0
+      }
+    },
+    {
+      "name": "エポックの 1 µs 前",
+      "input": {
+        "micros": -1
+      },
+      "expected": {
+        "year": 1969,
+        "month": 12,
+        "day": 31,
+        "hour": 23,
+        "minute": 59,
+        "second": 59,
+        "microsecond": 999999
+      }
+    },
+    {
+      "name": "最小（datetime.min）",
+      "input": {
+        "micros": -62135596800000000
+      },
+      "expected": {
+        "year": 1,
+        "month": 1,
+        "day": 1,
+        "hour": 0,
+        "minute": 0,
+        "second": 0,
+        "microsecond": 0
+      }
+    },
+    {
+      "name": "最大（datetime.max）",
+      "input": {
+        "micros": 253402300799999999
+      },
+      "expected": {
+        "year": 9999,
+        "month": 12,
+        "day": 31,
+        "hour": 23,
+        "minute": 59,
+        "second": 59,
+        "microsecond": 999999
+      }
+    },
+    {
+      "name": "うるう日（2000-02-29）",
+      "input": {
+        "micros": 951827696789012
+      },
+      "expected": {
+        "year": 2000,
+        "month": 2,
+        "day": 29,
+        "hour": 12,
+        "minute": 34,
+        "second": 56,
+        "microsecond": 789012
+      }
+    },
+    {
+      "name": "100 で割り切れる平年の 3 月 1 日（1900）",
+      "input": {
+        "micros": -2203891200000000
+      },
+      "expected": {
+        "year": 1900,
+        "month": 3,
+        "day": 1,
+        "hour": 0,
+        "minute": 0,
+        "second": 0,
+        "microsecond": 0
+      }
+    },
+    {
+      "name": "400 で割り切れる年の大晦日（2400）",
+      "input": {
+        "micros": 13601087999000001
+      },
+      "expected": {
+        "year": 2400,
+        "month": 12,
+        "day": 31,
+        "hour": 23,
+        "minute": 59,
+        "second": 59,
+        "microsecond": 1
+      }
+    },
+    {
+      "name": "1 年 3 月 1 日",
+      "input": {
+        "micros": -62130499200000000
+      },
+      "expected": {
+        "year": 1,
+        "month": 3,
+        "day": 1,
+        "hour": 0,
+        "minute": 0,
+        "second": 0,
+        "microsecond": 0
+      }
+    },
+    {
+      "name": "2026 年の途中",
+      "input": {
+        "micros": 1784102703000042
+      },
+      "expected": {
+        "year": 2026,
+        "month": 7,
+        "day": 15,
+        "hour": 8,
+        "minute": 5,
+        "second": 3,
+        "microsecond": 42
+      }
+    }
+  ],
+  "civil_error_cases": [
+    {
+      "name": "最小の 1 µs 前",
+      "input": {
+        "micros": -62135596800000001
+      }
+    },
+    {
+      "name": "最大の 1 µs 後",
+      "input": {
+        "micros": 253402300800000000
+      }
+    },
+    {
+      "name": "i64 の最小",
+      "input": {
+        "micros": -9223372036854775808
+      }
+    },
+    {
+      "name": "i64 の最大",
+      "input": {
+        "micros": 9223372036854775807
+      }
+    }
   ]
 }

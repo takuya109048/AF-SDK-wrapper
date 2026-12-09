@@ -7,10 +7,12 @@
 //!   オブジェクトへの参照で保持する（取り出すたびに全件を作り直す複製を避け、同一性も保つため）
 //! - `==` / `hash` は Python の規則（`1 == 1.0` など）に合わせるため、フィールドの Python のオブジェクトで比べる
 
-use pyo3::exceptions::PyTypeError;
+use std::sync::OnceLock;
+
+use pyo3::exceptions::{PyOverflowError, PyTypeError};
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
-use pyo3::types::{PyBool, PyDict, PyFloat, PyInt, PyString, PyTuple};
+use pyo3::types::{PyBool, PyFloat, PyInt, PyString, PyTuple};
 
 use crate::enums::{Quality, SummaryType};
 use crate::records::DigitalState;
@@ -104,12 +106,25 @@ pub(crate) fn aware_micros(timestamp: &Bound<'_, PyAny>) -> PyResult<i64> {
 }
 
 /// UNIX エポックからのマイクロ秒を UTC の `datetime` にする。
+///
+/// 暦の日時への分解は `afsdk_core`（`UtcTimestamp::to_civil`）で行い、`datetime(年, 月, 日, 時, 分, 秒,
+/// マイクロ秒, timezone.utc)` を 1 回呼び出して作る（abi3 では PyO3 の `datetime` の API を使えないため）。
+/// `datetime` の範囲外は `OverflowError`。
 pub(crate) fn utc_datetime(py: Python<'_>, micros: i64) -> PyResult<Bound<'_, PyAny>> {
     let api = datetime_api(py)?;
-    let kwargs = PyDict::new(py);
-    kwargs.set_item("microseconds", micros)?;
-    let delta = api.timedelta.bind(py).call((), Some(&kwargs))?;
-    api.epoch.bind(py).add(delta)
+    let civil = afsdk_core::UtcTimestamp::from_micros(micros)
+        .to_civil()
+        .map_err(|error| PyOverflowError::new_err(error.to_string()))?;
+    api.datetime.bind(py).call1((
+        civil.year,
+        civil.month,
+        civil.day,
+        civil.hour,
+        civil.minute,
+        civil.second,
+        civil.microsecond,
+        api.utc.bind(py),
+    ))
 }
 
 /// `PIValue.value` が取りうる値（`afsdk_core::PIValueData` と同じ構成）。
@@ -164,10 +179,13 @@ fn dataclass_repr(name: &str, fields: &[(&str, Bound<'_, PyAny>)]) -> PyResult<S
 }
 
 /// 時系列の 1 値。`timestamp` はタイムゾーン付きの UTC。
+///
+/// AF SDK の値から作る場合（`from_parts`）は、時刻の `datetime` を最初に参照したときに作って保持する
+/// （`timestamp` を参照しない処理で `datetime` を作らないため）。範囲は作るときに検査済み。
 #[pyclass(frozen, module = "afsdk_wrapper.core")]
 pub struct PIValue {
     micros: i64,
-    timestamp: Py<PyAny>,
+    timestamp: OnceLock<Py<PyAny>>,
     value: PIValueData,
     quality: Quality,
     substituted: bool,
@@ -175,11 +193,29 @@ pub struct PIValue {
 }
 
 impl PIValue {
+    /// 時刻の `datetime`（未作成なら作って保持する）。
+    ///
+    /// 作る処理は Python を呼び出すため、ロックの中では作らない（`OnceLock::get_or_init` の中で
+    /// GIL が切り替わるとデッドロックしうるため）。同時に作られた場合は先に保持した方を使う。
+    fn timestamp_object<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        if let Some(timestamp) = self.timestamp.get() {
+            return Ok(timestamp.bind(py).clone());
+        }
+        let created = utc_datetime(py, self.micros)?;
+        Ok(match self.timestamp.set(created.clone().unbind()) {
+            Ok(()) => created,
+            Err(_) => self
+                .timestamp
+                .get()
+                .map_or(created, |timestamp| timestamp.bind(py).clone()),
+        })
+    }
+
     fn fields<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyTuple>> {
         PyTuple::new(
             py,
             [
-                self.timestamp.bind(py).clone(),
+                self.timestamp_object(py)?,
                 self.value.to_object(py)?,
                 self.quality.into_pyobject(py)?.into_any(),
                 self.substituted.into_pyobject(py)?.to_owned().into_any(),
@@ -190,16 +226,19 @@ impl PIValue {
 }
 
 impl PIValue {
-    /// マイクロ秒・値・状態のフラグから作る（時刻の `datetime` もここで作る）。
+    /// マイクロ秒・値・状態のフラグから作る。時刻が `datetime` の範囲外なら `OverflowError`
+    /// （`datetime` は最初に参照したときに作る）。
     pub(crate) fn from_parts(
-        py: Python<'_>,
         micros: i64,
         value: PIValueData,
         flags: afsdk_core::StatusFlags,
     ) -> PyResult<Self> {
+        afsdk_core::UtcTimestamp::from_micros(micros)
+            .to_civil()
+            .map_err(|error| PyOverflowError::new_err(error.to_string()))?;
         Ok(PIValue {
             micros,
-            timestamp: utc_datetime(py, micros)?.unbind(),
+            timestamp: OnceLock::new(),
             value,
             quality: flags.quality.into(),
             substituted: flags.substituted,
@@ -222,7 +261,7 @@ impl PIValue {
         let (micros, normalized) = utc_timestamp(timestamp)?;
         Ok(PIValue {
             micros,
-            timestamp: normalized.unbind(),
+            timestamp: OnceLock::from(normalized.unbind()),
             value: PIValueData::extract(value)?,
             quality,
             substituted,
@@ -231,8 +270,8 @@ impl PIValue {
     }
 
     #[getter]
-    fn timestamp(&self, py: Python<'_>) -> Py<PyAny> {
-        self.timestamp.clone_ref(py)
+    fn timestamp<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        self.timestamp_object(py)
     }
 
     #[getter]
