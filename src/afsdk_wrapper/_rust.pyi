@@ -5,7 +5,7 @@
 """
 
 from collections.abc import Iterable, Mapping, Sequence
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import ClassVar, final
 
 @final
@@ -305,6 +305,17 @@ class AttributeValue:
     def value(self) -> PIValue | None: ...
 
 def quality_from_status(status: int) -> StatusFlags: ...
+def utc_seconds(time: datetime) -> float: ...
+def interval_seconds(interval: timedelta) -> float: ...
+def datetime_from_utc_seconds(seconds: float) -> datetime: ...
+def pi_value_from_parts(
+    utc_seconds: float, value: float | int | str | bool | DigitalState, status: int
+) -> PIValue: ...
+def pi_values_from_parts(
+    utc_seconds: Sequence[float],
+    values: Sequence[float | int | str | bool | DigitalState],
+    statuses: Sequence[int],
+) -> tuple[PIValue, ...]: ...
 def order_result_indices(
     requested: Sequence[str], result_names: Sequence[str]
 ) -> list[int | PointError]: ...

@@ -98,12 +98,12 @@ values = client.recorded_values(["Plant.Flow", "Plant.Valve"], "*-1d", "*")
 
 | 変換 | 内容 |
 | --- | --- |
-| `AFValue` → `PIValue` | 時刻は `AFTime.UtcSeconds`（本物・疑似とも `float`）から UTC の `datetime` を作る（マイクロ秒に丸める）。`DateTime` を介さないのは、pythonnet 3 では .NET の `DateTime` が Python の `datetime` に自動変換されないため。品質は `Status` のビット値を core の `quality_from_status` で変換、`AFEnumerationValue` は `DigitalState` に変換 |
+| `AFValue` → `PIValue` | adapters は `Timestamp.UtcSeconds`（本物・疑似とも `float`）、`Value`（`AFEnumerationValue` は `DigitalState` に変換）、`Status` のビット値を取り出し、core の `pi_value_from_parts` / `pi_values_from_parts`（Rust）で `PIValue` を作る（時刻はマイクロ秒に丸める）。`DateTime` を介さないのは、pythonnet 3 では .NET の `DateTime` が Python の `datetime` に自動変換されないため |
 | エラーを包んだ `AFValue` / `AFValues` → `PointError` | 一括取得で `Status=Bad` かつ `Value` が例外の `AFValue`（またはその 1 件だけの `AFValues`）を `PointError(kind=DATA_ERROR)` にする |
 | `PIPoint` → `PointInfo` | `Name`, `PointType`, `Step` |
 | core の列挙型 → AF SDK の列挙型 | `SummaryType` の集合は `AFSummaryTypes` のフラグに合成する |
-| `datetime` → `AFTime` | UTC の 1970-01-01 からの秒数（`float`）を `AFTime(Double)` に渡す（`AFTime(DateTime)` は pythonnet の型変換に依存するため使わない） |
-| `timedelta` → `AFTimeSpan` | `AFTimeSpan(0, 0, 0, 0, 0, 秒数, 0)`（`AFTimeSpan(TimeSpan)` は `System.TimeSpan` が必要なため使わない） |
+| `datetime` → `AFTime` | core の `utc_seconds`（Rust）で求めた UTC の 1970-01-01 からの秒数（`float`）を `AFTime(Double)` に渡す（`AFTime(DateTime)` は pythonnet の型変換に依存するため使わない） |
+| `timedelta` → `AFTimeSpan` | `AFTimeSpan(0, 0, 0, 0, 0, 秒数, 0)`。秒数は core の `interval_seconds`（Rust）で求める（`AFTimeSpan(TimeSpan)` は `System.TimeSpan` が必要なため使わない） |
 | `AFValue.Value` のうち上記以外の型 | `Timestamp` 型の PI Point の値など、core の `PIValueData` にない型は `str()` で文字列にする |
 
 ## pythonnet の挙動の前提
