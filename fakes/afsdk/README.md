@@ -106,6 +106,7 @@
 - `AFBoundaryType`: `Inside=0`, `Outside=1`, `Interpolated=2`
 - `AFRetrievalMode`: `Auto=0`, `AtOrBefore=1`, `AtOrAfter=2`, `Exact=4`, `Before=6`, `After=7`
 - `PIPageType`: `TagCount=0`, `EventCount=2`
+- `PIPointType`: `Null=0`, `Int16=6`, `Int32=8`, `Float16=11`, `Float32=12`, `Float64=13`, `Digital=101`, `Blob=102`, `Timestamp=104`, `String=105`
 
 ## リファレンスに基づく再現すべき挙動
 

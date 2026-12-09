@@ -4,10 +4,17 @@
 """
 
 from afsdk_wrapper.core.conversion import (
+    boundary_type_af_value,
+    calculation_basis_af_value,
     datetime_from_utc_seconds,
     interval_seconds,
     pi_value_from_parts,
     pi_values_from_parts,
+    point_type_from_af_value,
+    retrieval_mode_af_value,
+    summary_type_from_af_value,
+    summary_types_af_value,
+    timestamp_calculation_af_value,
     utc_seconds,
 )
 from afsdk_wrapper.core.errors import AfsdkWrapperError, InvalidArgumentError
@@ -65,6 +72,13 @@ __all__ = [
     "TimestampCalculation",
     "ValueResult",
     "ValuesResult",
+    "boundary_type_af_value",
+    "calculation_basis_af_value",
+    "point_type_from_af_value",
+    "retrieval_mode_af_value",
+    "summary_type_from_af_value",
+    "summary_types_af_value",
+    "timestamp_calculation_af_value",
     "datetime_from_utc_seconds",
     "interval_seconds",
     "order_results",
