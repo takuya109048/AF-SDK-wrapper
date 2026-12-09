@@ -8,11 +8,13 @@ from afsdk_wrapper.core import (
     DigitalState,
     InvalidArgumentError,
     PIValue,
+    PointValues,
     Quality,
     datetime_from_utc_seconds,
     interval_seconds,
     pi_value_from_parts,
     pi_values_from_parts,
+    point_values_from_parts,
     utc_seconds,
 )
 
@@ -99,9 +101,49 @@ def test_pi_values_from_parts() -> None:
         PIValue(EPOCH + timedelta(seconds=1), "text", Quality.QUESTIONABLE),
     )
     assert type(values[0].value) is bool
+    # list 以外の列（tuple）でも同じ結果を返す
+    assert pi_values_from_parts((0.0, 1.0), (1.5, 2), (192, 0)) == (
+        PIValue(EPOCH, 1.5),
+        PIValue(EPOCH + timedelta(seconds=1), 2, Quality.BAD),
+    )
     assert pi_values_from_parts([], [], []) == ()
     with pytest.raises(InvalidArgumentError, match="same length"):
         pi_values_from_parts([0.0], [], [192])
+    with pytest.raises(InvalidArgumentError, match="same length"):
+        pi_values_from_parts((0.0,), (), (192,))
+
+
+def test_point_values_from_parts() -> None:
+    result = point_values_from_parts("Plant.Flow", [0.0, 1.0], [1.5, 2], [192, 64])
+    assert result == PointValues(
+        "Plant.Flow",
+        (
+            PIValue(EPOCH, 1.5),
+            PIValue(EPOCH + timedelta(seconds=1), 2, Quality.QUESTIONABLE),
+        ),
+    )
+    assert point_values_from_parts("Plant.Flow", [], [], []) == PointValues("Plant.Flow", ())
+    with pytest.raises(InvalidArgumentError, match="same length"):
+        point_values_from_parts("Plant.Flow", [0.0], [], [192])
+    with pytest.raises(InvalidArgumentError, match="out of range"):
+        point_values_from_parts("Plant.Flow", [253_402_300_800.0], [1.0], [192])
+    with pytest.raises(TypeError):
+        point_values_from_parts("Plant.Flow", [0.0], [None], [192])  # type: ignore[list-item]
+
+
+def test_pi_value_accepts_primitive_subclasses() -> None:
+    class SubFloat(float):
+        pass
+
+    class SubInt(int):
+        pass
+
+    class SubStr(str):
+        pass
+
+    assert pi_value_from_parts(0.0, SubFloat(1.5), 192).value == 1.5
+    assert pi_value_from_parts(0.0, SubInt(3), 192).value == 3
+    assert pi_value_from_parts(0.0, SubStr("ok"), 192).value == "ok"
 
 
 @pytest.mark.parametrize(

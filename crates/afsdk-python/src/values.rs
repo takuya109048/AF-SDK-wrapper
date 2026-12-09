@@ -142,28 +142,45 @@ pub(crate) fn utc_datetime(py: Python<'_>, micros: i64) -> PyResult<Bound<'_, Py
 }
 
 /// `PIValue.value` が取りうる値（`afsdk_core::PIValueData` と同じ構成）。
+///
+/// 頻出する数値型（`Float` / `Int` / `Bool`）で `PIValue` 全体のサイズを小さく保つため、
+/// `String` と `DigitalState` は `Box` に収める。
 #[derive(Debug, Clone, PartialEq)]
 pub enum PIValueData {
     Float(f64),
     Int(i64),
-    String(String),
+    String(Box<str>),
     Bool(bool),
-    DigitalState(DigitalState),
+    DigitalState(Box<DigitalState>),
 }
 
 impl PIValueData {
-    /// Python の値から変換する（`bool` は `int` より先に判定する）。
+    /// Python の値から変換する（最頻出の `float` 等は exact 判定を先に行い、サブクラスは `bool` を `int` より先に判定する）。
     pub(crate) fn extract(value: &Bound<'_, PyAny>) -> PyResult<Self> {
-        if value.is_instance_of::<PyBool>() {
+        if value.is_exact_instance_of::<PyFloat>() {
+            Ok(PIValueData::Float(value.extract()?))
+        } else if value.is_exact_instance_of::<PyInt>() {
+            Ok(PIValueData::Int(value.extract()?))
+        } else if value.is_exact_instance_of::<PyString>() {
+            Ok(PIValueData::String(
+                value.extract::<String>()?.into_boxed_str(),
+            ))
+        } else if value.is_exact_instance_of::<PyBool>() {
+            Ok(PIValueData::Bool(value.extract()?))
+        } else if let Ok(state) = value.cast_exact::<DigitalState>() {
+            Ok(PIValueData::DigitalState(Box::new(state.get().clone())))
+        } else if value.is_instance_of::<PyBool>() {
             Ok(PIValueData::Bool(value.extract()?))
         } else if value.is_instance_of::<PyInt>() {
             Ok(PIValueData::Int(value.extract()?))
         } else if value.is_instance_of::<PyFloat>() {
             Ok(PIValueData::Float(value.extract()?))
         } else if value.is_instance_of::<PyString>() {
-            Ok(PIValueData::String(value.extract()?))
+            Ok(PIValueData::String(
+                value.extract::<String>()?.into_boxed_str(),
+            ))
         } else if let Ok(state) = value.cast::<DigitalState>() {
-            Ok(PIValueData::DigitalState(state.get().clone()))
+            Ok(PIValueData::DigitalState(Box::new(state.get().clone())))
         } else {
             Err(PyTypeError::new_err(format!(
                 "value must be float, int, str, bool or DigitalState, not {}",
@@ -176,9 +193,9 @@ impl PIValueData {
         Ok(match self {
             PIValueData::Float(value) => value.into_pyobject(py)?.into_any(),
             PIValueData::Int(value) => value.into_pyobject(py)?.into_any(),
-            PIValueData::String(value) => value.as_str().into_pyobject(py)?.into_any(),
+            PIValueData::String(value) => value.as_ref().into_pyobject(py)?.into_any(),
             PIValueData::Bool(value) => value.into_pyobject(py)?.to_owned().into_any(),
-            PIValueData::DigitalState(state) => Bound::new(py, state.clone())?.into_any(),
+            PIValueData::DigitalState(state) => Bound::new(py, (**state).clone())?.into_any(),
         })
     }
 }
@@ -241,14 +258,14 @@ impl PIValue {
 
 impl PIValue {
     /// マイクロ秒・値・状態のフラグから作る。時刻が `datetime` の範囲外なら `OverflowError`
-    /// （`datetime` は最初に参照したときに作る）。
+    /// （`datetime` は最初に参照したときに作るため、ここでは暦分解せず範囲だけを検査する）。
     pub(crate) fn from_parts(
         micros: i64,
         value: PIValueData,
         flags: afsdk_core::StatusFlags,
     ) -> PyResult<Self> {
         afsdk_core::UtcTimestamp::from_micros(micros)
-            .to_civil()
+            .check_civil_range()
             .map_err(|error| PyOverflowError::new_err(error.to_string()))?;
         Ok(PIValue {
             micros,
@@ -448,6 +465,17 @@ pub struct PointValues {
 }
 
 impl PointValues {
+    /// すべての要素が `PIValue` と保証されたタプルから直接作る（再検証を省く）。
+    pub(crate) fn from_checked_tuple(
+        point_name: Bound<'_, PyString>,
+        values: Bound<'_, PyTuple>,
+    ) -> Self {
+        PointValues {
+            point_name: point_name.unbind(),
+            values: values.unbind(),
+        }
+    }
+
     fn fields<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyTuple>> {
         PyTuple::new(
             py,
