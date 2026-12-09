@@ -4,6 +4,7 @@
 
 mod enums;
 mod records;
+mod values;
 
 use afsdk_core::{CoreError, HasPointName, PointError};
 use pyo3::exceptions::PyValueError;
@@ -67,6 +68,7 @@ fn order_result_indices(requested: Vec<String>, result_names: Vec<String>) -> Ve
 fn _rust(m: &Bound<'_, PyModule>) -> PyResult<()> {
     enums::register(m)?;
     records::register(m)?;
+    values::register(m)?;
     m.add_function(wrap_pyfunction!(quality_from_status, m)?)?;
     m.add_function(wrap_pyfunction!(order_result_indices, m)?)?;
     Ok(())

@@ -4,7 +4,8 @@
 （crates/afsdk-python/README.md）。
 """
 
-from collections.abc import Sequence
+from collections.abc import Iterable, Mapping, Sequence
+from datetime import datetime
 from typing import ClassVar, final
 
 @final
@@ -227,6 +228,81 @@ class PointError:
     def kind(self) -> PointErrorKind: ...
     @property
     def message(self) -> str: ...
+
+@final
+class PIValue:
+    """時系列の 1 値。timestamp はタイムゾーン付きの UTC。"""
+
+    __match_args__: ClassVar[tuple[str, ...]]
+
+    def __init__(
+        self,
+        timestamp: datetime,
+        value: float | int | str | bool | DigitalState,
+        quality: Quality = ...,
+        substituted: bool = ...,
+        annotated: bool = ...,
+    ) -> None: ...
+    @property
+    def timestamp(self) -> datetime: ...
+    @property
+    def value(self) -> float | int | str | bool | DigitalState: ...
+    @property
+    def quality(self) -> Quality: ...
+    @property
+    def substituted(self) -> bool: ...
+    @property
+    def annotated(self) -> bool: ...
+
+@final
+class PointValue:
+    """1 つの PI Point の単一値。"""
+
+    __match_args__: ClassVar[tuple[str, ...]]
+
+    def __init__(self, point_name: str, value: PIValue) -> None: ...
+    @property
+    def point_name(self) -> str: ...
+    @property
+    def value(self) -> PIValue: ...
+
+@final
+class PointValues:
+    """1 つの PI Point の値の列。"""
+
+    __match_args__: ClassVar[tuple[str, ...]]
+
+    def __init__(self, point_name: str, values: Iterable[PIValue]) -> None: ...
+    @property
+    def point_name(self) -> str: ...
+    @property
+    def values(self) -> tuple[PIValue, ...]: ...
+
+@final
+class PointSummaries:
+    """1 つの PI Point のサマリー。summaries は種別ごとの値の列。"""
+
+    __match_args__: ClassVar[tuple[str, ...]]
+
+    def __init__(
+        self, point_name: str, summaries: Mapping[SummaryType, tuple[PIValue, ...]]
+    ) -> None: ...
+    @property
+    def point_name(self) -> str: ...
+    @property
+    def summaries(self) -> Mapping[SummaryType, tuple[PIValue, ...]]: ...
+
+@final
+class AttributeValue:
+    """AF の属性の値。値が null の属性では value が None。"""
+
+    __match_args__: ClassVar[tuple[str, ...]]
+
+    def __init__(self, attribute_path: str, value: PIValue | None) -> None: ...
+    @property
+    def attribute_path(self) -> str: ...
+    @property
+    def value(self) -> PIValue | None: ...
 
 def quality_from_status(status: int) -> StatusFlags: ...
 def order_result_indices(
