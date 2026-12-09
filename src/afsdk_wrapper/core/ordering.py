@@ -23,8 +23,4 @@ def order_results[T: (PointValue, PointValues, PointSummaries)](
 
     照合・並べ替え・NOT_FOUND 生成は Rust クレート `afsdk-core` に委譲する。
     """
-    plan = _rust.order_result_indices(list(requested), [result.point_name for result in results])
-    ordered: list[T | PointError] = []
-    for entry in plan:
-        ordered.append(results[entry] if isinstance(entry, int) else entry)
-    return tuple(ordered)
+    return _rust.order_results(requested, results)

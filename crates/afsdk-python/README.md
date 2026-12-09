@@ -6,7 +6,7 @@
 
 - ドメインロジックを持たず、型変換・エラー変換と `afsdk-core` への委譲のみを行う
 - `afsdk_wrapper._rust` は内部モジュールとし、利用者は引き続き `afsdk_wrapper.core` の公開 API を使う
-- `order_result_indices` はタグ名の照合・並べ替え・`NOT_FOUND` 生成を `afsdk_core::order_results` に委譲し、一致した要素は元の列のインデックスで返す（FFI をまたぐ `PIValue` の複製を避け、重複要求時のオブジェクト同一性を維持するため）
+- `order_results` / `order_result_indices` はタグ名の照合・並べ替え・`NOT_FOUND` 生成を `afsdk_core::order_result_indices` に委譲する（FFI をまたぐ `PIValue` の複製を避け、重複要求時のオブジェクト同一性を維持する）
 - `pyo3/extension-module` 機能は `pyproject.toml` の `[tool.maturin]` から有効化する（既定では無効にし、リポジトリルートでの `cargo test` / `cargo clippy --all-targets` がリンクエラーなく通るようにする）
 
 ## 公開するクラス（列挙型）
@@ -48,12 +48,12 @@ Python の `@dataclass(frozen=True)` と同じように使える。
 
 - `PIValue` は時刻を UNIX エポックからのマイクロ秒、値を `afsdk_core::PIValueData` と同じ列挙（`float` / `int` / `str` / `bool` / `DigitalState`）で保持する。abi3 では PyO3 の `datetime` の API が使えないため、Python の `datetime` / `timedelta` を呼び出して変換する
   - マイクロ秒から `datetime` を作るときは、`afsdk_core` の `UtcTimestamp::to_civil` で暦の日時に分解し、`datetime(年, 月, 日, 時, 分, 秒, マイクロ秒, timezone.utc)` を 1 回呼び出す（エポックに `timedelta` を足すより Python の呼び出しが少ない）
-  - AF SDK の値から作る `PIValue`（`pi_value_from_parts` / `pi_values_from_parts`）は、時刻の `datetime` を最初に `timestamp` を参照したとき（`==`・`hash`・repr を含む）に作って保持する。`timestamp` を参照しない処理で `datetime` を作らないため。範囲は作るときに検査し、2 回目以降の参照は同じオブジェクトを返す
+  - AF SDK の値から作る `PIValue`（`pi_value_from_parts` / `pi_values_from_parts`）は、時刻の `datetime` を最初に `timestamp` を参照したとき（`hash`・repr を含む）に作って保持する。`timestamp` を参照しない処理や `==` の比較で `datetime` を作らないため。範囲は作るときに検査し、2 回目以降の参照は同じオブジェクトを返す
   - `timestamp` はタイムゾーン付きの UTC の `datetime`。オフセットが 0 の別のタイムゾーンは `timezone.utc` にそろえる。タイムゾーンがない、またはオフセットが 0 でなければ `InvalidArgumentError`、`datetime` でなければ `TypeError`
   - `datetime` / `timedelta` からマイクロ秒を求めるときは、エポックとの差を `timedelta(microseconds=1)` で切り捨て除算して 1 回で求める（`days` などの属性を 1 つずつ取り出さない）。タイムゾーンが `timezone.utc` の `datetime` は、オフセットの確認と作り直しを省く。長さ 0 と 1 µs の `timedelta` は最初に作って使い回す
   - 値が上記の型でなければ `TypeError`（`bool` は `int` より先に判定し、型を保つ）
 - 値を含む型は、中身（`PIValue`、値のタプル、サマリーの対応表）を Python のオブジェクトへの参照で保持する。取り出すたびに全件を作り直す複製を避け、同一性（`values.values[0] is first`）も保つため。`PointValues` はタプル以外の列も受け付けてタプルにし、要素が `PIValue` でなければ `TypeError`。`PointSummaries` は受け取った対応表をそのまま保持し、キーが `SummaryType`・値が `PIValue` のタプルでなければ `TypeError`
-- `==` / `hash` / repr は、dataclass と同じくフィールドの Python のオブジェクトで行う（`PIValue(t, 1) == PIValue(t, 1.0)` など Python の規則に従う）。`PIValue` は時刻が異なれば Python のオブジェクトを作らずに偽とする
+- `==` / `hash` / repr は、dataclass と同じく Python の規則に従う（`PIValue(t, 1) == PIValue(t, 1.0)` など）。`PIValue` の `==` はマイクロ秒・品質・フラグ・値を Rust 側で直接比較し、`datetime` やタプルを作らない
 - `PIValue` の生成（UTC の `datetime` から）は 1 件あたり約 0.34 µs（v0.3.0 は約 0.64 µs、v0.1.0 の Python の dataclass は約 1.3 µs）。値の参照は約 0.03 µs（dataclass は約 0.04 µs）（Linux・Python 3.13 で比べた値）
 
 ## 公開する内部関数（`afsdk_wrapper._rust`）
@@ -67,7 +67,8 @@ Python の `@dataclass(frozen=True)` と同じように使える。
 | `point_type_from_af_value` / `summary_type_from_af_value` / `summary_types_af_value` / `calculation_basis_af_value` / `timestamp_calculation_af_value` / `boundary_type_af_value` / `retrieval_mode_af_value` | `afsdk_wrapper.core` から公開する、列挙型と AF SDK の列挙型の値の対応（仕様は [core の README](../../src/afsdk_wrapper/core/README.md) の「純粋関数」）。`afsdk_core` の `af_codes` に委譲し、`CoreError::InvalidArgument` は core の `InvalidArgumentError` にする（`src/conversions.rs`） |
 | `point_summaries_from_parts` | `afsdk_core::summary_types_from_af_values` でキーを変換し、`PointSummaries` を作る（`src/conversions.rs`） |
 | `check_positive` / `parse_element_path` / `parse_attribute_path` / `parse_asset_path` | `afsdk_core::validation` に委譲し、`CoreError::InvalidArgument` は core の `InvalidArgumentError` にする（`src/checks.rs`） |
-| `order_result_indices(requested: Sequence[str], result_names: Sequence[str]) -> list[int \| PointError]` | `afsdk_core::order_results` で照合・並べ替えを行い、一致した場合は `result_names` のインデックス（`int`）、存在しない場合は `PointError`（`kind=NOT_FOUND`）を返す |
+| `order_results(requested: Sequence[str], results: Sequence[T \| PointError]) -> tuple[T \| PointError, ...]` | `afsdk_core::order_result_indices` で照合・並べ替えを行い、元のオブジェクトまたは `PointError`（`kind=NOT_FOUND`）のタプルを返す |
+| `order_result_indices(requested: Sequence[str], result_names: Sequence[str]) -> list[int \| PointError]` | `afsdk_core::order_result_indices` で照合・並べ替えを行い、一致した場合は `result_names` のインデックス（`int`）、存在しない場合は `PointError`（`kind=NOT_FOUND`）を返す |
 
 ## ビルド・検証
 

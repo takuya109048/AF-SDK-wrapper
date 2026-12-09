@@ -1,5 +1,6 @@
 """PyO3 拡張モジュール `afsdk_wrapper._rust` 経由の Rust 連携テスト。"""
 
+import math
 from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 
@@ -27,7 +28,10 @@ from afsdk_wrapper.core import (
     StatusFlags,
     SummaryType,
     TimestampCalculation,
+    interval_seconds,
+    pi_value_from_parts,
     quality_from_status,
+    utc_seconds,
 )
 
 
@@ -178,10 +182,39 @@ def test_pi_value_behaves_like_frozen_dataclass() -> None:
 def test_pi_value_equality_follows_python_rules() -> None:
     # dataclass と同じく、フィールドを Python の == で比べる（1 == 1.0 == True）
     assert PIValue(T0, 1) == PIValue(T0, 1.0) == PIValue(T0, True)
+    assert PIValue(T0, 0) == PIValue(T0, -0.0) == PIValue(T0, False)
     assert hash(PIValue(T0, 1)) == hash(PIValue(T0, 1.0))
     assert PIValue(T0, "1") != PIValue(T0, 1)
+    # 53bit を超える整数と float の境界でも Python の int == float と一致する
+    assert PIValue(T0, 1 << 53) == PIValue(T0, float(1 << 53))
+    assert PIValue(T0, (1 << 53) + 1) != PIValue(T0, float(1 << 53))
+    assert PIValue(T0, -(1 << 63)) == PIValue(T0, float(-(1 << 63)))
+    assert PIValue(T0, (1 << 63) - 1) != PIValue(T0, float(1 << 63))
+    assert PIValue(T0, math.nan) != PIValue(T0, math.nan)
+    assert PIValue(T0, math.inf) == PIValue(T0, math.inf)
+    assert PIValue(T0, 0) != PIValue(T0, math.inf)
+    assert PIValue(T0, 1, substituted=True) != PIValue(T0, 1, substituted=False)
+    assert PIValue(T0, 1, annotated=True) != PIValue(T0, 1, annotated=False)
+    # from_parts で作った遅延 timestamp の比較でも一致する
+    s0 = utc_seconds(T0)
+    assert pi_value_from_parts(s0, 1.0, 192) == pi_value_from_parts(s0, 1, 192)
+    assert pi_value_from_parts(s0, 1.0, 192) != pi_value_from_parts(s0, 2.0, 192)
     state = DigitalState("No Data", 248)
     assert PIValue(T0, state, Quality.BAD) == PIValue(T0, DigitalState("No Data", 248), Quality.BAD)
+
+
+def test_datetime_and_timedelta_subclasses_are_accepted() -> None:
+    class SubDateTime(datetime):
+        pass
+
+    class SubTimeDelta(timedelta):
+        pass
+
+    dt = SubDateTime(2026, 1, 1, tzinfo=UTC)
+    td = SubTimeDelta(seconds=10)
+    assert PIValue(dt, 1.0).timestamp == T0
+    assert utc_seconds(dt) == utc_seconds(T0)
+    assert interval_seconds(td) == 10.0
 
 
 def test_pi_value_keeps_value_types() -> None:
