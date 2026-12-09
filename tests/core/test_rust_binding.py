@@ -1,5 +1,6 @@
 """PyO3 拡張モジュール `afsdk_wrapper._rust` 経由の Rust 連携テスト。"""
 
+from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -7,15 +8,20 @@ import pytest
 from afsdk_wrapper import _rust
 from afsdk_wrapper.core import (
     AttributeInfo,
+    AttributeValue,
     BoundaryType,
     CalculationBasis,
     DigitalState,
     ElementInfo,
     InvalidArgumentError,
+    PIValue,
     PointError,
     PointErrorKind,
     PointInfo,
+    PointSummaries,
     PointType,
+    PointValue,
+    PointValues,
     Quality,
     RetrievalMode,
     StatusFlags,
@@ -138,3 +144,85 @@ def test_records_reject_wrong_field_types() -> None:
         DigitalState(246, "I/O Timeout")  # type: ignore[arg-type]
     with pytest.raises(TypeError):
         PointInfo("A", "int32", False)  # type: ignore[arg-type]
+
+
+VALUE_TYPES = (PIValue, PointValue, PointValues, PointSummaries, AttributeValue)
+T0 = datetime(2026, 1, 1, tzinfo=UTC)
+
+
+@pytest.mark.parametrize("value_type", VALUE_TYPES)
+def test_value_types_are_rust_classes(value_type: type) -> None:
+    assert value_type.__module__ == "afsdk_wrapper.core"
+    assert _rust.__dict__[value_type.__name__] is value_type
+
+
+def test_pi_value_behaves_like_frozen_dataclass() -> None:
+    value = PIValue(T0, 1.5)
+    assert (value.timestamp, value.value, value.quality) == (T0, 1.5, Quality.GOOD)
+    assert (value.substituted, value.annotated) == (False, False)
+    assert value == PIValue(timestamp=T0, value=1.5, quality=Quality.GOOD)
+    assert value != PIValue(T0, 1.5, Quality.BAD)
+    assert value != PIValue(T0 + timedelta(microseconds=1), 1.5)
+    assert value != (T0, 1.5)
+    assert repr(value) == (
+        "PIValue(timestamp=datetime.datetime(2026, 1, 1, 0, 0, tzinfo=datetime.timezone.utc), "
+        "value=1.5, quality=<Quality.GOOD: 'good'>, substituted=False, annotated=False)"
+    )
+    with pytest.raises(AttributeError):
+        value.value = 2.0  # type: ignore[misc]
+    match value:
+        case PIValue(timestamp, number):
+            assert (timestamp, number) == (T0, 1.5)
+
+
+def test_pi_value_equality_follows_python_rules() -> None:
+    # dataclass と同じく、フィールドを Python の == で比べる（1 == 1.0 == True）
+    assert PIValue(T0, 1) == PIValue(T0, 1.0) == PIValue(T0, True)
+    assert hash(PIValue(T0, 1)) == hash(PIValue(T0, 1.0))
+    assert PIValue(T0, "1") != PIValue(T0, 1)
+    state = DigitalState("No Data", 248)
+    assert PIValue(T0, state, Quality.BAD) == PIValue(T0, DigitalState("No Data", 248), Quality.BAD)
+
+
+def test_pi_value_keeps_value_types() -> None:
+    for raw in (True, 3, 2.5, "text", DigitalState("Running", 1)):
+        assert type(PIValue(T0, raw).value) is type(raw)
+    with pytest.raises(TypeError):
+        PIValue(T0, None)  # type: ignore[arg-type]
+    with pytest.raises(TypeError):
+        PIValue(T0, [1])  # type: ignore[arg-type]
+
+
+def test_pi_value_timestamp_is_normalized_to_utc() -> None:
+    zero_offset = datetime(2026, 1, 1, tzinfo=timezone(timedelta(0)))
+    value = PIValue(zero_offset, 1)
+    assert value.timestamp == T0
+    assert value.timestamp.tzinfo is UTC
+    before_epoch = datetime(1960, 1, 1, 12, 30, 15, 123456, tzinfo=UTC)
+    assert PIValue(before_epoch, 1).timestamp == before_epoch
+    with pytest.raises(TypeError):
+        PIValue("2026-01-01T00:00:00Z", 1)  # type: ignore[arg-type]
+    with pytest.raises(InvalidArgumentError):
+        PIValue(datetime(2026, 1, 1), 1)
+
+
+def test_containers_keep_their_contents() -> None:
+    first, second = PIValue(T0, 1.0), PIValue(T0 + timedelta(hours=1), 2.0)
+    values = PointValues("A", [first, second])
+    assert values.values == (first, second)
+    assert values.values[0] is first
+    assert values == PointValues(point_name="A", values=(first, second))
+    assert hash(values) == hash(PointValues("A", (first, second)))
+    assert repr(PointValue("A", first)) == f"PointValue(point_name='A', value={first!r})"
+    with pytest.raises(TypeError):
+        PointValues("A", (1.0,))  # type: ignore[arg-type]
+    summaries = {SummaryType.TOTAL: (first,)}
+    result = PointSummaries("A", summaries)
+    assert result.summaries is summaries
+    assert result == PointSummaries("A", {SummaryType.TOTAL: (first,)})
+    with pytest.raises(TypeError):
+        PointSummaries("A", {"total": (first,)})  # type: ignore[dict-item]
+    with pytest.raises(TypeError):
+        PointSummaries("A", {SummaryType.TOTAL: [first]})  # type: ignore[dict-item]
+    assert AttributeValue("\\\\S\\D\\E|A", None).value is None
+    assert AttributeValue("p", first) == AttributeValue("p", PIValue(T0, 1.0))

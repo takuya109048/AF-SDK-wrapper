@@ -42,6 +42,17 @@ Python の `@dataclass(frozen=True)` と同じように使える。
 - 生成時にフィールドの型を検査し、異なる型は `TypeError`（dataclass は検査しない）
 - `dataclasses.fields` / `replace` / `asdict` は使えない（`dataclasses.is_dataclass` は偽）
 
+## 公開するクラス（値を含むデータ型）
+
+`PIValue` とそれを含む型（`PointValue`、`PointValues`、`PointSummaries`、`AttributeValue`）を PyO3 のクラスとして公開する（`src/values.rs`）。使い方は上記のデータ型と同じく `@dataclass(frozen=True)` と互換。
+
+- `PIValue` は時刻を UNIX エポックからのマイクロ秒、値を `afsdk_core::PIValueData` と同じ列挙（`float` / `int` / `str` / `bool` / `DigitalState`）で保持する。abi3 では PyO3 の `datetime` の API が使えないため、Python の `datetime` / `timedelta` を呼び出して変換する
+  - `timestamp` はタイムゾーン付きの UTC の `datetime`。オフセットが 0 の別のタイムゾーンは `timezone.utc` にそろえる。タイムゾーンがない、またはオフセットが 0 でなければ `InvalidArgumentError`、`datetime` でなければ `TypeError`
+  - 値が上記の型でなければ `TypeError`（`bool` は `int` より先に判定し、型を保つ）
+- 値を含む型は、中身（`PIValue`、値のタプル、サマリーの対応表）を Python のオブジェクトへの参照で保持する。取り出すたびに全件を作り直す複製を避け、同一性（`values.values[0] is first`）も保つため。`PointValues` はタプル以外の列も受け付けてタプルにし、要素が `PIValue` でなければ `TypeError`。`PointSummaries` は受け取った対応表をそのまま保持し、キーが `SummaryType`・値が `PIValue` のタプルでなければ `TypeError`
+- `==` / `hash` / repr は、dataclass と同じくフィールドの Python のオブジェクトで行う（`PIValue(t, 1) == PIValue(t, 1.0)` など Python の規則に従う）。`PIValue` は時刻が異なれば Python のオブジェクトを作らずに偽とする
+- 生成と値の参照の速さは、Python の dataclass とほぼ同じ（1 件あたり約 1 µs と約 0.04 µs）
+
 ## 公開する内部関数（`afsdk_wrapper._rust`）
 
 型定義は [src/afsdk_wrapper/_rust.pyi](../../src/afsdk_wrapper/_rust.pyi) に置く。

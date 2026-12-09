@@ -5,7 +5,7 @@ AF SDK に依存しない、ラッパーのデータ型と純粋関数。Rust �
 ## 方針
 
 - I/O・外部依存を持たない。`adapters` を import しない（層間の受け渡しは本ディレクトリのデータ型だけで行う）
-- データ型は不変とし、Rust の `struct` / `enum` に 1 対 1 で対応させる。Rust へ移行済みの型は `afsdk_wrapper._rust` の PyO3 クラス（`Enum`・`@dataclass(frozen=True)` と同じように使える）、未移行の型は `@dataclass(frozen=True)`
+- データ型は不変とし、Rust の `struct` / `enum` に 1 対 1 で対応させる。すべて `afsdk_wrapper._rust` の PyO3 クラスで、`Enum`・`@dataclass(frozen=True)` と同じように使える（違いは [crates/afsdk-python/README.md](../../../crates/afsdk-python/README.md)）
 - 時刻はすべてタイムゾーン付きの UTC の `datetime`。現地時刻への変換は利用者側で行う
 - 失敗しうる結果は、成功の型とエラーの型の `Union` で表し、Rust の `Result<T, E>` に対応づける
 
@@ -55,7 +55,7 @@ AF SDK に依存しない、ラッパーのデータ型と純粋関数。Rust �
 | 段階 | 対象 | 状況 |
 | --- | --- | --- |
 | 1 | `quality_from_status`、`order_results` | 済み（#26、#27） |
-| 2 | core のデータ型（`PIValue`、`PointValues`、`PointSummaries`、`PointError`、`ElementInfo` などと列挙型）を PyO3 のクラス（`#[pyclass(frozen)]`）にし、Python の dataclass・`Enum` を置き換える | 列挙型と、文字列・真偽値・列挙型だけを持つ型（`StatusFlags`、`DigitalState`、`PointInfo`、`ElementInfo`、`AttributeInfo`、`PointError`）は済み（`Enum`・dataclass との違いは [crates/afsdk-python/README.md](../../../crates/afsdk-python/README.md)）。`PIValue` とそれを含む型（`PointValue`、`PointValues`、`PointSummaries`、`AttributeValue`）は未着手 |
+| 2 | core のデータ型（列挙型、`StatusFlags`、`DigitalState`、`PointInfo`、`ElementInfo`、`AttributeInfo`、`PointError`、`PIValue`、`PointValue`、`PointValues`、`PointSummaries`、`AttributeValue`）を PyO3 のクラスにし、Python の `Enum`・dataclass を置き換える | 済み（#40、#41、本 PR）。`Enum`・dataclass との違いは [crates/afsdk-python/README.md](../../../crates/afsdk-python/README.md) |
 | 3 | adapters の .NET に触れない処理（`AFTime.UtcSeconds` からの時刻の変換と丸め、`PIPointType` などの列挙の対応表、`AFSummaryTypes` のビットの合成、`AFClient` のパスの検査、引数の検査、一括取得の結果の組み立て）を Rust の関数にし、adapters からは .NET のオブジェクトから取り出した値（数値・文字列など）だけを渡す | 未着手 |
 
 - 移行の各段階で、`tests/fixtures/` の言語非依存データと Python の仕様テストが変わらず通ることを確認する

@@ -1,0 +1,461 @@
+//! `PIValue` とそれを含む core のデータ型を Python に公開する PyO3 クラス。
+//!
+//! Python の `@dataclass(frozen=True)` と互換の使い方ができるようにする（`crates/afsdk-python/README.md`）。
+//! - `PIValue` は時刻を UTC からのマイクロ秒、値を `afsdk_core::PIValueData` と同じ列挙で保持する
+//!   （abi3 では PyO3 の datetime の API が使えないため、Python の `datetime` / `timedelta` を呼び出して変換する）
+//! - 値を含む型（`PointValue`・`PointValues`・`PointSummaries`・`AttributeValue`）は、中身を Python の
+//!   オブジェクトへの参照で保持する（取り出すたびに全件を作り直す複製を避け、同一性も保つため）
+//! - `==` / `hash` は Python の規則（`1 == 1.0` など）に合わせるため、フィールドの Python のオブジェクトで比べる
+
+use pyo3::exceptions::PyTypeError;
+use pyo3::prelude::*;
+use pyo3::sync::PyOnceLock;
+use pyo3::types::{PyBool, PyDict, PyFloat, PyInt, PyString, PyTuple};
+
+use crate::enums::{Quality, SummaryType};
+use crate::records::DigitalState;
+
+/// Python の `datetime` モジュールの参照（UNIX エポック・`timedelta`・`timezone.utc`）。
+struct DateTimeApi {
+    datetime: Py<PyAny>,
+    timedelta: Py<PyAny>,
+    utc: Py<PyAny>,
+    epoch: Py<PyAny>,
+}
+
+static DATETIME_API: PyOnceLock<DateTimeApi> = PyOnceLock::new();
+
+fn datetime_api(py: Python<'_>) -> PyResult<&DateTimeApi> {
+    DATETIME_API.get_or_try_init(py, || {
+        let module = py.import("datetime")?;
+        let datetime = module.getattr("datetime")?;
+        let utc = module.getattr("timezone")?.getattr("utc")?;
+        let epoch = datetime.call1((1970, 1, 1, 0, 0, 0, 0, &utc))?;
+        Ok::<_, PyErr>(DateTimeApi {
+            datetime: datetime.unbind(),
+            timedelta: module.getattr("timedelta")?.unbind(),
+            utc: utc.unbind(),
+            epoch: epoch.unbind(),
+        })
+    })
+}
+
+/// core の `InvalidArgumentError`（Python で定義したドメイン例外）を作る。
+fn invalid_argument(py: Python<'_>, message: &str) -> PyErr {
+    match py
+        .import("afsdk_wrapper.core.errors")
+        .and_then(|module| module.getattr("InvalidArgumentError"))
+    {
+        Ok(class) => PyErr::from_value(match class.call1((message,)) {
+            Ok(error) => error,
+            Err(error) => return error,
+        }),
+        Err(error) => error,
+    }
+}
+
+/// タイムゾーン付きの UTC の `datetime` を、UNIX エポックからのマイクロ秒と UTC の `datetime` にする。
+fn utc_timestamp<'py>(timestamp: &Bound<'py, PyAny>) -> PyResult<(i64, Bound<'py, PyAny>)> {
+    let py = timestamp.py();
+    let api = datetime_api(py)?;
+    if !timestamp.is_instance(api.datetime.bind(py))? {
+        return Err(PyTypeError::new_err("timestamp must be a datetime"));
+    }
+    let zero = api.timedelta.bind(py).call0()?;
+    let offset = timestamp.call_method0("utcoffset")?;
+    if timestamp.getattr("tzinfo")?.is_none() || !offset.eq(&zero)? {
+        return Err(invalid_argument(
+            py,
+            "timestamp must be a timezone-aware UTC datetime",
+        ));
+    }
+    let delta = timestamp.sub(api.epoch.bind(py))?;
+    let days: i64 = delta.getattr("days")?.extract()?;
+    let seconds: i64 = delta.getattr("seconds")?.extract()?;
+    let microseconds: i64 = delta.getattr("microseconds")?.extract()?;
+    let micros = (days * 86_400 + seconds) * 1_000_000 + microseconds;
+    let normalized = if timestamp.getattr("tzinfo")?.is(api.utc.bind(py)) {
+        timestamp.clone()
+    } else {
+        utc_datetime(py, micros)?
+    };
+    Ok((micros, normalized))
+}
+
+/// UNIX エポックからのマイクロ秒を UTC の `datetime` にする。
+fn utc_datetime(py: Python<'_>, micros: i64) -> PyResult<Bound<'_, PyAny>> {
+    let api = datetime_api(py)?;
+    let kwargs = PyDict::new(py);
+    kwargs.set_item("microseconds", micros)?;
+    let delta = api.timedelta.bind(py).call((), Some(&kwargs))?;
+    api.epoch.bind(py).add(delta)
+}
+
+/// `PIValue.value` が取りうる値（`afsdk_core::PIValueData` と同じ構成）。
+#[derive(Debug, Clone, PartialEq)]
+pub enum PIValueData {
+    Float(f64),
+    Int(i64),
+    String(String),
+    Bool(bool),
+    DigitalState(DigitalState),
+}
+
+impl PIValueData {
+    /// Python の値から変換する（`bool` は `int` より先に判定する）。
+    fn extract(value: &Bound<'_, PyAny>) -> PyResult<Self> {
+        if value.is_instance_of::<PyBool>() {
+            Ok(PIValueData::Bool(value.extract()?))
+        } else if value.is_instance_of::<PyInt>() {
+            Ok(PIValueData::Int(value.extract()?))
+        } else if value.is_instance_of::<PyFloat>() {
+            Ok(PIValueData::Float(value.extract()?))
+        } else if value.is_instance_of::<PyString>() {
+            Ok(PIValueData::String(value.extract()?))
+        } else if let Ok(state) = value.cast::<DigitalState>() {
+            Ok(PIValueData::DigitalState(state.get().clone()))
+        } else {
+            Err(PyTypeError::new_err(format!(
+                "value must be float, int, str, bool or DigitalState, not {}",
+                value.get_type().name()?
+            )))
+        }
+    }
+
+    fn to_object<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        Ok(match self {
+            PIValueData::Float(value) => value.into_pyobject(py)?.into_any(),
+            PIValueData::Int(value) => value.into_pyobject(py)?.into_any(),
+            PIValueData::String(value) => value.as_str().into_pyobject(py)?.into_any(),
+            PIValueData::Bool(value) => value.into_pyobject(py)?.to_owned().into_any(),
+            PIValueData::DigitalState(state) => Bound::new(py, state.clone())?.into_any(),
+        })
+    }
+}
+
+/// `Name(field=repr(value), ...)` 形式の repr を作る。
+fn dataclass_repr(name: &str, fields: &[(&str, Bound<'_, PyAny>)]) -> PyResult<String> {
+    let parts = fields
+        .iter()
+        .map(|(field, value)| Ok(format!("{field}={}", value.repr()?)))
+        .collect::<PyResult<Vec<_>>>()?;
+    Ok(format!("{name}({})", parts.join(", ")))
+}
+
+/// 時系列の 1 値。`timestamp` はタイムゾーン付きの UTC。
+#[pyclass(frozen, module = "afsdk_wrapper.core")]
+pub struct PIValue {
+    micros: i64,
+    timestamp: Py<PyAny>,
+    value: PIValueData,
+    quality: Quality,
+    substituted: bool,
+    annotated: bool,
+}
+
+impl PIValue {
+    fn fields<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyTuple>> {
+        PyTuple::new(
+            py,
+            [
+                self.timestamp.bind(py).clone(),
+                self.value.to_object(py)?,
+                self.quality.into_pyobject(py)?.into_any(),
+                self.substituted.into_pyobject(py)?.to_owned().into_any(),
+                self.annotated.into_pyobject(py)?.to_owned().into_any(),
+            ],
+        )
+    }
+}
+
+#[pymethods]
+impl PIValue {
+    #[new]
+    #[pyo3(signature = (timestamp, value, quality = Quality::GOOD, substituted = false, annotated = false))]
+    fn py_new(
+        timestamp: &Bound<'_, PyAny>,
+        value: &Bound<'_, PyAny>,
+        quality: Quality,
+        substituted: bool,
+        annotated: bool,
+    ) -> PyResult<Self> {
+        let (micros, normalized) = utc_timestamp(timestamp)?;
+        Ok(PIValue {
+            micros,
+            timestamp: normalized.unbind(),
+            value: PIValueData::extract(value)?,
+            quality,
+            substituted,
+            annotated,
+        })
+    }
+
+    #[getter]
+    fn timestamp(&self, py: Python<'_>) -> Py<PyAny> {
+        self.timestamp.clone_ref(py)
+    }
+
+    #[getter]
+    fn value<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        self.value.to_object(py)
+    }
+
+    #[getter]
+    fn quality(&self) -> Quality {
+        self.quality
+    }
+
+    #[getter]
+    fn substituted(&self) -> bool {
+        self.substituted
+    }
+
+    #[getter]
+    fn annotated(&self) -> bool {
+        self.annotated
+    }
+
+    #[classattr]
+    fn __match_args__(py: Python<'_>) -> PyResult<Bound<'_, PyTuple>> {
+        PyTuple::new(
+            py,
+            ["timestamp", "value", "quality", "substituted", "annotated"],
+        )
+    }
+
+    fn __eq__(&self, other: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+        let py = other.py();
+        match other.cast::<PIValue>() {
+            Ok(other) => {
+                // 時刻（マイクロ秒）が異なれば Python のオブジェクトを作らずに偽とする
+                let equal = self.micros == other.get().micros
+                    && self.fields(py)?.eq(other.get().fields(py)?)?;
+                Ok(equal.into_pyobject(py)?.to_owned().into_any().unbind())
+            }
+            Err(_) => Ok(py.NotImplemented()),
+        }
+    }
+
+    fn __hash__(&self, py: Python<'_>) -> PyResult<isize> {
+        self.fields(py)?.hash()
+    }
+
+    fn __repr__(&self, py: Python<'_>) -> PyResult<String> {
+        let fields = self.fields(py)?;
+        let names = ["timestamp", "value", "quality", "substituted", "annotated"];
+        let pairs = names
+            .iter()
+            .zip(fields.iter())
+            .map(|(name, value)| (*name, value))
+            .collect::<Vec<_>>();
+        dataclass_repr("PIValue", &pairs)
+    }
+}
+
+/// フィールドの Python のオブジェクトのタプルで `==` / `hash` / repr を実装する値の型を定義する。
+macro_rules! py_value_record {
+    (
+        $name:ident { $($field:ident),+ $(,)? }
+        $($constructor:item)*
+    ) => {
+        #[pymethods]
+        impl $name {
+            $($constructor)*
+
+            #[classattr]
+            fn __match_args__(py: Python<'_>) -> PyResult<Bound<'_, PyTuple>> {
+                PyTuple::new(py, [$(stringify!($field)),+])
+            }
+
+            fn __eq__(&self, other: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+                let py = other.py();
+                match other.cast::<$name>() {
+                    Ok(other) => {
+                        let equal = self.fields(py)?.eq(other.get().fields(py)?)?;
+                        Ok(equal.into_pyobject(py)?.to_owned().into_any().unbind())
+                    }
+                    Err(_) => Ok(py.NotImplemented()),
+                }
+            }
+
+            fn __hash__(&self, py: Python<'_>) -> PyResult<isize> {
+                self.fields(py)?.hash()
+            }
+
+            fn __repr__(&self, py: Python<'_>) -> PyResult<String> {
+                let fields = self.fields(py)?;
+                let names = [$(stringify!($field)),+];
+                let pairs = names
+                    .iter()
+                    .zip(fields.iter())
+                    .map(|(name, value)| (*name, value))
+                    .collect::<Vec<_>>();
+                dataclass_repr(stringify!($name), &pairs)
+            }
+        }
+    };
+}
+
+/// 1 つの PI Point の単一値。
+#[pyclass(frozen, get_all, module = "afsdk_wrapper.core")]
+pub struct PointValue {
+    point_name: Py<PyString>,
+    value: Py<PIValue>,
+}
+
+impl PointValue {
+    fn fields<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyTuple>> {
+        PyTuple::new(
+            py,
+            [
+                self.point_name.bind(py).clone().into_any(),
+                self.value.bind(py).clone().into_any(),
+            ],
+        )
+    }
+}
+
+py_value_record! {
+    PointValue { point_name, value }
+
+    #[new]
+    fn py_new(point_name: Bound<'_, PyString>, value: Bound<'_, PIValue>) -> Self {
+        PointValue {
+            point_name: point_name.unbind(),
+            value: value.unbind(),
+        }
+    }
+}
+
+/// 要素がすべて `PIValue` のタプルにする（タプル以外の列も受け付け、タプルに変換する）。
+fn pi_value_tuple<'py>(values: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyTuple>> {
+    let tuple = match values.cast::<PyTuple>() {
+        Ok(tuple) => tuple.clone(),
+        Err(_) => PyTuple::new(
+            values.py(),
+            values.try_iter()?.collect::<PyResult<Vec<_>>>()?,
+        )?,
+    };
+    for item in tuple.iter() {
+        if item.cast::<PIValue>().is_err() {
+            return Err(PyTypeError::new_err(format!(
+                "values must be PIValue, not {}",
+                item.get_type().name()?
+            )));
+        }
+    }
+    Ok(tuple)
+}
+
+/// 1 つの PI Point の値の列。
+#[pyclass(frozen, get_all, module = "afsdk_wrapper.core")]
+pub struct PointValues {
+    point_name: Py<PyString>,
+    values: Py<PyTuple>,
+}
+
+impl PointValues {
+    fn fields<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyTuple>> {
+        PyTuple::new(
+            py,
+            [
+                self.point_name.bind(py).clone().into_any(),
+                self.values.bind(py).clone().into_any(),
+            ],
+        )
+    }
+}
+
+py_value_record! {
+    PointValues { point_name, values }
+
+    #[new]
+    fn py_new(point_name: Bound<'_, PyString>, values: &Bound<'_, PyAny>) -> PyResult<Self> {
+        Ok(PointValues {
+            point_name: point_name.unbind(),
+            values: pi_value_tuple(values)?.unbind(),
+        })
+    }
+}
+
+/// 1 つの PI Point のサマリー。`summaries` は種別ごとの値の列（受け取った対応表をそのまま保持する）。
+#[pyclass(frozen, get_all, module = "afsdk_wrapper.core")]
+pub struct PointSummaries {
+    point_name: Py<PyString>,
+    summaries: Py<PyAny>,
+}
+
+impl PointSummaries {
+    fn fields<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyTuple>> {
+        PyTuple::new(
+            py,
+            [
+                self.point_name.bind(py).clone().into_any(),
+                self.summaries.bind(py).clone(),
+            ],
+        )
+    }
+}
+
+py_value_record! {
+    PointSummaries { point_name, summaries }
+
+    #[new]
+    fn py_new(point_name: Bound<'_, PyString>, summaries: Bound<'_, PyAny>) -> PyResult<Self> {
+        for item in summaries.call_method0("items")?.try_iter()? {
+            let (key, values): (Bound<'_, PyAny>, Bound<'_, PyAny>) = item?.extract()?;
+            if key.cast::<SummaryType>().is_err() {
+                return Err(PyTypeError::new_err("summaries keys must be SummaryType"));
+            }
+            if values.cast::<PyTuple>().is_err() {
+                return Err(PyTypeError::new_err(
+                    "summaries values must be tuples of PIValue",
+                ));
+            }
+            pi_value_tuple(&values)?;
+        }
+        Ok(PointSummaries {
+            point_name: point_name.unbind(),
+            summaries: summaries.unbind(),
+        })
+    }
+}
+
+/// AF の属性の値。値が null の属性では `value` が `None`。
+#[pyclass(frozen, get_all, module = "afsdk_wrapper.core")]
+pub struct AttributeValue {
+    attribute_path: Py<PyString>,
+    value: Option<Py<PIValue>>,
+}
+
+impl AttributeValue {
+    fn fields<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyTuple>> {
+        let value = match &self.value {
+            Some(value) => value.bind(py).clone().into_any(),
+            None => py.None().into_bound(py),
+        };
+        PyTuple::new(py, [self.attribute_path.bind(py).clone().into_any(), value])
+    }
+}
+
+py_value_record! {
+    AttributeValue { attribute_path, value }
+
+    #[new]
+    fn py_new(attribute_path: Bound<'_, PyString>, value: Option<Bound<'_, PIValue>>) -> Self {
+        AttributeValue {
+            attribute_path: attribute_path.unbind(),
+            value: value.map(Bound::unbind),
+        }
+    }
+}
+
+/// 値の型のクラスをモジュールに登録する。
+pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    module.add_class::<PIValue>()?;
+    module.add_class::<PointValue>()?;
+    module.add_class::<PointValues>()?;
+    module.add_class::<PointSummaries>()?;
+    module.add_class::<AttributeValue>()?;
+    Ok(())
+}
