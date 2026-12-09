@@ -34,7 +34,7 @@ AGENTS.md（または CLAUDE.md）、README.md、docs/usage.md、src/afsdk_wrapp
 - 疑似 AF SDK の文書で確認できない挙動は暫定の独自仕様とし、fakes/afsdk/README.md の「未確定の事項」に書く。ラッパーは暫定仕様に依存しない
 - 機能追加は「疑似 AF SDK（README・実装・テスト）」と「adapters の公開 API」の 2 つの PR に分ける
 - filterExpression はラッパーで解釈せず AF SDK にそのまま渡す（#35）
-- PR の数を減らすため、docs/handoff.md の更新は作業の PR・リリースの準備の PR に含める（本 PR）
+- PR の数を減らすため、docs/handoff.md の更新は作業の PR・リリースの準備の PR に含める（#59）
 - AGENTS.md と CLAUDE.md は単独の本文として並存させ、片方を更新したらもう片方も同期する（#25）
 
 ## 次の作業の候補（未決定。ユーザーに確認する）
