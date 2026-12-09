@@ -1,22 +1,24 @@
 """ラッパーのデータ型（AF SDK に依存しない不変の値オブジェクト）。
 
-Rust の struct / enum に 1 対 1 で写像できる形にする（core/README.md の「データ型」）。
+列挙型は Rust（afsdk_wrapper._rust）の実装を公開する。dataclass は Rust の struct に
+1 対 1 で写像できる形にし、Rust へ順に移す（core/README.md の「Rust 移行」）。
 """
 
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from enum import Enum
 
+from afsdk_wrapper._rust import (
+    BoundaryType,
+    CalculationBasis,
+    PointErrorKind,
+    PointType,
+    Quality,
+    RetrievalMode,
+    SummaryType,
+    TimestampCalculation,
+)
 from afsdk_wrapper.core.errors import InvalidArgumentError
-
-
-class Quality(Enum):
-    """値の品質。"""
-
-    GOOD = "good"
-    QUESTIONABLE = "questionable"
-    BAD = "bad"
 
 
 @dataclass(frozen=True)
@@ -53,21 +55,6 @@ class PIValue:
     def __post_init__(self) -> None:
         if self.timestamp.tzinfo is None or self.timestamp.utcoffset() != timedelta(0):
             raise InvalidArgumentError("timestamp must be a timezone-aware UTC datetime")
-
-
-class PointType(Enum):
-    """PI Point のデータ型（AF SDK の PIPointType に対応）。"""
-
-    NULL = "null"
-    INT16 = "int16"
-    INT32 = "int32"
-    FLOAT16 = "float16"
-    FLOAT32 = "float32"
-    FLOAT64 = "float64"
-    DIGITAL = "digital"
-    TIMESTAMP = "timestamp"
-    STRING = "string"
-    BLOB = "blob"
 
 
 @dataclass(frozen=True)
@@ -127,33 +114,12 @@ class PointValues:
     values: tuple[PIValue, ...]
 
 
-class SummaryType(Enum):
-    """サマリーの種別。複数指定は frozenset[SummaryType] で表す。"""
-
-    TOTAL = "total"
-    AVERAGE = "average"
-    MINIMUM = "minimum"
-    MAXIMUM = "maximum"
-    RANGE = "range"
-    STD_DEV = "std_dev"
-    POPULATION_STD_DEV = "population_std_dev"
-    COUNT = "count"
-    PERCENT_GOOD = "percent_good"
-
-
 @dataclass(frozen=True)
 class PointSummaries:
     """1 つの PI Point のサマリー。summaries は種別ごとの値の列。"""
 
     point_name: str
     summaries: Mapping[SummaryType, tuple[PIValue, ...]]
-
-
-class PointErrorKind(Enum):
-    """PI Point 単位の失敗の種類。"""
-
-    NOT_FOUND = "not_found"
-    DATA_ERROR = "data_error"
 
 
 @dataclass(frozen=True)
@@ -175,40 +141,28 @@ SummariesResult = PointSummaries | PointError
 """サマリーの取得結果（Rust の Result<PointSummaries, PointError>）。"""
 
 
-class CalculationBasis(Enum):
-    """サマリーの計算方法（AF SDK の AFCalculationBasis に対応）。"""
-
-    TIME_WEIGHTED = "time_weighted"
-    EVENT_WEIGHTED = "event_weighted"
-    TIME_WEIGHTED_CONTINUOUS = "time_weighted_continuous"
-    TIME_WEIGHTED_DISCRETE = "time_weighted_discrete"
-    EVENT_WEIGHTED_EXCLUDE_MOST_RECENT_EVENT = "event_weighted_exclude_most_recent_event"
-    EVENT_WEIGHTED_EXCLUDE_EARLIEST_EVENT = "event_weighted_exclude_earliest_event"
-    EVENT_WEIGHTED_INCLUDE_BOTH_ENDS = "event_weighted_include_both_ends"
-
-
-class TimestampCalculation(Enum):
-    """サマリーのタイムスタンプの決め方（AF SDK の AFTimestampCalculation に対応）。"""
-
-    AUTO = "auto"
-    EARLIEST_TIME = "earliest_time"
-    MOST_RECENT_TIME = "most_recent_time"
-
-
-class BoundaryType(Enum):
-    """記録値の範囲の端の扱い（AF SDK の AFBoundaryType に対応）。"""
-
-    INSIDE = "inside"
-    OUTSIDE = "outside"
-    INTERPOLATED = "interpolated"
-
-
-class RetrievalMode(Enum):
-    """単一記録値の取得モード（AF SDK の AFRetrievalMode に対応）。"""
-
-    AUTO = "auto"
-    AT_OR_BEFORE = "at_or_before"
-    AT_OR_AFTER = "at_or_after"
-    EXACT = "exact"
-    BEFORE = "before"
-    AFTER = "after"
+__all__ = [
+    "AttributeInfo",
+    "AttributeValue",
+    "BoundaryType",
+    "CalculationBasis",
+    "DigitalState",
+    "ElementInfo",
+    "PIValue",
+    "PIValueData",
+    "PointError",
+    "PointErrorKind",
+    "PointInfo",
+    "PointSummaries",
+    "PointType",
+    "PointValue",
+    "PointValues",
+    "Quality",
+    "RetrievalMode",
+    "StatusFlags",
+    "SummariesResult",
+    "SummaryType",
+    "TimestampCalculation",
+    "ValueResult",
+    "ValuesResult",
+]

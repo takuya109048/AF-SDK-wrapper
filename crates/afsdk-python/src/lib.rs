@@ -2,24 +2,11 @@
 //!
 //! ドメインロジックは持たず、型・エラーの変換と `afsdk-core` への委譲のみを行う。
 
-use afsdk_core::{CoreError, HasPointName, PointError, PointErrorKind, Quality};
+mod enums;
+
+use afsdk_core::{CoreError, HasPointName, PointError};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
-
-fn quality_as_str(quality: Quality) -> &'static str {
-    match quality {
-        Quality::Good => "good",
-        Quality::Questionable => "questionable",
-        Quality::Bad => "bad",
-    }
-}
-
-fn error_kind_as_str(kind: PointErrorKind) -> &'static str {
-    match kind {
-        PointErrorKind::NotFound => "not_found",
-        PointErrorKind::DataError => "data_error",
-    }
-}
 
 #[derive(Clone)]
 struct IndexedName {
@@ -36,7 +23,7 @@ impl HasPointName for IndexedName {
 #[derive(Debug, PartialEq, Eq, IntoPyObject)]
 enum OrderPlanEntry {
     Matched(usize),
-    Missing((String, &'static str, String)),
+    Missing((String, enums::PointErrorKind, String)),
 }
 
 fn build_order_plan(requested: &[String], result_names: &[String]) -> Vec<OrderPlanEntry> {
@@ -55,24 +42,18 @@ fn build_order_plan(requested: &[String], result_names: &[String]) -> Vec<OrderP
         .into_iter()
         .map(|entry| match entry {
             Ok(item) => OrderPlanEntry::Matched(item.index),
-            Err(error) => OrderPlanEntry::Missing((
-                error.point_name,
-                error_kind_as_str(error.kind),
-                error.message,
-            )),
+            Err(error) => {
+                OrderPlanEntry::Missing((error.point_name, error.kind.into(), error.message))
+            }
         })
         .collect()
 }
 
 /// `afsdk_core::quality_from_status` の Python 向けラッパー。
 #[pyfunction]
-fn quality_from_status(status: i64) -> PyResult<(&'static str, bool, bool)> {
+fn quality_from_status(status: i64) -> PyResult<(enums::Quality, bool, bool)> {
     match afsdk_core::quality_from_status(status) {
-        Ok(flags) => Ok((
-            quality_as_str(flags.quality),
-            flags.substituted,
-            flags.annotated,
-        )),
+        Ok(flags) => Ok((flags.quality.into(), flags.substituted, flags.annotated)),
         Err(CoreError::InvalidArgument(message)) => Err(PyValueError::new_err(message)),
     }
 }
@@ -85,6 +66,7 @@ fn order_result_indices(requested: Vec<String>, result_names: Vec<String>) -> Ve
 
 #[pymodule]
 fn _rust(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    enums::register(m)?;
     m.add_function(wrap_pyfunction!(quality_from_status, m)?)?;
     m.add_function(wrap_pyfunction!(order_result_indices, m)?)?;
     Ok(())
@@ -104,20 +86,11 @@ mod tests {
                 OrderPlanEntry::Matched(1),
                 OrderPlanEntry::Missing((
                     "Missing".to_owned(),
-                    "not_found",
+                    enums::PointErrorKind::NOT_FOUND,
                     "PI Point not found: Missing".to_owned(),
                 )),
                 OrderPlanEntry::Matched(0),
             ]
         );
-    }
-
-    #[test]
-    fn quality_and_error_kind_strings_match_python_enum_values() {
-        assert_eq!(quality_as_str(Quality::Good), "good");
-        assert_eq!(quality_as_str(Quality::Questionable), "questionable");
-        assert_eq!(quality_as_str(Quality::Bad), "bad");
-        assert_eq!(error_kind_as_str(PointErrorKind::NotFound), "not_found");
-        assert_eq!(error_kind_as_str(PointErrorKind::DataError), "data_error");
     }
 }
