@@ -34,6 +34,7 @@ AGENTS.md（または CLAUDE.md）、README.md、docs/usage.md、src/afsdk_wrapp
 - 疑似 AF SDK の文書で確認できない挙動は暫定の独自仕様とし、fakes/afsdk/README.md の「未確定の事項」に書く。ラッパーは暫定仕様に依存しない
 - 機能追加は「疑似 AF SDK（README・実装・テスト）」と「adapters の公開 API」の 2 つの PR に分ける
 - filterExpression はラッパーで解釈せず AF SDK にそのまま渡す（#35）
+- PR の数を減らすため、docs/handoff.md の更新は作業の PR・リリースの準備の PR に含める（本 PR）
 - AGENTS.md と CLAUDE.md は単独の本文として並存させ、片方を更新したらもう片方も同期する（#25）
 
 ## 次の作業の候補（未決定。ユーザーに確認する）
@@ -44,6 +45,7 @@ AGENTS.md（または CLAUDE.md）、README.md、docs/usage.md、src/afsdk_wrapp
 5. 高速化の続き: 疑似 AF SDK で測れるラッパー側のコストはほぼ減らし終えた。残りは .NET の呼び出しの回数で、本物の AF SDK がある環境で計測できるようになってから検討する
 
 ## 注意点
+- 作業の PR とリリースの準備の PR には docs/handoff.md の更新も含める（ハンドオーバーだけの PR は作らない。CLAUDE.md の「セッションの引き継ぎ」）
 - README を先に更新する。1 PR = 1 目的。PR はドラフトで作り、ユーザーが「マージ」と言ったらスカッシュマージする（ドラフトのままでは API でマージできないため、先に pulls/{n}/ccr/ready_for_review を呼ぶ）
 - スカッシュマージの後は、同じ作業ブランチにプッシュすると non-fast-forward になる。このセッションでは強制プッシュが拒否されたため、新しいブランチを main から作る（または git merge -s ours で古いリモートのブランチを取り込む）
 - 並行して別のセッションが同じ範囲の作業をすることがある。作業の開始前にオープンの PR（gh api "repos/{owner}/{repo}/pulls?state=open"）を確認する

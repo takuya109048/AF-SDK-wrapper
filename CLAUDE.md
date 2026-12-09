@@ -27,7 +27,8 @@
 
 ## セッションの引き継ぎ
 - セッションの開始時に、README に加えて `docs/handoff.md`（前のセッションからの引き継ぎメッセージ）を読み、作業の状態と次の作業の候補を把握する。内容が README と食い違う場合は README に従う
-- ユーザーから次のセッションへの引き継ぎを求められたら、`docs/handoff.md` を最新の状態に書き換え、PR にする（マージはユーザーの指示を待つ）
+- 作業の PR（機能・修正・高速化・リリースの準備など）には、その PR で変わる `docs/handoff.md` の記載（現在の状態・決定済みの方針・次の作業の候補など）の更新を含める。マージされた後の状態で書き、PR の番号は作成後に追記する。ハンドオーバーの更新だけの PR は作らない（PR の数を増やさないため）
+- ユーザーから次のセッションへの引き継ぎを求められたら、`docs/handoff.md` を最新の状態に書き換える。マージ前の作業の PR があればその PR に含め、なければ単独の PR にする（マージはユーザーの指示を待つ）
 - `docs/handoff.md` には、冒頭の説明とタイトルの日付に続けて、貼り付けて使えるメッセージをコードブロックで記載する。メッセージには次の項目を含める
   - 最初に読むファイル（本ファイルと関係する README）
   - 現在の状態（main に入っている最新の PR、実装済みの範囲、テスト件数）
@@ -92,7 +93,7 @@ cargo fmt --check
 - マージ: Squash and merge を基本とする（`gh pr merge` や `git push --force` は明示的な指示なしに実行しない）
 - リリース: Semantic Versioning（`vX.Y.Z`）、バージョン定義は `pyproject.toml` に一本化する。バージョン更新・タグ作成・タグ push・リリース公開は明示的な指示があるまで実行しない
 - リリースの手順（タグと GitHub Release は手動で作らず、Release ワークフローで作る）
-  1. PR で `pyproject.toml` のバージョンを上げ（Rust クレートの `Cargo.toml` の `version` も同じ値にそろえる）、リリースノート `docs/releases/vX.Y.Z.md` を追加する（リンクはタグ `vX.Y.Z` 時点のファイルを指す絶対 URL にする）
+  1. PR で `pyproject.toml` のバージョンを上げ（Rust クレートの `Cargo.toml` の `version` も同じ値にそろえる）、リリースノート `docs/releases/vX.Y.Z.md` を追加する（リンクはタグ `vX.Y.Z` 時点のファイルを指す絶対 URL にする）。同じ PR で `docs/handoff.md` をリリース後の状態に更新する
   2. PR のマージ後、`.github/workflows/release.yml` を `main` で実行する（Actions の「Release」→「Run workflow」、または `gh api -X POST repos/{owner}/{repo}/actions/workflows/release.yml/dispatches -f ref=main`）。ワークフローが Windows（x64）用の wheel をビルドし、配布に必要なもの（wheel、`README.md`、`docs/usage.md`、リリースノート）だけを zip にまとめ、`pyproject.toml` のバージョンのタグと GitHub Release を GitHub Actions のボットで作成して zip を添付する
   - 作成済みの Release に zip を添付し直す場合は、入力 `attach_to_existing` を有効にして実行する（`-f "inputs[attach_to_existing]=true"`）
   3. ワークフローの実行結果、タグ、GitHub Release を確認してユーザーに報告する
