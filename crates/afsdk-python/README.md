@@ -56,6 +56,14 @@ Python の `@dataclass(frozen=True)` と同じように使える。
 - `==` / `hash` / repr は、dataclass と同じく Python の規則に従う（`PIValue(t, 1) == PIValue(t, 1.0)` など）。`PIValue` の `==` はマイクロ秒・品質・フラグ・値を Rust 側で直接比較し、`datetime` やタプルを作らない
 - `PIValue` の生成（UTC の `datetime` から）は 1 件あたり約 0.34 µs（v0.3.0 は約 0.64 µs、v0.1.0 の Python の dataclass は約 1.3 µs）。値の参照は約 0.03 µs（dataclass は約 0.04 µs）（Linux・Python 3.13 で比べた値）
 
+## 公開するクラス（列指向データ型）
+
+`PointColumns` を PyO3 のクラスとして公開する（`src/columns.rs`）。1 値ごとに `PIValue` オブジェクトを作らず、Rust が所有する連続配列（`Box<[i64]>` / `Box<[f64]>` / `Box<[u8]>`）を Python Buffer Protocol（`__getbuffer__` / `__releasebuffer__`）経由の読み取り専用 1D `memoryview` としてゼロコピーで返す。
+
+- `timestamps_us`（`format="q"`）・`values`（`format="d"`）・`qualities`（`format="B"`）・`flags`（`format="B"`）は、参照のたびに `PyMemoryView_FromObject` で新しい読み取り専用 `memoryview` を返す（配列本体のコピーなし、片方を `release()` しても他に影響しない）
+- `len(columns)` は件数、`==` は `point_name` と全列の一致（非数値要素同士は等しく、数値要素同士は `f64` の `==` で比較）、`repr` は `PointColumns(point_name=..., count=...)`
+- 定数 `COLUMN_QUALITY_BAD` / `COLUMN_QUALITY_QUESTIONABLE` / `COLUMN_QUALITY_GOOD` / `COLUMN_FLAG_SUBSTITUTED` / `COLUMN_FLAG_ANNOTATED` / `COLUMN_FLAG_NUMERIC` も `afsdk_wrapper.core` から公開する
+
 ## 公開する内部関数（`afsdk_wrapper._rust`）
 
 型定義は [src/afsdk_wrapper/_rust.pyi](../../src/afsdk_wrapper/_rust.pyi) に置く。
@@ -63,7 +71,7 @@ Python の `@dataclass(frozen=True)` と同じように使える。
 | 関数 | 役割 |
 | --- | --- |
 | `quality_from_status(status: int) -> StatusFlags` | `afsdk_core::quality_from_status` を呼び出し、`StatusFlags` を返す。`CoreError::InvalidArgument` は `ValueError` に変換する |
-| `utc_seconds` / `interval_seconds` / `datetime_from_utc_seconds` / `pi_value_from_parts` / `pi_values_from_parts` / `point_values_from_parts` | `afsdk_wrapper.core` から公開する変換（仕様は [core の README](../../src/afsdk_wrapper/core/README.md) の「純粋関数」）。時刻の丸め・範囲検査・品質の判定は `afsdk_core` の `UtcTimestamp` / `quality_from_status` に委譲し、`CoreError::InvalidArgument` は core の `InvalidArgumentError` にする（`src/conversions.rs`）。`pi_values_from_parts` / `point_values_from_parts` は `list` / `tuple` 入力では中間 `Vec` へのコピーを避けて直接走査する |
+| `utc_seconds` / `interval_seconds` / `datetime_from_utc_seconds` / `pi_value_from_parts` / `pi_values_from_parts` / `point_values_from_parts` / `point_columns_from_parts` | `afsdk_wrapper.core` から公開する変換（仕様は [core の README](../../src/afsdk_wrapper/core/README.md) の「純粋関数」）。時刻の丸め・範囲検査・品質の判定は `afsdk_core` の `UtcTimestamp` / `quality_from_status` / `columns` に委譲し、`CoreError::InvalidArgument` は core の `InvalidArgumentError` にする（`src/conversions.rs`・`src/columns.rs`）。`pi_values_from_parts` / `point_values_from_parts` / `point_columns_from_parts` は `list` 入力では中間 `Vec` へのコピーを避けて直接走査する |
 | `point_type_from_af_value` / `summary_type_from_af_value` / `summary_types_af_value` / `calculation_basis_af_value` / `timestamp_calculation_af_value` / `boundary_type_af_value` / `retrieval_mode_af_value` | `afsdk_wrapper.core` から公開する、列挙型と AF SDK の列挙型の値の対応（仕様は [core の README](../../src/afsdk_wrapper/core/README.md) の「純粋関数」）。`afsdk_core` の `af_codes` に委譲し、`CoreError::InvalidArgument` は core の `InvalidArgumentError` にする（`src/conversions.rs`） |
 | `point_summaries_from_parts` | `afsdk_core::summary_types_from_af_values` でキーを変換し、`PointSummaries` を作る（`src/conversions.rs`） |
 | `check_positive` / `parse_element_path` / `parse_attribute_path` / `parse_asset_path` | `afsdk_core::validation` に委譲し、`CoreError::InvalidArgument` は core の `InvalidArgumentError` にする（`src/checks.rs`） |

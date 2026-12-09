@@ -4,6 +4,7 @@
 //! `crates/afsdk-core/README.md` を参照。
 
 pub mod af_codes;
+pub mod columns;
 pub mod errors;
 pub mod ordering;
 pub mod status;
@@ -11,6 +12,11 @@ pub mod types;
 pub mod validation;
 
 pub use af_codes::{summary_types_af_value, summary_types_from_af_values};
+pub use columns::{
+    COLUMN_FLAG_ANNOTATED, COLUMN_FLAG_NUMERIC, COLUMN_FLAG_SUBSTITUTED, COLUMN_QUALITY_BAD,
+    COLUMN_QUALITY_GOOD, COLUMN_QUALITY_QUESTIONABLE, ColumnsResult, PointColumns,
+    pack_column_entry, point_columns_from_parts,
+};
 pub use errors::CoreError;
 pub use ordering::{HasPointName, order_result_indices, order_results};
 pub use status::quality_from_status;

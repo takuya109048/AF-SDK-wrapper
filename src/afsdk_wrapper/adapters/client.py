@@ -30,8 +30,10 @@ from afsdk_wrapper.adapters.net_errors import translate_errors
 from afsdk_wrapper.core import (
     BoundaryType,
     CalculationBasis,
+    ColumnsResult,
     InvalidArgumentError,
     PIValue,
+    PointColumns,
     PointError,
     PointErrorKind,
     PointInfo,
@@ -174,6 +176,59 @@ class PIClient:
         )
 
     @overload
+    def recorded_values_columns(
+        self,
+        tags: str,
+        start: TimeInput,
+        end: TimeInput,
+        boundary: BoundaryType = ...,
+        max_count: int = ...,
+        *,
+        filter_expression: str | None = ...,
+        include_filtered: bool = ...,
+    ) -> PointColumns: ...
+    @overload
+    def recorded_values_columns(
+        self,
+        tags: Tags,
+        start: TimeInput,
+        end: TimeInput,
+        boundary: BoundaryType = ...,
+        max_count: int = ...,
+        *,
+        filter_expression: str | None = ...,
+        include_filtered: bool = ...,
+    ) -> tuple[ColumnsResult, ...]: ...
+    def recorded_values_columns(
+        self,
+        tags: str | Tags,
+        start: TimeInput,
+        end: TimeInput,
+        boundary: BoundaryType = BoundaryType.INSIDE,
+        max_count: int = 0,
+        *,
+        filter_expression: str | None = None,
+        include_filtered: bool = False,
+    ) -> PointColumns | tuple[ColumnsResult, ...]:
+        """期間内の記録値を列指向の連続配列（PointColumns）で返す。"""
+        time_range = convert.to_af_time_range(start, end)
+        af_boundary = convert.to_af_boundary_type(boundary)
+        return self._columns(
+            tags,
+            lambda point: point.RecordedValues(
+                time_range, af_boundary, filter_expression, include_filtered, max_count
+            ),
+            lambda points: points.RecordedValues(
+                time_range,
+                af_boundary,
+                filter_expression,
+                include_filtered,
+                self._paging,
+                max_count,
+            ),
+        )
+
+    @overload
     def recorded_values_by_count(
         self,
         tags: str,
@@ -279,6 +334,51 @@ class PIClient:
         time_range = convert.to_af_time_range(start, end)
         span = convert.to_af_time_span(interval)
         return self._values(
+            tags,
+            lambda point: point.InterpolatedValues(
+                time_range, span, filter_expression, include_filtered
+            ),
+            lambda points: points.InterpolatedValues(
+                time_range, span, filter_expression, include_filtered, self._paging
+            ),
+        )
+
+    @overload
+    def interpolated_values_columns(
+        self,
+        tags: str,
+        start: TimeInput,
+        end: TimeInput,
+        interval: IntervalInput,
+        *,
+        filter_expression: str | None = ...,
+        include_filtered: bool = ...,
+    ) -> PointColumns: ...
+    @overload
+    def interpolated_values_columns(
+        self,
+        tags: Tags,
+        start: TimeInput,
+        end: TimeInput,
+        interval: IntervalInput,
+        *,
+        filter_expression: str | None = ...,
+        include_filtered: bool = ...,
+    ) -> tuple[ColumnsResult, ...]: ...
+    def interpolated_values_columns(
+        self,
+        tags: str | Tags,
+        start: TimeInput,
+        end: TimeInput,
+        interval: IntervalInput,
+        *,
+        filter_expression: str | None = None,
+        include_filtered: bool = False,
+    ) -> PointColumns | tuple[ColumnsResult, ...]:
+        """期間内を一定間隔で内挿した値を列指向の連続配列（PointColumns）で返す。"""
+        time_range = convert.to_af_time_range(start, end)
+        span = convert.to_af_time_span(interval)
+        return self._columns(
             tags,
             lambda point: point.InterpolatedValues(
                 time_range, span, filter_expression, include_filtered
@@ -526,6 +626,24 @@ class PIClient:
                 results = [_bulk_values(values) for values in bulk(_point_list(found))]
         return order_results(tags, results)
 
+    def _columns(
+        self,
+        tags: str | Tags,
+        single: Callable[[PIPoint], AFValues],
+        bulk: Callable[[PIPointList], Iterable[AFValues]],
+    ) -> PointColumns | tuple[ColumnsResult, ...]:
+        if isinstance(tags, str):
+            point = self._find_one(tags)
+            with translate_errors():
+                values = single(point)
+                return convert.to_point_columns(point.Name, values)
+        found = self._find_many(tags)
+        results: list[ColumnsResult] = []
+        if found:
+            with translate_errors():
+                results = [_bulk_columns(values) for values in bulk(_point_list(found))]
+        return order_results(tags, results)
+
 
 def _point_list(points: Iterable[PIPoint]) -> PIPointList:
     """PIPointList を作る（Python の list を渡さず、1 件ずつ追加する）。"""
@@ -547,6 +665,13 @@ def _bulk_values(values: AFValues) -> ValuesResult:
     if error is not None:
         return error
     return convert.to_point_values(convert.point_name(values), values)
+
+
+def _bulk_columns(values: AFValues) -> ColumnsResult:
+    error = convert.wrapped_error(values)
+    if error is not None:
+        return error
+    return convert.to_point_columns(convert.point_name(values), values)
 
 
 def _to_summaries(name: str, result: Dictionary[AFSummaryTypes, AFValues]) -> PointSummaries:

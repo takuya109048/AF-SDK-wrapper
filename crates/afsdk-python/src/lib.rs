@@ -3,6 +3,7 @@
 //! ドメインロジックは持たず、型・エラーの変換と `afsdk-core` への委譲のみを行う。
 
 mod checks;
+mod columns;
 mod conversions;
 mod enums;
 mod records;
@@ -72,6 +73,10 @@ fn extract_result_name<'a, 'py>(
     if let Ok(values) = item.cast_exact::<values::PointValues>() {
         Ok(ExtractedName::PyStr(
             values.get().point_name_py().bind(py).clone(),
+        ))
+    } else if let Ok(cols) = item.cast_exact::<columns::PointColumns>() {
+        Ok(ExtractedName::PyStr(
+            cols.get().point_name_py().bind(py).clone(),
         ))
     } else if let Ok(value) = item.cast_exact::<values::PointValue>() {
         Ok(ExtractedName::PyStr(
@@ -160,6 +165,7 @@ fn _rust(m: &Bound<'_, PyModule>) -> PyResult<()> {
     enums::register(m)?;
     records::register(m)?;
     values::register(m)?;
+    columns::register(m)?;
     conversions::register(m)?;
     checks::register(m)?;
     m.add_function(wrap_pyfunction!(quality_from_status, m)?)?;

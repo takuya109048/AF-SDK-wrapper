@@ -4,6 +4,12 @@
 """
 
 from afsdk_wrapper._rust import (
+    COLUMN_FLAG_ANNOTATED,
+    COLUMN_FLAG_NUMERIC,
+    COLUMN_FLAG_SUBSTITUTED,
+    COLUMN_QUALITY_BAD,
+    COLUMN_QUALITY_GOOD,
+    COLUMN_QUALITY_QUESTIONABLE,
     AttributeInfo,
     AttributeValue,
     BoundaryType,
@@ -11,6 +17,7 @@ from afsdk_wrapper._rust import (
     DigitalState,
     ElementInfo,
     PIValue,
+    PointColumns,
     PointError,
     PointErrorKind,
     PointInfo,
@@ -35,19 +42,30 @@ ValueResult = PointValue | PointError
 ValuesResult = PointValues | PointError
 """値の取得結果（Rust の Result<PointValues, PointError>）。"""
 
+ColumnsResult = PointColumns | PointError
+"""列指向の取得結果（Rust の Result<PointColumns, PointError>）。"""
+
 SummariesResult = PointSummaries | PointError
 """サマリーの取得結果（Rust の Result<PointSummaries, PointError>）。"""
 
 
 __all__ = [
+    "COLUMN_FLAG_ANNOTATED",
+    "COLUMN_FLAG_NUMERIC",
+    "COLUMN_FLAG_SUBSTITUTED",
+    "COLUMN_QUALITY_BAD",
+    "COLUMN_QUALITY_GOOD",
+    "COLUMN_QUALITY_QUESTIONABLE",
     "AttributeInfo",
     "AttributeValue",
     "BoundaryType",
     "CalculationBasis",
+    "ColumnsResult",
     "DigitalState",
     "ElementInfo",
     "PIValue",
     "PIValueData",
+    "PointColumns",
     "PointError",
     "PointErrorKind",
     "PointInfo",
