@@ -8,8 +8,9 @@ pub mod errors;
 pub mod ordering;
 pub mod status;
 pub mod types;
+pub mod validation;
 
-pub use af_codes::summary_types_af_value;
+pub use af_codes::{summary_types_af_value, summary_types_from_af_values};
 pub use errors::CoreError;
 pub use ordering::{HasPointName, order_results};
 pub use status::quality_from_status;
@@ -19,3 +20,4 @@ pub use types::{
     PointValue, PointValues, Quality, RetrievalMode, StatusFlags, SummariesResult, SummaryType,
     TimestampCalculation, UtcTimestamp, ValueResult, ValuesResult,
 };
+pub use validation::{AssetPath, asset_path, attribute_path, check_positive, element_path};

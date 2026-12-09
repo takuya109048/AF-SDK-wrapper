@@ -6,13 +6,14 @@
 use afsdk_core::{CoreError, UtcTimestamp, quality_from_status};
 use pyo3::exceptions::{PyOverflowError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::PyTuple;
+use pyo3::types::{PyDict, PyTuple};
 
 use crate::enums::{
     BoundaryType, CalculationBasis, PointType, RetrievalMode, SummaryType, TimestampCalculation,
 };
 use crate::values::{
-    PIValue, PIValueData, aware_micros, invalid_argument, timedelta_micros, utc_datetime,
+    PIValue, PIValueData, PointSummaries, aware_micros, invalid_argument, timedelta_micros,
+    utc_datetime,
 };
 
 fn core_error(py: Python<'_>, error: CoreError) -> PyErr {
@@ -132,6 +133,32 @@ pub fn summary_types_af_value(py: Python<'_>, types: &Bound<'_, PyAny>) -> PyRes
     afsdk_core::summary_types_af_value(members).map_err(|error| core_error(py, error))
 }
 
+/// サマリーの結果（種別の値 `AFSummaryTypes` と値の列の組）から `PointSummaries` を作る。
+///
+/// 種別の値に対応しないもの・重複がある、または 2 つの列の長さが異なれば `InvalidArgumentError`。
+#[pyfunction]
+pub fn point_summaries_from_parts<'py>(
+    py: Python<'py>,
+    point_name: &str,
+    summary_types: Vec<i64>,
+    values: Vec<Bound<'py, PyAny>>,
+) -> PyResult<Bound<'py, PyAny>> {
+    if summary_types.len() != values.len() {
+        return Err(invalid_argument(
+            py,
+            "summary_types and values must have the same length",
+        ));
+    }
+    let members = afsdk_core::summary_types_from_af_values(&summary_types)
+        .map_err(|error| core_error(py, error))?;
+    let summaries = PyDict::new(py);
+    for (member, group) in members.into_iter().zip(values) {
+        summaries.set_item(SummaryType::from(member), group)?;
+    }
+    py.get_type::<PointSummaries>()
+        .call1((point_name, summaries))
+}
+
 /// `CalculationBasis` を AF SDK の `AFCalculationBasis` の値にする。
 #[pyfunction]
 pub fn calculation_basis_af_value(basis: CalculationBasis) -> i64 {
@@ -163,6 +190,7 @@ pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(datetime_from_utc_seconds, module)?)?;
     module.add_function(wrap_pyfunction!(pi_value_from_parts, module)?)?;
     module.add_function(wrap_pyfunction!(pi_values_from_parts, module)?)?;
+    module.add_function(wrap_pyfunction!(point_summaries_from_parts, module)?)?;
     module.add_function(wrap_pyfunction!(point_type_from_af_value, module)?)?;
     module.add_function(wrap_pyfunction!(summary_type_from_af_value, module)?)?;
     module.add_function(wrap_pyfunction!(summary_types_af_value, module)?)?;

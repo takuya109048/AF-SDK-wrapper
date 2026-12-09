@@ -5,10 +5,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use afsdk_core::{
-    BoundaryType, CalculationBasis, PIValue, PIValueData, PointError, PointErrorKind,
+    AssetPath, BoundaryType, CalculationBasis, PIValue, PIValueData, PointError, PointErrorKind,
     PointSummaries, PointType, PointValue, PointValues, Quality, RetrievalMode, StatusFlags,
-    SummaryType, TimestampCalculation, UtcTimestamp, order_results, quality_from_status,
-    summary_types_af_value,
+    SummaryType, TimestampCalculation, UtcTimestamp, asset_path, check_positive, order_results,
+    quality_from_status, summary_types_af_value, summary_types_from_af_values,
 };
 use serde::Deserialize;
 
@@ -480,6 +480,23 @@ fn af_enum_values_match_shared_fixtures() {
             .collect()
     };
 
+    let integers = |value: &serde_json::Value| -> Vec<i64> {
+        value
+            .as_array()
+            .expect("values must be an array")
+            .iter()
+            .map(|item| item.as_i64().expect("must be an integer"))
+            .collect()
+    };
+    for case in cases("summary_result_keys_cases") {
+        assert_eq!(
+            summary_types_from_af_values(&integers(&case["input"]["values"])),
+            Ok(members(&case["expected"]["members"])),
+            "mismatch in case '{}'",
+            text(&case["name"])
+        );
+    }
+
     let table = cases("cases");
     assert!(!table.is_empty(), "fixture cases must not be empty");
     for case in table {
@@ -525,8 +542,69 @@ fn af_enum_values_match_shared_fixtures() {
                 SummaryType::from_af_value(integer(&input["value"])).is_err()
             }
             "summary_types_af_value" => summary_types_af_value(members(&input["members"])).is_err(),
+            "summary_types_from_af_values" => {
+                summary_types_from_af_values(&integers(&input["values"])).is_err()
+            }
             other => panic!("unexpected function in fixture: {other}"),
         };
         assert!(failed, "case '{name}' must be an error");
+    }
+}
+
+#[test]
+fn validation_matches_shared_fixtures() {
+    let content =
+        fs::read_to_string(fixture_path("validation")).expect("validation.json must be readable");
+    let fixture: serde_json::Value =
+        serde_json::from_str(&content).expect("validation.json must be valid JSON");
+    let cases = |key: &str| -> Vec<serde_json::Value> {
+        fixture[key]
+            .as_array()
+            .unwrap_or_else(|| panic!("{key} must be an array"))
+            .clone()
+    };
+    let text = |value: &serde_json::Value| -> String {
+        value.as_str().expect("must be a string").to_owned()
+    };
+
+    let table = cases("cases");
+    assert!(!table.is_empty(), "fixture cases must not be empty");
+    for case in table {
+        let name = text(&case["name"]);
+        let path = text(&case["input"]["path"]);
+        let element = text(&case["expected"]["element"]);
+        let expected = match case["expected"]["attribute"].as_str() {
+            None => AssetPath::Element(&element),
+            Some(attribute) => AssetPath::Attribute {
+                element: &element,
+                attribute,
+            },
+        };
+        assert_eq!(asset_path(&path), Ok(expected), "mismatch in case '{name}'");
+    }
+    for case in cases("error_cases") {
+        let path = text(&case["input"]["path"]);
+        assert!(
+            asset_path(&path).is_err(),
+            "case '{}' must be an error",
+            text(&case["name"])
+        );
+    }
+    for case in cases("positive_cases") {
+        let name = text(&case["name"]);
+        let result = check_positive(
+            &text(&case["input"]["name"]),
+            case["input"]["value"]
+                .as_i64()
+                .expect("value must be an integer"),
+        );
+        match case["expected"]["message"].as_str() {
+            None => assert_eq!(result, Ok(()), "mismatch in case '{name}'"),
+            Some(message) => assert_eq!(
+                result,
+                Err(afsdk_core::CoreError::InvalidArgument(message.to_owned())),
+                "mismatch in case '{name}'"
+            ),
+        }
     }
 }

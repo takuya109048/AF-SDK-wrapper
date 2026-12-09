@@ -48,6 +48,11 @@ AF SDK に依存しない、ラッパーのデータ型と純粋関数。Rust �
 | `summary_type_from_af_value(value: int) -> SummaryType` | `AFSummaryTypes` の 1 つのフラグの値を `SummaryType` にする。対応しない値（`None`、`TotalWithUOM`、複数のフラグの合成など）は `InvalidArgumentError` |
 | `summary_types_af_value(types: Iterable[SummaryType]) -> int` | `SummaryType` の集合を `AFSummaryTypes` のフラグの値（ビット和）に合成する。重複は 1 つとみなす。空なら `InvalidArgumentError`、`SummaryType` 以外の要素は `TypeError` |
 | `calculation_basis_af_value` / `timestamp_calculation_af_value` / `boundary_type_af_value` / `retrieval_mode_af_value` | `CalculationBasis` / `TimestampCalculation` / `BoundaryType` / `RetrievalMode` を `AFCalculationBasis` / `AFTimestampCalculation` / `AFBoundaryType` / `AFRetrievalMode` の値にする |
+| `point_summaries_from_parts(point_name, summary_types, values) -> PointSummaries` | サマリーの結果のキー（`AFSummaryTypes` の 1 つのフラグの値）と値の列（`PIValue` のタプル）の組から、結果の順を保って `PointSummaries` を作る。対応しない値・重複したキー・2 つの列の長さの違いは `InvalidArgumentError` |
+| `check_positive(name: str, value: int) -> None` | 正の整数か検査する（`count`・`page_size` など）。0 以下は `InvalidArgumentError`（`<name> must be positive`） |
+| `parse_element_path(path: str) -> str` | 要素のパス（AF データベースからの相対パス、`\` 区切り）を検査して返す。空、空の名前、先頭が `\`・`.`・`\|`、または `\|` を含めば `InvalidArgumentError` |
+| `parse_attribute_path(path: str) -> tuple[str, str]` | 属性のパス（`要素\|属性`）を最初の `\|` で要素のパスと属性のパスに分けて検査する。`\|` がない、属性のパスが空、属性のパス（`\|` 区切り）に空の名前があるか先頭が `\`・`.`・`\|`、または要素のパスが不正なら `InvalidArgumentError` |
+| `parse_asset_path(path: str) -> tuple[str, str \| None]` | `\|` を含めば `parse_attribute_path`、含まなければ `parse_element_path` で検査し、`(要素のパス, 属性のパス)`（要素なら属性のパスは `None`）を返す |
 | `order_results(requested, results)` | 一括取得の結果（順序の保証なし、重複なし）を、要求したタグ名の順に並べる。タグ名は ASCII の大文字・小文字を区別せずに照合する（Rust の `eq_ignore_ascii_case` と同じ。PI の名前の検索は大文字・小文字を区別しないが、ASCII 以外の文字の扱いは文書に記載がないため完全一致とする）。要求に重複があれば同じ結果をそれぞれの位置に置く。結果がないタグ名は、要求したタグ名を `point_name` に持つ `PointError(kind=NOT_FOUND)` にする。同じ名前の結果が複数あれば最初のものを使い、要求にない結果は捨てる |
 
 - AF SDK の列挙型の値は、AF SDK のリファレンスの各列挙型のページに記載の数値（[fakes/afsdk/README.md](../../../fakes/afsdk/README.md) の「列挙型（リファレンス記載の値）」）。adapters は .NET の列挙型から `System.Convert.ToInt32` で取り出した値を渡し、AF SDK に渡す列挙型は返された値から列挙型のコンストラクターで作る
@@ -66,7 +71,7 @@ AF SDK に依存しない、ラッパーのデータ型と純粋関数。Rust �
 | --- | --- | --- |
 | 1 | `quality_from_status`、`order_results` | 済み（#26、#27） |
 | 2 | core のデータ型（列挙型、`StatusFlags`、`DigitalState`、`PointInfo`、`ElementInfo`、`AttributeInfo`、`PointError`、`PIValue`、`PointValue`、`PointValues`、`PointSummaries`、`AttributeValue`）を PyO3 のクラスにし、Python の `Enum`・dataclass を置き換える | 済み（#40、#41、#42）。`Enum`・dataclass との違いは [crates/afsdk-python/README.md](../../../crates/afsdk-python/README.md) |
-| 3 | adapters の .NET に触れない処理（`AFTime.UtcSeconds` からの時刻の変換と丸め、`PIPointType` などの列挙の対応表、`AFSummaryTypes` のビットの合成、`AFClient` のパスの検査、引数の検査、一括取得の結果の組み立て）を Rust の関数にし、adapters からは .NET のオブジェクトから取り出した値（数値・文字列など）だけを渡す | 時刻と値の変換（`utc_seconds`、`interval_seconds`、`datetime_from_utc_seconds`、`pi_value_from_parts`、`pi_values_from_parts`）は済み（#43）。列挙の対応表とフラグの合成（`point_type_from_af_value`、`summary_type_from_af_value`、`summary_types_af_value`、`*_af_value`）は済み。パスと引数の検査、一括取得の結果の組み立ては未着手 |
+| 3 | adapters の .NET に触れない処理（`AFTime.UtcSeconds` からの時刻の変換と丸め、`PIPointType` などの列挙の対応表、`AFSummaryTypes` のビットの合成、`AFClient` のパスの検査、引数の検査、一括取得の結果の組み立て）を Rust の関数にし、adapters からは .NET のオブジェクトから取り出した値（数値・文字列など）だけを渡す | 済み（#43、#45、本 PR）。.NET のオブジェクトの判定（エラーを包んだ値か、`null` か）と、それに基づく分岐は .NET に触れるため adapters に残す |
 
 - 移行の各段階で、`tests/fixtures/` の言語非依存データと Python の仕様テストが変わらず通ることを確認する
 - 疑似 AF SDK（`fakes/afsdk/`）は開発・テスト専用のため移行の対象外

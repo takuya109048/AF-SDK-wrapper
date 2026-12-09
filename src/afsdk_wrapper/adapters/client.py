@@ -44,7 +44,9 @@ from afsdk_wrapper.core import (
     TimestampCalculation,
     ValueResult,
     ValuesResult,
+    check_positive,
     order_results,
+    point_summaries_from_parts,
 )
 
 Tags = list[str] | tuple[str, ...]
@@ -59,8 +61,7 @@ class PIClient:
     __slots__ = ("_server", "_paging")
 
     def __init__(self, server: PIServer, page_size: int = DEFAULT_PAGE_SIZE) -> None:
-        if page_size <= 0:
-            raise InvalidArgumentError("page_size must be positive")
+        check_positive("page_size", page_size)
         self._server = server
         self._paging = PIPagingConfiguration(PIPageType.TagCount, page_size)
 
@@ -208,8 +209,7 @@ class PIClient:
         include_filtered: bool = False,
     ) -> PointValues | tuple[ValuesResult, ...]:
         """開始時刻から指定件数の記録値。"""
-        if count <= 0:
-            raise InvalidArgumentError("count must be positive")
+        check_positive("count", count)
         af_start = convert.to_af_time(start)
         af_boundary = convert.to_af_boundary_type(boundary)
         return self._values(
@@ -321,8 +321,7 @@ class PIClient:
         include_filtered: bool = False,
     ) -> PointValues | tuple[ValuesResult, ...]:
         """期間内を等間隔に指定件数で内挿した値。"""
-        if count <= 0:
-            raise InvalidArgumentError("count must be positive")
+        check_positive("count", count)
         time_range = convert.to_af_time_range(start, end)
         return self._values(
             tags,
@@ -553,17 +552,21 @@ def _bulk_values(values: AFValues) -> ValuesResult:
 def _to_summaries(name: str, result: Dictionary[AFSummaryTypes, AFValues]) -> PointSummaries:
     # IDictionary の反復は .NET と同じく KeyValuePair（pythonnet は .NET のコレクションを
     # Python の dict に変換しない）
-    return PointSummaries(
-        name,
-        {convert.to_summary_type(pair.Key): convert.to_pi_values(pair.Value) for pair in result},
-    )
+    keys: list[int] = []
+    groups: list[tuple[PIValue, ...]] = []
+    for pair in result:
+        keys.append(convert.enum_value(pair.Key))
+        groups.append(convert.to_pi_values(pair.Value))
+    return point_summaries_from_parts(name, keys, groups)
 
 
 def _to_summary(name: str, result: Dictionary[AFSummaryTypes, AFValue]) -> PointSummaries:
-    summaries: dict[SummaryType, tuple[PIValue, ...]] = {
-        convert.to_summary_type(pair.Key): (convert.to_pi_value(pair.Value),) for pair in result
-    }
-    return PointSummaries(name, summaries)
+    keys: list[int] = []
+    groups: list[tuple[PIValue, ...]] = []
+    for pair in result:
+        keys.append(convert.enum_value(pair.Key))
+        groups.append((convert.to_pi_value(pair.Value),))
+    return point_summaries_from_parts(name, keys, groups)
 
 
 def _bulk_summaries(result: Dictionary[AFSummaryTypes, AFValues]) -> SummariesResult:

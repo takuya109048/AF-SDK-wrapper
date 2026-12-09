@@ -480,6 +480,54 @@
         "function": "summary_types_af_value",
         "members": []
       }
+    },
+    {
+      "name": "サマリーの結果のキーの重複",
+      "input": {
+        "function": "summary_types_from_af_values",
+        "values": [
+          1,
+          1
+        ]
+      }
+    },
+    {
+      "name": "サマリーの結果のキーに未定義の値",
+      "input": {
+        "function": "summary_types_from_af_values",
+        "values": [
+          1,
+          16384
+        ]
+      }
+    }
+  ],
+  "summary_result_keys_cases": [
+    {
+      "name": "結果の順を保つ",
+      "input": {
+        "values": [
+          8192,
+          1,
+          128
+        ]
+      },
+      "expected": {
+        "members": [
+          "percent_good",
+          "total",
+          "count"
+        ]
+      }
+    },
+    {
+      "name": "空",
+      "input": {
+        "values": []
+      },
+      "expected": {
+        "members": []
+      }
     }
   ]
 }

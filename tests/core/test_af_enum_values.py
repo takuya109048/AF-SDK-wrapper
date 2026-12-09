@@ -1,6 +1,7 @@
 """core の列挙型と AF SDK の列挙型の値の対応（tests/fixtures/core/af_enum_values.json）。"""
 
 from collections.abc import Callable
+from datetime import UTC, datetime
 
 import pytest
 from fixture_data import load_fixture
@@ -9,12 +10,14 @@ from afsdk_wrapper.core import (
     BoundaryType,
     CalculationBasis,
     InvalidArgumentError,
+    PIValue,
     PointType,
     RetrievalMode,
     SummaryType,
     TimestampCalculation,
     boundary_type_af_value,
     calculation_basis_af_value,
+    point_summaries_from_parts,
     point_type_from_af_value,
     retrieval_mode_af_value,
     summary_type_from_af_value,
@@ -23,6 +26,7 @@ from afsdk_wrapper.core import (
 )
 
 FIXTURE = load_fixture("af_enum_values")
+TIME = datetime(2026, 1, 1, tzinfo=UTC)
 
 
 def _to_af(enum: str, member: str) -> int:
@@ -77,6 +81,8 @@ def test_errors_match_fixture(case: dict) -> None:
                 summary_type_from_af_value(data["value"])
             case "summary_types_af_value":
                 summary_types_af_value([SummaryType(member) for member in data["members"]])
+            case "summary_types_from_af_values":
+                point_summaries_from_parts("Plant.Flow", data["values"], [()] * len(data["values"]))
             case other:
                 raise AssertionError(f"unexpected function: {other}")
 
@@ -93,3 +99,29 @@ def test_summary_types_reject_other_types() -> None:
 def test_converted_members_are_class_members() -> None:
     assert point_type_from_af_value(101) is PointType.DIGITAL
     assert summary_type_from_af_value(8192) is SummaryType.PERCENT_GOOD
+
+
+@pytest.mark.parametrize(
+    "case",
+    FIXTURE["summary_result_keys_cases"],
+    ids=[str(case["name"]) for case in FIXTURE["summary_result_keys_cases"]],
+)
+def test_point_summaries_keys_match_fixture(case: dict) -> None:
+    values = case["input"]["values"]
+    groups = [(PIValue(TIME, float(index)),) for index in range(len(values))]
+    summaries = point_summaries_from_parts("Plant.Flow", values, groups)
+    assert summaries.point_name == "Plant.Flow"
+    assert list(summaries.summaries) == [
+        SummaryType(member) for member in case["expected"]["members"]
+    ]
+    assert list(summaries.summaries.values()) == groups
+
+
+def test_point_summaries_lengths_must_match() -> None:
+    with pytest.raises(InvalidArgumentError):
+        point_summaries_from_parts("Plant.Flow", [1, 2], [()])
+
+
+def test_point_summaries_values_must_be_pi_value_tuples() -> None:
+    with pytest.raises(TypeError):
+        point_summaries_from_parts("Plant.Flow", [1], [[1.0]])  # type: ignore[list-item]
