@@ -42,7 +42,7 @@ AF SDK (.NET) ── pythonnet ── adapters/（Python：接続・データ取
 
 | 対象 | 内容 | ドキュメント |
 | --- | --- | --- |
-| 使い方 | インストール、接続、値・サマリーの取得、一括取得の結果とエラーの扱い（例は疑似 AF SDK で実行して検証） | [docs/usage.md](docs/usage.md) |
+| 使い方 | インストール（リリースの zip の中身）、接続、値・サマリーの取得、一括取得の結果とエラーの扱い、列指向の取得、C# ブリッジ DLL の導入、実機での計測（例は疑似 AF SDK で実行して検証） | [docs/usage.md](docs/usage.md) |
 | core | データ型・純粋関数の仕様、Rust 移行方針 | [src/afsdk_wrapper/core/README.md](src/afsdk_wrapper/core/README.md) |
 | core（Rust） | Rust クレート `afsdk-core` の構成・型対応・検証コマンド | [crates/afsdk-core/README.md](crates/afsdk-core/README.md) |
 | PyO3 バインディング | `afsdk-python` の構成・内部 API・ビルド方法 | [crates/afsdk-python/README.md](crates/afsdk-python/README.md) |
@@ -63,4 +63,4 @@ AF SDK (.NET) ── pythonnet ── adapters/（Python：接続・データ取
 開発ルール（コマンド、コーディング規約、テスト方針、Git 運用）は [AGENTS.md](AGENTS.md) / [CLAUDE.md](CLAUDE.md) を参照。
 
 - CI: GitHub Actions（[.github/workflows/ci.yml](.github/workflows/ci.yml)）が、PR と `main` への push で Python（3.12 / 3.13: maturin ビルド・`pytest`・`ruff check`・`ruff format --check`・`mypy`）および Rust（`cargo test`・`cargo clippy`・`cargo fmt --check`）を実行する。疑似 AF SDK で検証するため、Linux のみで実行する
-- リリース: [.github/workflows/release.yml](.github/workflows/release.yml) を `main` で手動実行（Actions の「Release」→「Run workflow」）すると、Windows（x64）用の wheel をビルドし、配布に必要なもの（wheel、`README.md`、`docs/usage.md`、リリースノート）だけを `afsdk-wrapper-vX.Y.Z-win_amd64.zip` にまとめ、`pyproject.toml` のバージョン `vX.Y.Z` のタグと GitHub Release を作成して添付する（`attach_to_existing` を有効にすると、作成済みの Release に zip を添付し直す）。本文は事前に [docs/releases/](docs/releases/) に `vX.Y.Z.md` として PR で追加しておく（同じタグがある場合・本文がない場合は失敗する）
+- リリース: [.github/workflows/release.yml](.github/workflows/release.yml) を `main` で手動実行（Actions の「Release」→「Run workflow」）すると、Windows（x64）用の wheel をビルドし、配布に必要なもの（wheel、リリースノート、[.github/release-files.txt](.github/release-files.txt) に書いた利用者向けの文書・C# ブリッジのソース・計測スクリプト）だけを `afsdk-wrapper-vX.Y.Z-win_amd64.zip` にまとめ、`pyproject.toml` のバージョン `vX.Y.Z` のタグと GitHub Release を作成して添付する（`attach_to_existing` を有効にすると、作成済みの Release に zip を添付し直す）。本文は事前に [docs/releases/](docs/releases/) に `vX.Y.Z.md` として PR で追加しておく（同じタグがある場合・本文がない場合は失敗する）

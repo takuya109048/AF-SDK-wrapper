@@ -32,7 +32,7 @@ AF SDK (.NET) ── C# 1パス JIT ループ（AfsdkWrapper.Bridge.dll）
 
 ## 2. バイナリ契約（メモリレイアウト）
 
-C# ブリッジが返す 4 本の連続バイト配列は、[crates/afsdk-core/src/columns.rs](../crates/afsdk-core/src/columns.rs) および `afsdk_wrapper.core.point_columns_from_buffers` の仕様と完全に一致させる（すべてリトルエンディアン）。
+C# ブリッジが返す 4 本の連続バイト配列は、Rust の `crates/afsdk-core/src/columns.rs`（[afsdk-core の README](../crates/afsdk-core/README.md)）および `afsdk_wrapper.core.point_columns_from_buffers`（[core の README](../src/afsdk_wrapper/core/README.md)）の仕様と完全に一致させる（すべてリトルエンディアン）。
 
 | 列 | C# 出力プロパティ | バイト長 | 要素型 | エンコード規則 |
 | --- | --- | --- | --- | --- |
@@ -57,7 +57,7 @@ C# ブリッジが返す 4 本の連続バイト配列は、[crates/afsdk-core/s
 ## 4. 読み込み・フォールバック方針
 
 - ブリッジ DLL は**任意の高速化コンポーネント**とし、未配置でも既存機能が 100% 動作する設計にする。
-- `load_afsdk()` 時に環境変数 `AFSDK_BRIDGE_DLL`（または wheel 同梱パス）があれば `clr.AddReference` で読み込み、失敗・未指定時は既存の Python ループ（`convert.to_point_columns`）にフォールバックする。
+- `load_afsdk()` 時に環境変数 `AFSDK_BRIDGE_DLL` があれば `clr.AddReference` で読み込み（`load_bridge(dll_path)` で明示的に読み込むこともできる）、失敗・未指定時は既存の Python ループ（`convert.to_point_columns`）にフォールバックする。wheel には DLL を同梱しない（下記「配布」）。
 - 疑似 AF SDK には C# ブリッジを要求せず、既存の `to_point_columns` と `point_columns_from_buffers` の単体テストで双方の契約を継続検証する。
 
 ## 5. 実機導入前の確認事項（未検証）
@@ -67,4 +67,9 @@ C# ブリッジが返す 4 本の連続バイト配列は、[crates/afsdk-core/s
 1. `scripts/benchmark_afsdk.py --mode real` で `.NET / pythonnet extraction` が実運用上のボトルネックであることを確認する
 2. `pythonnet 3` で `byte[]` から Python `bytes` / `memoryview` への変換コスト（`bytes(net_byte_array)` 対 `System.Runtime.InteropServices.Marshal.Copy` やポインタ経由）を実測し、O(1) 転送になる変換手段を確定する
 3. 実機で `Float16` / `Float32` / `Float64` / `Int16` / `Int32` / `Digital` / `String` / `Timestamp` の各タグに対し、既存 `to_point_columns` と C# ブリッジ＋`point_columns_from_buffers` の出力 `PointColumns` が完全一致（`==`）することを検証する
-4. 配布形態（`AfsdkWrapper.Bridge.dll` をどのタイミングでビルド・署名・同梱するか、`OSIsoft.AFSDK.dll` のバージョン差異・リダイレクトへの影響）を決める
+4. 署名と、`OSIsoft.AFSDK.dll` のバージョン差異・リダイレクトへの影響を確認する（配布形態は下記「配布」のとおり、ソースを配って実機でビルドする）
+
+## 6. 配布
+
+- ビルド済みの DLL は配布しない。DLL は `OSIsoft.AFSDK.dll` を参照してコンパイルする必要があり、AF SDK のない CI ではビルドできないため
+- GitHub Release の zip に `bridge/AfsdkWrapper.Bridge/`（ソース・`build.ps1`・スタブテスト）と本設計書・計測スクリプト（`scripts/benchmark_afsdk.py`）を同梱し、利用者が AF SDK の入った Windows で `build.ps1` を実行して DLL を作る（手順は [使い方ガイド](usage.md) の「C# ブリッジ DLL で高速化する」）。zip に入れるファイルの一覧は `.github/release-files.txt`

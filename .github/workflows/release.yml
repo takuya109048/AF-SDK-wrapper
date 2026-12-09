@@ -1,7 +1,8 @@
 name: Release
 
 # main で手動実行（Actions の画面の「Run workflow」）すると、pyproject.toml のバージョン vX.Y.Z について
-# Windows 用の wheel をビルドし、配布に必要なものだけを zip にまとめて GitHub Release に添付する。
+# Windows 用の wheel をビルドし、配布に必要なもの（wheel、リリースノート、.github/release-files.txt に書いた文書など）
+# だけを zip にまとめて GitHub Release に添付する。
 # 本文は docs/releases/vX.Y.Z.md。attach_to_existing を有効にすると、作成済みの Release に zip を添付し直す。
 on:
   workflow_dispatch:
@@ -73,8 +74,16 @@ jobs:
         run: |
           name="afsdk-wrapper-${TAG}-win_amd64"
           mkdir -p "package/${name}"
-          cp dist/*.whl README.md docs/usage.md "package/${name}/"
+          cp dist/*.whl "package/${name}/"
           cp "docs/releases/${TAG}.md" "package/${name}/RELEASE_NOTES.md"
+          # 文書などは .github/release-files.txt のパスをリポジトリと同じフォルダー構成で入れる
+          while IFS= read -r entry || [ -n "$entry" ]; do
+            entry="${entry%$'\r'}"
+            case "$entry" in ''|'#'*) continue ;; esac
+            test -e "$entry" || { echo "${entry} がありません"; exit 1; }
+            mkdir -p "package/${name}/$(dirname "$entry")"
+            cp -R "$entry" "package/${name}/$(dirname "$entry")/"
+          done < .github/release-files.txt
           cd package
           7z a "${name}.zip" "${name}"
       - uses: actions/upload-artifact@v4
