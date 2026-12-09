@@ -10,3 +10,4 @@ dist/
 *.so
 *.pyd
 *.dylib
+*.whl
