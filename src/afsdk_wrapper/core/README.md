@@ -65,15 +65,16 @@ AF SDK に依存しない、ラッパーのデータ型と純粋関数。Rust �
 
 ## Rust 移行
 
-方針は Rust 優先（.NET に触れない処理はすべて Rust で実装し、`afsdk_wrapper._rust` で公開する）。Python で実装済みの部分は、公開 API（`afsdk_wrapper.core`・`adapters` のクラスとメソッド）と仕様テストを変えずに、PR を分けて Rust へ移す。
+方針は Rust 優先（.NET に触れない処理はすべて Rust で実装し、`afsdk_wrapper._rust` で公開する）。目的は Python 実装よりも処理を高速にすること。Python で実装済みの部分は、公開 API（`afsdk_wrapper.core`・`adapters` のクラスとメソッド）と仕様テストを変えずに、PR を分けて Rust へ移す。
 
 | 段階 | 対象 | 状況 |
 | --- | --- | --- |
 | 1 | `quality_from_status`、`order_results` | 済み（#26、#27） |
 | 2 | core のデータ型（列挙型、`StatusFlags`、`DigitalState`、`PointInfo`、`ElementInfo`、`AttributeInfo`、`PointError`、`PIValue`、`PointValue`、`PointValues`、`PointSummaries`、`AttributeValue`）を PyO3 のクラスにし、Python の `Enum`・dataclass を置き換える | 済み（#40、#41、#42）。`Enum`・dataclass との違いは [crates/afsdk-python/README.md](../../../crates/afsdk-python/README.md) |
-| 3 | adapters の .NET に触れない処理（`AFTime.UtcSeconds` からの時刻の変換と丸め、`PIPointType` などの列挙の対応表、`AFSummaryTypes` のビットの合成、`AFClient` のパスの検査、引数の検査、一括取得の結果の組み立て）を Rust の関数にし、adapters からは .NET のオブジェクトから取り出した値（数値・文字列など）だけを渡す | 済み（#43、#45、本 PR）。.NET のオブジェクトの判定（エラーを包んだ値か、`null` か）と、それに基づく分岐は .NET に触れるため adapters に残す |
+| 3 | adapters の .NET に触れない処理（`AFTime.UtcSeconds` からの時刻の変換と丸め、`PIPointType` などの列挙の対応表、`AFSummaryTypes` のビットの合成、`AFClient` のパスの検査、引数の検査、一括取得の結果の組み立て）を Rust の関数にし、adapters からは .NET のオブジェクトから取り出した値（数値・文字列など）だけを渡す | 済み（#43、#45、#46）。.NET のオブジェクトの判定（エラーを包んだ値か、`null` か）と、それに基づく分岐は .NET に触れるため adapters に残す |
 
 - 移行の各段階で、`tests/fixtures/` の言語非依存データと Python の仕様テストが変わらず通ることを確認する
+- 移行の各段階で、Python 実装（移行前の版）と同じ入力で処理時間を比較し、速くなったことを確認する（計測の条件と結果は PR に記載する）。v0.1.0 と v0.2.0 を疑似 AF SDK で比べた結果、AF SDK の値の変換（10 万件）は約 2 倍速くなった。境界のコスト（.NET の値を Python で取り出す処理、Python の `datetime` などのオブジェクトの生成）が残りの時間の大部分を占める
 - 疑似 AF SDK（`fakes/afsdk/`）は開発・テスト専用のため移行の対象外
 
 
