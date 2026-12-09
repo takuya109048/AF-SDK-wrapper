@@ -51,6 +51,7 @@ AF SDK (.NET) ── pythonnet ── adapters/（Python：接続・データ取
 | テストデータ | 言語非依存の入出力データ形式 | [tests/fixtures/README.md](tests/fixtures/README.md) |
 | 実機計測スクリプト | 本物・疑似 AF SDK でのボトルネック内訳計測ツールと手順 | [scripts/README.md](scripts/README.md) |
 | C# ブリッジ設計 | 本物 AF SDK の .NET 境界往復を O(1) 化するオプション C# ブリッジ DLL の設計 | [docs/csharp-bridge-design.md](docs/csharp-bridge-design.md) |
+| C# ブリッジ実装 | オプション C# ブリッジ DLL（`AfsdkWrapper.Bridge`）のソース・ビルド・ローカル検証手順 | [bridge/AfsdkWrapper.Bridge/README.md](bridge/AfsdkWrapper.Bridge/README.md) |
 | 引き継ぎ | セッション間の作業引き継ぎメッセージ（現在の状態・次の作業の候補） | [docs/handoff.md](docs/handoff.md) |
 
 ## リファレンス

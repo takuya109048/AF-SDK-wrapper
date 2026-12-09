@@ -5,7 +5,7 @@
 ```text
 AGENTS.md（または CLAUDE.md）、README.md、docs/usage.md、src/afsdk_wrapper/core/README.md（特に「純粋関数」と「Rust 移行」）、crates/afsdk-core/README.md、crates/afsdk-python/README.md、src/afsdk_wrapper/adapters/README.md、fakes/afsdk/README.md、tests/fixtures/README.md を読んでから作業を再開してください。
 
-## 現在の状態（main は #67 まで）
+## 現在の状態（main は #TBD まで）
 - 疑似 AF SDK（fakes/afsdk）: PI Data Archive（タグ検索・記録値・内挿値・サマリー・一括取得・filterExpression）と AF の階層（要素・属性・属性の現在値）。.NET の System 名前空間の疑似を含む。範囲は #35 の時点から変わっていない
 - core（Python 公開 API。実装はすべて Rust）:
   - データ型（列挙型、StatusFlags、DigitalState、PIValue、PointValue(s)、PointColumns、PointSummaries、PointError、ElementInfo、AttributeInfo、AttributeValue など）は PyO3 のクラス（#40〜#42、#65）
@@ -18,7 +18,7 @@ AGENTS.md（または CLAUDE.md）、README.md、docs/usage.md、src/afsdk_wrapp
 - 高速化（#61）: PIValue の比較・生成と order_results を高速化した（PIValue.__eq__ の Rust 直接比較による datetime・タプル生成の廃止、PointValue/PointValues/PointSummaries/AttributeValue.__eq__ のタプル生成廃止、datetime/timedelta 判定の exact ファーストパスと intern! による属性名キャッシュ、afsdk_core::order_result_indices と AsciiInsensitive 借用キーによるゼロコピー照合、_rust.order_results への Python ループ統合）。v0.3.2 でリリースした
 - 実機計測ツール（#64）: 本物・疑似 AF SDK 両対応のボトルネック内訳計測スクリプト `scripts/benchmark_afsdk.py` と手順 `scripts/README.md` を追加（PI I/O・pythonnet 境界・`Status` の `is` キャッシュヒット率・Rust 組み立て・遅延 `datetime` 生成を分解計測）
 - 列指向 API（#65、#66）: `PointColumns`（Rust 所有の連続配列 `timestamps_us: i64` / `values: f64` / `qualities: u8` / `flags: u8` を Python Buffer Protocol 経由の読み取り専用 1D `memoryview` としてゼロコピー公開）と `point_columns_from_parts`・`point_columns_from_buffers`（C 連続バッファからの O(1) 一括検証・構築）・`PIClient.recorded_values_columns` / `interpolated_values_columns` を追加。外部依存ゼロのまま NumPy / Arrow 等へゼロコピー受け渡し可能。v0.4.0 でリリースした
-- C# ブリッジ設計（#66）: 本物 AF SDK の .NET 境界往復を O(1) に減らすオプション C# ブリッジ DLL の設計書 `docs/csharp-bridge-design.md` を追加（`point_columns_from_buffers` と同一のバイナリ契約・リファレンス実装・フォールバック方針・実機確認項目を整理）。v0.4.0 に含めた
+- C# ブリッジ実装（#66、#TBD）: 本物 AF SDK の .NET 境界往復を O(1) に減らすオプション C# ブリッジ DLL の設計書 `docs/csharp-bridge-design.md` および C# 5 互換実装 `bridge/AfsdkWrapper.Bridge/`（`ColumnExtractor.cs`・`.csproj`・`csc.exe` 用 `build.ps1`・公式リファレンス準拠スタブでの C# 単体テスト `tests/run_tests.ps1`）を追加（10 万件の C# 抽出は 1.59 ms、DLL サイズ 6 KB）
 - リリース: v0.1.0（2026-12-08、#37）、v0.2.0（2026-12-09、#49。Rust 移行）、v0.3.0（2026-12-09、#54。#52 の高速化）、v0.3.1（2026-12-09、#56 の高速化）、v0.3.2（2026-12-09、#60・#61 の高速化）、v0.4.0（2026-12-10、#64・#65・#66 の列指向 API・実機計測ツール・C# ブリッジ設計）をリリース済み。いずれも Release ワークフロー（#37、#38）で作成し、zip に wheel（_rust.pyd を含む）・README.md・RELEASE_NOTES.md・usage.md を入れている。main のバージョンは 0.4.0
 - テスト: Python 581 件・Rust 33 件。tests/fixtures/core/ の JSON（quality_from_status、order_results、utc_timestamp、af_enum_values、validation、point_columns）を Python と Rust の両方で検証する
 

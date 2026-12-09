@@ -1,0 +1,42 @@
+# AfsdkWrapper.Bridge（オプション C# ブリッジ DLL）
+
+本物の AF SDK（Windows + `.NET Framework 4.7.2/4.8` + `pythonnet 3`）で `AFValues` を 1 パスの JIT 最適化ループで 4 本のリトルエンディアンバイト列へ変換し、Python ⇄ .NET の境界往復を O(N) から O(1) へ削減するためのオプション DLL。
+
+設計の背景・バイナリ契約・フォールバック方針の詳細は [docs/csharp-bridge-design.md](../../docs/csharp-bridge-design.md) を参照。
+
+## 構成
+
+| パス | 内容 |
+| --- | --- |
+| `ColumnExtractor.cs` | C# 5 互換のブリッジ実装（`ColumnPackResult` / `ColumnExtractor.ExtractColumns`） |
+| `AfsdkWrapper.Bridge.csproj` | `.NET Framework 4.7.2`（`net472`）向けプロジェクトファイル（`dotnet build` / `msbuild` 用） |
+| `build.ps1` | Windows 標準の `.NET Framework 4.x` コンパイラ（`csc.exe`）で .NET SDK なしに DLL をビルドするスクリプト |
+| `tests/` | `OSIsoft.AFSDK.dll` がない開発環境で、公式リファレンス準拠の最小スタブに対してコンパイル・動作検証を行う C# 単体テスト |
+
+## 本物 AF SDK 環境（Windows）でのビルド
+
+### 方法 1: Windows 標準の `csc.exe` を使う（.NET SDK 不要・推奨）
+
+```powershell
+# OSIsoft.AFSDK.dll が標準パス（PIPC / GAC）にない場合は環境変数を設定
+$env:AFSDK_ASSEMBLY_DIR = "C:\Program Files (x86)\PIPC\AF\PublicAssemblies\4.0"
+
+powershell -ExecutionPolicy Bypass -File .\bridge\AfsdkWrapper.Bridge\build.ps1
+```
+
+既定では `bridge/AfsdkWrapper.Bridge/bin/Release/AfsdkWrapper.Bridge.dll` に出力される。出力先は `-OutDir` で変更できる。
+
+### 方法 2: `dotnet build` を使う（.NET SDK 導入済み環境）
+
+```powershell
+$env:AFSDK_ASSEMBLY_DIR = "C:\Program Files (x86)\PIPC\AF\PublicAssemblies\4.0"
+dotnet build bridge/AfsdkWrapper.Bridge/AfsdkWrapper.Bridge.csproj -c Release
+```
+
+## 開発環境でのローカル検証（スタブ参照テスト）
+
+本物の `OSIsoft.AFSDK.dll` がない Windows 環境でも、公式リファレンスと同一シグネチャの最小スタブ（`tests/StubAfsdk.cs`）に対して `ColumnExtractor.cs` を `/warnaserror+` でコンパイルし、.NET Framework CLR 上で単体テストを実行できる。
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\bridge\AfsdkWrapper.Bridge\tests\run_tests.ps1
+```

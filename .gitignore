@@ -11,3 +11,8 @@ dist/
 *.pyd
 *.dylib
 *.whl
+*.dll
+*.exe
+*.pdb
+bridge/**/bin/
+bridge/**/obj/

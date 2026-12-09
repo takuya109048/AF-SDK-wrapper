@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net472</TargetFramework>
+    <AssemblyName>AfsdkWrapper.Bridge</AssemblyName>
+    <RootNamespace>AfsdkWrapper.Bridge</RootNamespace>
+    <LangVersion>5</LangVersion>
+    <Optimize>true</Optimize>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="ColumnExtractor.cs" />
+  </ItemGroup>
+  <ItemGroup>
+    <Reference Include="OSIsoft.AFSDK">
+      <HintPath>$(AFSDK_ASSEMBLY_DIR)\OSIsoft.AFSDK.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
+</Project>
