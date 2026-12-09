@@ -121,6 +121,25 @@ where
     Ok(iter.fold(0, |bits, member| bits | member.af_value()))
 }
 
+/// サマリーの結果のキー（`AFSummaryTypes` の 1 つのフラグの値）の列を `SummaryType` の列にする。
+///
+/// # Errors
+///
+/// 対応するメンバーがない値、または同じ種別の重複は `CoreError::InvalidArgument`。
+pub fn summary_types_from_af_values(values: &[i64]) -> Result<Vec<SummaryType>, CoreError> {
+    let mut members: Vec<SummaryType> = Vec::with_capacity(values.len());
+    for &value in values {
+        let member = SummaryType::from_af_value(value)?;
+        if members.contains(&member) {
+            return Err(CoreError::InvalidArgument(format!(
+                "duplicate AFSummaryTypes value: {value}"
+            )));
+        }
+        members.push(member);
+    }
+    Ok(members)
+}
+
 impl CalculationBasis {
     /// AF SDK の `AFCalculationBasis` の値。
     #[must_use]
@@ -217,5 +236,16 @@ mod tests {
         );
         assert!(summary_types_af_value([]).is_err());
         assert!(SummaryType::from_af_value(3).is_err());
+    }
+
+    #[test]
+    fn summary_result_keys_are_converted_and_duplicates_rejected() {
+        assert_eq!(
+            summary_types_from_af_values(&[8192, 1]),
+            Ok(vec![SummaryType::PercentGood, SummaryType::Total])
+        );
+        assert_eq!(summary_types_from_af_values(&[]), Ok(vec![]));
+        assert!(summary_types_from_af_values(&[1, 1]).is_err());
+        assert!(summary_types_from_af_values(&[3]).is_err());
     }
 }

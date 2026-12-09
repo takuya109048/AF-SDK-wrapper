@@ -17,7 +17,9 @@ from afsdk_wrapper.core import (
     AttributeInfo,
     AttributeValue,
     ElementInfo,
-    InvalidArgumentError,
+    parse_asset_path,
+    parse_attribute_path,
+    parse_element_path,
 )
 
 
@@ -63,7 +65,13 @@ class AFClient:
 
     def attributes(self, path: str) -> tuple[AttributeInfo, ...]:
         """要素の属性（path に | がない場合）、または属性の子属性（| がある場合）の一覧。"""
-        owner = self._attribute(path) if "|" in path else self._element(path)
+        element_path, attribute_path = parse_asset_path(path)
+        element = self._find_element(element_path)
+        owner = (
+            element
+            if attribute_path is None
+            else self._find_attribute(element, path, attribute_path)
+        )
         with translate_errors():
             return tuple(convert.to_attribute_info(attribute) for attribute in owner.Attributes)
 
@@ -80,30 +88,25 @@ class AFClient:
         return convert.to_attribute_value(found, value)
 
     def _element(self, path: str) -> AFElement:
-        _check_relative(path, "element")
-        if "|" in path:
-            raise InvalidArgumentError(f"element path must not contain '|': {path!r}")
-        with translate_errors():
-            found = self._database.Elements[path]
-        if found is None:
-            raise AssetNotFoundError(path)
-        return found
+        return self._find_element(parse_element_path(path))
 
     def _attribute(self, path: str) -> AFAttribute:
-        element_path, _, attribute_path = path.partition("|")
-        if not attribute_path:
-            raise InvalidArgumentError(f"attribute path must be 'element|attribute': {path!r}")
-        _check_relative(attribute_path, "attribute")
-        element = self._element(element_path)
+        element_path, attribute_path = parse_attribute_path(path)
+        return self._find_attribute(self._find_element(element_path), path, attribute_path)
+
+    def _find_element(self, element_path: str) -> AFElement:
+        """検査済みの要素のパスで要素を探す。"""
+        with translate_errors():
+            found = self._database.Elements[element_path]
+        if found is None:
+            raise AssetNotFoundError(element_path)
+        return found
+
+    @staticmethod
+    def _find_attribute(element: AFElement, path: str, attribute_path: str) -> AFAttribute:
+        """検査済みの属性のパスで要素の属性を探す。見つからなければ path を示す。"""
         with translate_errors():
             found = element.Attributes[attribute_path]
         if found is None:
             raise AssetNotFoundError(path)
         return found
-
-
-def _check_relative(path: str, kind: str) -> None:
-    """AF データベースからの相対パス（空の名前・先頭の \\ や . を含まない）か検査する。"""
-    separator = "|" if kind == "attribute" else "\\"
-    if path.startswith(("\\", ".", "|")) or any(part == "" for part in path.split(separator)):
-        raise InvalidArgumentError(f"invalid {kind} path: {path!r}")
