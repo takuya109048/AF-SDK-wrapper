@@ -50,10 +50,11 @@ Python の `@dataclass(frozen=True)` と同じように使える。
   - マイクロ秒から `datetime` を作るときは、`afsdk_core` の `UtcTimestamp::to_civil` で暦の日時に分解し、`datetime(年, 月, 日, 時, 分, 秒, マイクロ秒, timezone.utc)` を 1 回呼び出す（エポックに `timedelta` を足すより Python の呼び出しが少ない）
   - AF SDK の値から作る `PIValue`（`pi_value_from_parts` / `pi_values_from_parts`）は、時刻の `datetime` を最初に `timestamp` を参照したとき（`==`・`hash`・repr を含む）に作って保持する。`timestamp` を参照しない処理で `datetime` を作らないため。範囲は作るときに検査し、2 回目以降の参照は同じオブジェクトを返す
   - `timestamp` はタイムゾーン付きの UTC の `datetime`。オフセットが 0 の別のタイムゾーンは `timezone.utc` にそろえる。タイムゾーンがない、またはオフセットが 0 でなければ `InvalidArgumentError`、`datetime` でなければ `TypeError`
+  - `datetime` / `timedelta` からマイクロ秒を求めるときは、エポックとの差を `timedelta(microseconds=1)` で切り捨て除算して 1 回で求める（`days` などの属性を 1 つずつ取り出さない）。タイムゾーンが `timezone.utc` の `datetime` は、オフセットの確認と作り直しを省く。長さ 0 と 1 µs の `timedelta` は最初に作って使い回す
   - 値が上記の型でなければ `TypeError`（`bool` は `int` より先に判定し、型を保つ）
 - 値を含む型は、中身（`PIValue`、値のタプル、サマリーの対応表）を Python のオブジェクトへの参照で保持する。取り出すたびに全件を作り直す複製を避け、同一性（`values.values[0] is first`）も保つため。`PointValues` はタプル以外の列も受け付けてタプルにし、要素が `PIValue` でなければ `TypeError`。`PointSummaries` は受け取った対応表をそのまま保持し、キーが `SummaryType`・値が `PIValue` のタプルでなければ `TypeError`
 - `==` / `hash` / repr は、dataclass と同じくフィールドの Python のオブジェクトで行う（`PIValue(t, 1) == PIValue(t, 1.0)` など Python の規則に従う）。`PIValue` は時刻が異なれば Python のオブジェクトを作らずに偽とする
-- `PIValue` の生成は 1 件あたり約 0.7 µs で、v0.1.0 の Python の dataclass（約 1.3 µs）より速い。値の参照は約 0.03 µs（dataclass は約 0.04 µs）（Linux・Python 3.13 で v0.1.0 と v0.2.0 を比べた値）
+- `PIValue` の生成（UTC の `datetime` から）は 1 件あたり約 0.34 µs（v0.3.0 は約 0.64 µs、v0.1.0 の Python の dataclass は約 1.3 µs）。値の参照は約 0.03 µs（dataclass は約 0.04 µs）（Linux・Python 3.13 で比べた値）
 
 ## 公開する内部関数（`afsdk_wrapper._rust`）
 
