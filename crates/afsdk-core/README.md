@@ -37,8 +37,10 @@
 ## 実装済みの純粋関数
 
 - `quality_from_status(status: i64) -> Result<StatusFlags, CoreError>`
-- AF SDK の値・規則（`src/af.rs`）: `PointType::from_af_code`、`SummaryType::af_flag` / `from_af_flag`、`summary_types_af_flags`、`CalculationBasis` / `TimestampCalculation` / `BoundaryType` / `RetrievalMode` の `af_code`、`check_element_path`、`split_attribute_path`、`check_positive`（パスは `tests/fixtures/core/af_path.json` で Python 版と一致を確認）
 - `UtcTimestamp::from_seconds(seconds: f64) -> Result<UtcTimestamp, CoreError>`（秒をマイクロ秒に偶数丸め）と `UtcTimestamp::as_seconds(self) -> f64`（`tests/fixtures/core/utc_timestamp.json` で Python 版と一致を確認）
+- `PointType::from_af_value(value: i64) -> Result<PointType, CoreError>`、`SummaryType::from_af_value`、`summary_types_af_value(types) -> Result<i64, CoreError>`、各列挙型の `af_value(self) -> i64`（AF SDK の列挙型の値との対応。`src/af_codes.rs`、`tests/fixtures/core/af_enum_values.json` で Python 版と一致を確認）
+- `summary_types_from_af_values(values: &[i64]) -> Result<Vec<SummaryType>, CoreError>`（サマリーの結果のキー。重複は `CoreError`）
+- `check_positive`、`element_path`、`attribute_path`、`asset_path`（`AssetPath` を返す。`src/validation.rs`、`tests/fixtures/core/validation.json` で Python 版と一致を確認）
 - `order_results<T: HasPointName + Clone, S: AsRef<str>>(requested: &[S], results: &[Result<T, PointError>]) -> Vec<Result<T, PointError>>`
 
 ## 検証コマンド

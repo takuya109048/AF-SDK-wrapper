@@ -48,7 +48,7 @@ values = client.recorded_values(["Plant.Flow", "Plant.Valve"], "*-1d", "*")
 - `tags` にタグ名を 1 つ（`str`）渡した場合は、その PI Point の結果（`PointValue` / `PointValues` / `PointSummaries`）を返し、PI Point 単位の失敗は例外にする
 - `tags` にタグ名の列を渡した場合は、`PIPointList` で一括取得し、要求した順の `tuple[ValueResult, ...]` / `tuple[ValuesResult, ...]` / `tuple[SummariesResult, ...]` を返す（並べ替えは core の `order_results`）。PI Point 単位の失敗は例外にせず `PointError` として返す
 - `summary` の一括版は、疑似 AF SDK の対象範囲に `PIPointList.Summary` がないため、PI Point ごとに `PIPoint.Summary` を呼んで同じ形に揃える（リファレンスと異なる実装）
-- 一括取得のページング設定は `PIClient.connect(..., page_size=1000)` で指定する（`PIPageType.TagCount`）
+- 一括取得のページング設定は `PIClient.connect(..., page_size=1000)` で指定する（`PIPageType.TagCount`）。`page_size` と `count` の検査（正の整数）は core の `check_positive`（Rust）で行う
 - `filter_expression` は AF SDK の `filterExpression`（Performance Equation の真偽の式。例: `"'Plant.Flow' > 50"`）にそのまま渡し、偽になった値を結果から除く。`include_filtered=True` なら、除いた区間の先頭に SYSTEM デジタルステート `Filtered` の Bad 値（`PIValue(value=DigitalState("Filtered", 244), quality=BAD)`）を入れる（`includeFilteredValues`）。式の解釈はラッパーでは行わない
   - 式の構文の誤りは PI Point 単位の失敗（`PIException`）として扱う: 単一のタグ名では `PointDataError`、一括取得では `PointError(kind=DATA_ERROR)`
   - 一括取得では、同じ式が各 PI Point に適用される
@@ -72,7 +72,7 @@ values = client.recorded_values(["Plant.Flow", "Plant.Valve"], "*-1d", "*")
 | `attribute(path)` | `AFAttributes[パス]` | `AttributeInfo` |
 | `attribute_value(path)` | `AFAttribute.GetValue()` | `AttributeValue`（PI Point データ参照ではスナップショット） |
 
-- パスは AF データベースからの相対パスで指定する。要素は `\` で区切り（`Area1\Pump01`）、属性は要素のパスに `|` で続ける（`Area1\Pump01|Flow|High Limit`）。パスの検査と分割は core の `check_element_path` / `split_attribute_path`（Rust）で行う。`attributes(path)` は `|` を含めば属性の子属性、含まなければ要素の属性を返す
+- パスは AF データベースからの相対パスで指定する。要素は `\` で区切り（`Area1\Pump01`）、属性は要素のパスに `|` で続ける（`Area1\Pump01|Flow|High Limit`）。`attributes(path)` は `|` を含めば属性の子属性、含まなければ要素の属性を返す。パスの検査と分割は core の `parse_element_path` / `parse_attribute_path` / `parse_asset_path`（Rust）で行う
 - 結果の `path` は AF SDK の `GetPath()` の完全なパス（`\\PI System\データベース\…`）
 - 要素・属性が見つからなければ `AssetNotFoundError`。属性の PI Point を解決できなければ `PointDataError`
 - `AttributeInfo.pi_point` は `AFAttribute.PIPoint` のタグ名。そのため PI Point データ参照の属性を一覧するときにも PI Point の解決が行われる
@@ -100,10 +100,11 @@ values = client.recorded_values(["Plant.Flow", "Plant.Valve"], "*-1d", "*")
 | --- | --- |
 | `AFValue` → `PIValue` | adapters は `Timestamp.UtcSeconds`（本物・疑似とも `float`）、`Value`（`AFEnumerationValue` は `DigitalState` に変換）、`Status` のビット値を取り出し、core の `pi_value_from_parts` / `pi_values_from_parts`（Rust）で `PIValue` を作る（時刻はマイクロ秒に丸める）。`DateTime` を介さないのは、pythonnet 3 では .NET の `DateTime` が Python の `datetime` に自動変換されないため |
 | エラーを包んだ `AFValue` / `AFValues` → `PointError` | 一括取得で `Status=Bad` かつ `Value` が例外の `AFValue`（またはその 1 件だけの `AFValues`）を `PointError(kind=DATA_ERROR)` にする |
-| `PIPoint` → `PointInfo` | `Name`, `PointType`, `Step`。`PointType` は `PIPointType` の数値（`System.Convert.ToInt32`）から core の `point_type_from_af_code`（Rust）で求める |
-| core の列挙型 → AF SDK の列挙型 | `SummaryType` の集合は core の `summary_types_af_flags`（Rust）でフラグの値に合成し、`AFSummaryTypes(値)` にする。結果の `AFSummaryTypes` は `summary_type_from_af_flag` で戻す。`CalculationBasis`・`TimestampCalculation`・`BoundaryType`・`RetrievalMode` は core の `af_code`（Rust）で AF SDK の数値にし、列挙型のコンストラクター（`AFCalculationBasis(値)` など）で作る |
+| `PIPoint` → `PointInfo` | `Name`, `PointType`, `Step`。`PointType` は `System.Convert.ToInt32` で取り出した値を core の `point_type_from_af_value`（Rust）で変換する |
+| core の列挙型 ↔ AF SDK の列挙型 | 値の対応は core（Rust）の `*_af_value` / `*_from_af_value` で求め、AF SDK の列挙型は値から列挙型のコンストラクター（`AFBoundaryType(値)` など）で作る。`SummaryType` の集合は `summary_types_af_value` で `AFSummaryTypes` のフラグの値に合成する。サマリーの結果のキー（`AFSummaryTypes`）は `summary_type_from_af_value` で `SummaryType` にする |
 | `datetime` → `AFTime` | core の `utc_seconds`（Rust）で求めた UTC の 1970-01-01 からの秒数（`float`）を `AFTime(Double)` に渡す（`AFTime(DateTime)` は pythonnet の型変換に依存するため使わない） |
 | `timedelta` → `AFTimeSpan` | `AFTimeSpan(0, 0, 0, 0, 0, 秒数, 0)`。秒数は core の `interval_seconds`（Rust）で求める（`AFTimeSpan(TimeSpan)` は `System.TimeSpan` が必要なため使わない） |
+| サマリーの結果（`IDictionary<AFSummaryTypes, AFValues>` / `<AFSummaryTypes, AFValue>`）→ `PointSummaries` | `KeyValuePair` を反復してキーの値（`System.Convert.ToInt32`）と `PIValue` のタプルを取り出し、core の `point_summaries_from_parts`（Rust）で組み立てる |
 | `AFValue.Value` のうち上記以外の型 | `Timestamp` 型の PI Point の値など、core の `PIValueData` にない型は `str()` で文字列にする |
 
 ## pythonnet の挙動の前提
@@ -114,7 +115,7 @@ values = client.recorded_values(["Plant.Flow", "Plant.Valve"], "*-1d", "*")
 | --- | --- |
 | ジェネリック型を `List[String]()` のように型を指定して作る | python.rst（Generic types support the subscript syntax） |
 | `IEnumerable` / `IEnumerable<T>` を Python の `for` で反復する | python.rst（Managed arrays and managed objects that implement the IEnumerable ... can be iterated over） |
-| 列挙型を値から `AFSummaryTypes(ビット値)` のようにコンストラクターで作る | CHANGELOG 3.0.0（use enum members or enum constructor） |
+| 列挙型を値から `AFSummaryTypes(ビット値)`・`AFBoundaryType(値)` のようにコンストラクターで作る | CHANGELOG 3.0.0（use enum members or enum constructor） |
 | 静的メソッド（`System.Convert.ToInt32`）を呼ぶ | python.rst（Static methods may be called ... through the class） |
 | インデクサー（`PIServers()[name]`、`AFElements[path]` など）を `[]` で呼ぶ | python.rst（Using Indexers: one can call the indexer using standard Python indexing syntax） |
 | .NET の例外を `except` で捕捉する | python.rst（Managed exceptions can be raised and caught in the same way as ordinary Python exceptions） |

@@ -1,15 +1,19 @@
 //! AF SDK の値と core のデータ型の間の、.NET に触れない変換（`src/afsdk_wrapper/core/README.md`）。
 //!
 //! adapters は .NET のオブジェクトから数値・文字列などを取り出して渡し、時刻の丸め・品質の判定・
-//! `PIValue` の組み立ては `afsdk_core` の実装で行う。
+//! `PIValue` の組み立て、列挙型と AF SDK の列挙型の値の対応は `afsdk_core` の実装で行う。
 
 use afsdk_core::{CoreError, UtcTimestamp, quality_from_status};
 use pyo3::exceptions::{PyOverflowError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::PyTuple;
+use pyo3::types::{PyDict, PyTuple};
 
+use crate::enums::{
+    BoundaryType, CalculationBasis, PointType, RetrievalMode, SummaryType, TimestampCalculation,
+};
 use crate::values::{
-    PIValue, PIValueData, aware_micros, invalid_argument, timedelta_micros, utc_datetime,
+    PIValue, PIValueData, PointSummaries, aware_micros, invalid_argument, timedelta_micros,
+    utc_datetime,
 };
 
 fn core_error(py: Python<'_>, error: CoreError) -> PyErr {
@@ -99,6 +103,86 @@ pub fn pi_values_from_parts<'py>(
     PyTuple::new(py, built)
 }
 
+/// AF SDK の `PIPointType` の値を `PointType` にする。対応しない値は `InvalidArgumentError`。
+#[pyfunction]
+pub fn point_type_from_af_value(py: Python<'_>, value: i64) -> PyResult<PointType> {
+    afsdk_core::PointType::from_af_value(value)
+        .map(PointType::from)
+        .map_err(|error| core_error(py, error))
+}
+
+/// AF SDK の `AFSummaryTypes` の 1 つのフラグの値を `SummaryType` にする。対応しない値は `InvalidArgumentError`。
+#[pyfunction]
+pub fn summary_type_from_af_value(py: Python<'_>, value: i64) -> PyResult<SummaryType> {
+    afsdk_core::SummaryType::from_af_value(value)
+        .map(SummaryType::from)
+        .map_err(|error| core_error(py, error))
+}
+
+/// `SummaryType` の集合を `AFSummaryTypes` のフラグの値に合成する。空なら `InvalidArgumentError`。
+#[pyfunction]
+pub fn summary_types_af_value(py: Python<'_>, types: &Bound<'_, PyAny>) -> PyResult<i64> {
+    let members = types
+        .try_iter()?
+        .map(|item| {
+            Ok(afsdk_core::SummaryType::from(
+                item?.extract::<SummaryType>()?,
+            ))
+        })
+        .collect::<PyResult<Vec<_>>>()?;
+    afsdk_core::summary_types_af_value(members).map_err(|error| core_error(py, error))
+}
+
+/// サマリーの結果（種別の値 `AFSummaryTypes` と値の列の組）から `PointSummaries` を作る。
+///
+/// 種別の値に対応しないもの・重複がある、または 2 つの列の長さが異なれば `InvalidArgumentError`。
+#[pyfunction]
+pub fn point_summaries_from_parts<'py>(
+    py: Python<'py>,
+    point_name: &str,
+    summary_types: Vec<i64>,
+    values: Vec<Bound<'py, PyAny>>,
+) -> PyResult<Bound<'py, PyAny>> {
+    if summary_types.len() != values.len() {
+        return Err(invalid_argument(
+            py,
+            "summary_types and values must have the same length",
+        ));
+    }
+    let members = afsdk_core::summary_types_from_af_values(&summary_types)
+        .map_err(|error| core_error(py, error))?;
+    let summaries = PyDict::new(py);
+    for (member, group) in members.into_iter().zip(values) {
+        summaries.set_item(SummaryType::from(member), group)?;
+    }
+    py.get_type::<PointSummaries>()
+        .call1((point_name, summaries))
+}
+
+/// `CalculationBasis` を AF SDK の `AFCalculationBasis` の値にする。
+#[pyfunction]
+pub fn calculation_basis_af_value(basis: CalculationBasis) -> i64 {
+    afsdk_core::CalculationBasis::from(basis).af_value()
+}
+
+/// `TimestampCalculation` を AF SDK の `AFTimestampCalculation` の値にする。
+#[pyfunction]
+pub fn timestamp_calculation_af_value(timestamp: TimestampCalculation) -> i64 {
+    afsdk_core::TimestampCalculation::from(timestamp).af_value()
+}
+
+/// `BoundaryType` を AF SDK の `AFBoundaryType` の値にする。
+#[pyfunction]
+pub fn boundary_type_af_value(boundary: BoundaryType) -> i64 {
+    afsdk_core::BoundaryType::from(boundary).af_value()
+}
+
+/// `RetrievalMode` を AF SDK の `AFRetrievalMode` の値にする。
+#[pyfunction]
+pub fn retrieval_mode_af_value(mode: RetrievalMode) -> i64 {
+    afsdk_core::RetrievalMode::from(mode).af_value()
+}
+
 /// 変換の関数をモジュールに登録する。
 pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(utc_seconds, module)?)?;
@@ -106,5 +190,13 @@ pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(datetime_from_utc_seconds, module)?)?;
     module.add_function(wrap_pyfunction!(pi_value_from_parts, module)?)?;
     module.add_function(wrap_pyfunction!(pi_values_from_parts, module)?)?;
+    module.add_function(wrap_pyfunction!(point_summaries_from_parts, module)?)?;
+    module.add_function(wrap_pyfunction!(point_type_from_af_value, module)?)?;
+    module.add_function(wrap_pyfunction!(summary_type_from_af_value, module)?)?;
+    module.add_function(wrap_pyfunction!(summary_types_af_value, module)?)?;
+    module.add_function(wrap_pyfunction!(calculation_basis_af_value, module)?)?;
+    module.add_function(wrap_pyfunction!(timestamp_calculation_af_value, module)?)?;
+    module.add_function(wrap_pyfunction!(boundary_type_af_value, module)?)?;
+    module.add_function(wrap_pyfunction!(retrieval_mode_af_value, module)?)?;
     Ok(())
 }

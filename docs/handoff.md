@@ -1,49 +1,50 @@
-# セッション引き継ぎ（2026-12-08 時点）
+# セッション引き継ぎ（2026-12-09 時点）
 
 次のセッションの開始時に貼り付ける引き継ぎメッセージ。仕様・方針の正は各 README であり、本ファイルは作業の再開に必要な要点と経緯をまとめたもの（内容が README と食い違う場合は README に従う）。
 
 ```text
-AGENTS.md（または CLAUDE.md）、README.md、docs/usage.md、src/afsdk_wrapper/core/README.md、crates/afsdk-core/README.md、crates/afsdk-python/README.md、src/afsdk_wrapper/adapters/README.md、fakes/afsdk/README.md を読んでから作業を再開してください。
+AGENTS.md（または CLAUDE.md）、README.md、docs/usage.md、src/afsdk_wrapper/core/README.md（特に「純粋関数」と「Rust 移行」）、crates/afsdk-core/README.md、crates/afsdk-python/README.md、src/afsdk_wrapper/adapters/README.md、fakes/afsdk/README.md、tests/fixtures/README.md を読んでから作業を再開してください。
 
-## 現在の状態（main は #35 まで）
-- 疑似 AF SDK（fakes/afsdk）:
-  - PI Data Archive: PIServers・PIServer・PIPoint（FindPIPoints、CurrentValue、RecordedValue(s)、RecordedValuesByCount、InterpolatedValue(s)、InterpolatedValuesByCount、InterpolatedValuesAtTimes、Summary、Summaries）と PIPointList の一括取得
-  - AF の階層: PISystems・PISystem・AFDatabases・AFDatabase・AFElements・AFElement・AFAttributes・AFAttribute（名前・相対パスによる検索、GetPath、PIPoint、GetValue。データ参照は PI Point のみ）（#32）
-  - filterExpression: Performance Equation の一部（取得対象の PI Point 自身の値、数値・文字列、算術・関係・And/Or/Not、括弧）を評価。includeFilteredValues は Filtered（244）の Bad 値（#34）
-  - .NET の System 名前空間の疑似（Exception、String、Convert.ToInt32、List / Dictionary / KeyValuePair）。.NET コレクションの引数に Python の list などを渡すと FakeNotSupportedError
-- core（Python 公開 API + Rust 実装）:
-  - データ型: PIValue、PointValue(s)、PointSummaries、PointError、ElementInfo・AttributeInfo・AttributeValue（#33）など。quality_from_status、order_results は Rust（crates/afsdk-core）に委譲
+## 現在の状態（main は #46 まで）
+- 疑似 AF SDK（fakes/afsdk）: PI Data Archive（タグ検索・記録値・内挿値・サマリー・一括取得・filterExpression）と AF の階層（要素・属性・属性の現在値）。.NET の System 名前空間の疑似を含む。範囲は #35 の時点から変わっていない
+- core（Python 公開 API。実装はすべて Rust）:
+  - データ型（列挙型、StatusFlags、DigitalState、PIValue、PointValue(s)、PointSummaries、PointError、ElementInfo、AttributeInfo、AttributeValue など）は PyO3 のクラス（#40〜#42）
+  - 純粋関数: quality_from_status、order_results、時刻と値の変換（utc_seconds など。#43）、AF SDK の列挙型の値との対応（point_type_from_af_value、summary_types_af_value など。#45）、パスと引数の検査（parse_element_path / parse_attribute_path / parse_asset_path / check_positive）とサマリーの組み立て（point_summaries_from_parts）（#46）
   - Rust: 純粋クレート crates/afsdk-core と PyO3 バインディング crates/afsdk-python（afsdk_wrapper._rust）
-- adapters:
-  - PIClient（タグ検索、現在値・記録値・内挿値・サマリー、単一タグと一括取得）。記録値・内挿値の取得に filter_expression / include_filtered を追加（#35）
-  - AFClient（connect、elements、element、attributes、attribute、attribute_value。パスは AF データベースからの相対パス）（#33）
-- 利用者向け: docs/usage.md（使い方ガイド。Python の例は疑似 AF SDK で実行して出力を照合する文書テスト tests/docs/test_usage_guide.py で検証）（#31）
-- CI: Python 3.12 / 3.13（maturin ビルド・pytest・ruff・mypy）と Rust（cargo fmt --check・cargo clippy --all-targets -- -D warnings・cargo test）。テストは Python 407 件・Rust 15 件
+- adapters: PIClient と AFClient。.NET のオブジェクトから値を取り出して core（Rust）に渡すだけの層になった（Rust 移行の段階 1〜3 はすべて済み）
+- リリース: v0.1.0 のリリースノートと手動実行のリリースワークフロー（#37、#38）。リリースはまだ実行していない
+- テスト: Python 543 件・Rust 29 件。tests/fixtures/core/ の JSON（quality_from_status、order_results、utc_timestamp、af_enum_values、validation）を Python と Rust の両方で検証する
 
 ## 決定済みの方針
-- 本物の AF SDK がある Windows 環境は使えない。実機での検証は計画から外した（#19）
-- pythonnet の挙動は、pythonnet リポジトリの CHANGELOG.md と doc/source/python.rst で確認できたものだけに依存する（adapters/README.md の「pythonnet の挙動の前提」。#33 でインデクサーを追加）
+- Rust 優先: .NET に触れない処理はすべて Rust で実装し、adapters には .NET・pythonnet に触れる処理だけを置く（#39。CLAUDE.md・AGENTS.md・core/README.md の「Rust 移行」）
+- adapters に残すもの: .NET のオブジェクトの判定（エラーを包んだ値か、null か）とそれに基づく分岐、.NET のコレクションの選択（elements("") の AF データベース直下など）（#46）
+- AF SDK の列挙型の値はリファレンスに記載の数値を Rust に持つ。AF SDK の列挙型は値から列挙型のコンストラクター（AFBoundaryType(値) など）で作る（#45）
+- core のデータ型は Python と Rust で 1 対 1 に対応させる。PyO3 のクラスと Enum・dataclass の違いは crates/afsdk-python/README.md
+- 本物の AF SDK がある Windows 環境は使えない。pythonnet の挙動は文書で確認できたものだけに依存する（adapters/README.md の「pythonnet の挙動の前提」）
 - 疑似 AF SDK の文書で確認できない挙動は暫定の独自仕様とし、fakes/afsdk/README.md の「未確定の事項」に書く。ラッパーは暫定仕様に依存しない
-- 機能追加は「疑似 AF SDK（README・実装・テスト）」と「adapters の公開 API」の 2 つの PR に分ける（#32→#33、#34→#35）
-- core のデータ型は Python と Rust で 1 対 1 に対応させる（純粋関数がない型も Rust に構造体を置く）
-- 使い方ガイドの例は文書テストで出力まで照合する。API・例外の一覧は README へのリンクにして重複させない
+- 機能追加は「疑似 AF SDK（README・実装・テスト）」と「adapters の公開 API」の 2 つの PR に分ける
 - filterExpression はラッパーで解釈せず AF SDK にそのまま渡す（#35）
 - AGENTS.md と CLAUDE.md は単独の本文として並存させ、片方を更新したらもう片方も同期する（#25）
 
+## 未処理の PR
+- #44（ドラフト、ブランチ claude/nice-ride-bdtcvx）: 別のセッションが #45・#46 と並行して作った、同じ範囲（列挙の対応表・フラグの合成・パスの検査）の PR。#45・#46 がマージ済みのため内容が重複し、main と衝突する見込み。閉じるかどうかはユーザーに確認する（推奨: 閉じる）
+
 ## 次の作業の候補（未決定。ユーザーに確認する）
-1. core に新しい計算処理（時系列の前処理・集計など）を Rust 実装 + Python 公開で追加する（どの計算を追加するかの要件が未定のため、ユーザーの指定が必要）
-2. AF の属性の時系列データ（AFAttribute.Data）や複数属性の一括取得（AFAttributeList）に対応する
-3. 本物の AF SDK で動かすときの注意点（暫定仕様に依存しない使い方、確認できていない挙動の一覧）を利用者向けにまとめる
+1. #44 の扱いを決める（上記）
+2. v0.1.0 のリリース（Rust 移行を含めるなら、リリースノート docs/releases/v0.1.0.md の内容の見直しが必要か確認する）
+3. AF の属性の時系列データ（AFAttribute.Data）や複数属性の一括取得（AFAttributeList）に対応する
+4. core に新しい計算処理（時系列の前処理・集計など）を Rust で追加する（どの計算かの要件はユーザーの指定が必要）
+5. 本物の AF SDK で動かすときの注意点（暫定仕様に依存しない使い方、確認できていない挙動の一覧）を利用者向けにまとめる
 
 ## 注意点
-- README を先に更新する。1 PR = 1 目的。PR はドラフトで作り、ユーザーが「マージ」と言ったらスカッシュマージする
-- 強制プッシュはしない。マージ後は origin/main を作業ブランチに merge する
-- AGENTS.md と CLAUDE.md は更新時に必ず両方同期させる
-- 推奨案があれば質問せずに進め、判断の理由とほかの選択肢を PR 本文に書く。質問は選択肢形式で日本語で行う
-- PR 作成前に Python（pytest / ruff check / ruff format --check / mypy src/ fakes/afsdk/）と Rust（cargo test / cargo clippy --all-targets -- -D warnings / cargo fmt --check）をすべて確認する（Rust を変更した場合は python -m pip install -e ".[dev]" で拡張を再ビルド）
+- README を先に更新する。1 PR = 1 目的。PR はドラフトで作り、ユーザーが「マージ」と言ったらスカッシュマージする（ドラフトのままでは API でマージできないため、先に pulls/{n}/ccr/ready_for_review を呼ぶ）
+- スカッシュマージの後は、同じ作業ブランチにプッシュすると non-fast-forward になる。このセッションでは強制プッシュが拒否されたため、新しいブランチを main から作る（または git merge -s ours で古いリモートのブランチを取り込む）
+- 並行して別のセッションが同じ範囲の作業をすることがある。作業の開始前にオープンの PR（gh api "repos/{owner}/{repo}/pulls?state=open"）を確認する
+- Rust を変更したら python -m pip install -e ".[dev]" で拡張を再ビルドしてから pytest を実行する。PR 作成前に Python（pytest / ruff check / ruff format --check / mypy src/ fakes/afsdk/）と Rust（cargo test / cargo clippy --all-targets -- -D warnings / cargo fmt --check）をすべて確認する
+- core に関数を追加するときは、Rust（crates/afsdk-core）・バインディング（crates/afsdk-python）・型スタブ（src/afsdk_wrapper/_rust.pyi）・core の再エクスポート（core/*.py と core/__init__.py）・tests/fixtures/core/ の JSON（Rust の tests/fixtures.rs と Python のテストの両方で検証）をそろえる
 - docs/usage.md を変えたら tests/docs/test_usage_guide.py が出力例を照合する（出力例のバックスラッシュの数に注意）
-- AF SDK の文書は docs-be.aveva.com/api/bundle/af-sdk/page/html/<ページID>.htm の JSON（topic_html）で取得できる（例: M_OSIsoft_AF_Asset_AFAttribute_GetValue、path-syntax-overview）
-- PI Server などほかの文書は docs-be.aveva.com/api/search?q=... で検索し、/api/bundle/<bundle>/page/<id>.html で取得する（Performance Equation は pi-server-f-da-smt の 1020013・1020216・1021114・1020222 など）
+- AF SDK の文書は docs-be.aveva.com/api/bundle/af-sdk/page/html/<ページID>.htm の JSON（topic_html）で取得できる（例: T_OSIsoft_AF_PI_PIPointType、M_OSIsoft_AF_Asset_AFAttribute_GetValue）
+- PI Server などほかの文書は docs-be.aveva.com/api/search?q=... で検索し、/api/bundle/<bundle>/page/<id>.html で取得する
 - pythonnet.github.io は名前解決できないため、raw.githubusercontent.com/pythonnet/pythonnet/master/ のファイルを読む
 - 疑似 AF SDK の循環 import を避けるため、OSIsoft.AF・OSIsoft.AF.Asset・OSIsoft.AF.PI では afsdk_fake のモジュールを関数の中で import している（afsdk_fake.net と afsdk_fake.exceptions は除く）
 ```

@@ -17,8 +17,9 @@ from afsdk_wrapper.core import (
     AttributeInfo,
     AttributeValue,
     ElementInfo,
-    check_element_path,
-    split_attribute_path,
+    parse_asset_path,
+    parse_attribute_path,
+    parse_element_path,
 )
 
 
@@ -64,7 +65,13 @@ class AFClient:
 
     def attributes(self, path: str) -> tuple[AttributeInfo, ...]:
         """要素の属性（path に | がない場合）、または属性の子属性（| がある場合）の一覧。"""
-        owner = self._attribute(path) if "|" in path else self._element(path)
+        element_path, attribute_path = parse_asset_path(path)
+        element = self._find_element(element_path)
+        owner = (
+            element
+            if attribute_path is None
+            else self._find_attribute(element, path, attribute_path)
+        )
         with translate_errors():
             return tuple(convert.to_attribute_info(attribute) for attribute in owner.Attributes)
 
@@ -81,16 +88,23 @@ class AFClient:
         return convert.to_attribute_value(found, value)
 
     def _element(self, path: str) -> AFElement:
-        check_element_path(path)
-        with translate_errors():
-            found = self._database.Elements[path]
-        if found is None:
-            raise AssetNotFoundError(path)
-        return found
+        return self._find_element(parse_element_path(path))
 
     def _attribute(self, path: str) -> AFAttribute:
-        element_path, attribute_path = split_attribute_path(path)
-        element = self._element(element_path)
+        element_path, attribute_path = parse_attribute_path(path)
+        return self._find_attribute(self._find_element(element_path), path, attribute_path)
+
+    def _find_element(self, element_path: str) -> AFElement:
+        """検査済みの要素のパスで要素を探す。"""
+        with translate_errors():
+            found = self._database.Elements[element_path]
+        if found is None:
+            raise AssetNotFoundError(element_path)
+        return found
+
+    @staticmethod
+    def _find_attribute(element: AFElement, path: str, attribute_path: str) -> AFAttribute:
+        """検査済みの属性のパスで要素の属性を探す。見つからなければ path を示す。"""
         with translate_errors():
             found = element.Attributes[attribute_path]
         if found is None:

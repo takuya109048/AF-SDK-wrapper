@@ -5,9 +5,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use afsdk_core::{
-    PIValue, PIValueData, PointError, PointErrorKind, PointSummaries, PointValue, PointValues,
-    Quality, StatusFlags, UtcTimestamp, check_element_path, order_results, quality_from_status,
-    split_attribute_path,
+    AssetPath, BoundaryType, CalculationBasis, PIValue, PIValueData, PointError, PointErrorKind,
+    PointSummaries, PointType, PointValue, PointValues, Quality, RetrievalMode, StatusFlags,
+    SummaryType, TimestampCalculation, UtcTimestamp, asset_path, check_positive, order_results,
+    quality_from_status, summary_types_af_value, summary_types_from_af_values,
 };
 use serde::Deserialize;
 
@@ -350,64 +351,260 @@ fn utc_timestamp_matches_shared_fixtures() {
     }
 }
 
-#[derive(Deserialize)]
-struct AfPathFixture {
-    cases: Vec<ElementPathCase>,
-    attribute_cases: Vec<AttributePathCase>,
+fn parse_summary_type(value: &str) -> SummaryType {
+    SummaryType::ALL
+        .into_iter()
+        .find(|member| summary_type_name(*member) == value)
+        .unwrap_or_else(|| panic!("unexpected summary type in fixture: {value}"))
 }
 
-#[derive(Deserialize)]
-struct PathInput {
-    path: String,
+fn summary_type_name(member: SummaryType) -> &'static str {
+    match member {
+        SummaryType::Total => "total",
+        SummaryType::Average => "average",
+        SummaryType::Minimum => "minimum",
+        SummaryType::Maximum => "maximum",
+        SummaryType::Range => "range",
+        SummaryType::StdDev => "std_dev",
+        SummaryType::PopulationStdDev => "population_std_dev",
+        SummaryType::Count => "count",
+        SummaryType::PercentGood => "percent_good",
+    }
 }
 
-#[derive(Deserialize)]
-struct ElementPathCase {
-    name: String,
-    input: PathInput,
-    expected: ElementPathExpected,
+fn point_type_name(member: PointType) -> &'static str {
+    match member {
+        PointType::Null => "null",
+        PointType::Int16 => "int16",
+        PointType::Int32 => "int32",
+        PointType::Float16 => "float16",
+        PointType::Float32 => "float32",
+        PointType::Float64 => "float64",
+        PointType::Digital => "digital",
+        PointType::Timestamp => "timestamp",
+        PointType::String => "string",
+        PointType::Blob => "blob",
+    }
 }
 
-#[derive(Deserialize)]
-struct ElementPathExpected {
-    valid: bool,
-}
-
-#[derive(Deserialize)]
-struct AttributePathCase {
-    name: String,
-    input: PathInput,
-    expected: AttributePathExpected,
-}
-
-#[derive(Deserialize)]
-struct AttributePathExpected {
-    parts: Option<(String, String)>,
+/// fixture の列挙型の名前とメンバー名から、AF SDK の値を求める。
+fn af_value_of(enum_name: &str, member: &str) -> i64 {
+    let value = match enum_name {
+        "point_type" => PointType::ALL
+            .into_iter()
+            .find(|candidate| point_type_name(*candidate) == member)
+            .map(PointType::af_value),
+        "summary_type" => Some(parse_summary_type(member).af_value()),
+        "calculation_basis" => [
+            ("time_weighted", CalculationBasis::TimeWeighted),
+            ("event_weighted", CalculationBasis::EventWeighted),
+            (
+                "time_weighted_continuous",
+                CalculationBasis::TimeWeightedContinuous,
+            ),
+            (
+                "time_weighted_discrete",
+                CalculationBasis::TimeWeightedDiscrete,
+            ),
+            (
+                "event_weighted_exclude_most_recent_event",
+                CalculationBasis::EventWeightedExcludeMostRecentEvent,
+            ),
+            (
+                "event_weighted_exclude_earliest_event",
+                CalculationBasis::EventWeightedExcludeEarliestEvent,
+            ),
+            (
+                "event_weighted_include_both_ends",
+                CalculationBasis::EventWeightedIncludeBothEnds,
+            ),
+        ]
+        .into_iter()
+        .find(|(name, _)| *name == member)
+        .map(|(_, basis)| basis.af_value()),
+        "timestamp_calculation" => [
+            ("auto", TimestampCalculation::Auto),
+            ("earliest_time", TimestampCalculation::EarliestTime),
+            ("most_recent_time", TimestampCalculation::MostRecentTime),
+        ]
+        .into_iter()
+        .find(|(name, _)| *name == member)
+        .map(|(_, timestamp)| timestamp.af_value()),
+        "boundary_type" => [
+            ("inside", BoundaryType::Inside),
+            ("outside", BoundaryType::Outside),
+            ("interpolated", BoundaryType::Interpolated),
+        ]
+        .into_iter()
+        .find(|(name, _)| *name == member)
+        .map(|(_, boundary)| boundary.af_value()),
+        "retrieval_mode" => [
+            ("auto", RetrievalMode::Auto),
+            ("at_or_before", RetrievalMode::AtOrBefore),
+            ("at_or_after", RetrievalMode::AtOrAfter),
+            ("exact", RetrievalMode::Exact),
+            ("before", RetrievalMode::Before),
+            ("after", RetrievalMode::After),
+        ]
+        .into_iter()
+        .find(|(name, _)| *name == member)
+        .map(|(_, mode)| mode.af_value()),
+        _ => None,
+    };
+    value.unwrap_or_else(|| panic!("unexpected member in fixture: {enum_name}.{member}"))
 }
 
 #[test]
-fn af_paths_match_shared_fixtures() {
-    let content =
-        fs::read_to_string(fixture_path("af_path")).expect("af_path.json must be readable");
-    let fixture: AfPathFixture =
-        serde_json::from_str(&content).expect("af_path.json must be valid JSON");
-    assert!(!fixture.cases.is_empty(), "fixture cases must not be empty");
-    for case in fixture.cases {
+fn af_enum_values_match_shared_fixtures() {
+    let content = fs::read_to_string(fixture_path("af_enum_values"))
+        .expect("af_enum_values.json must be readable");
+    let fixture: serde_json::Value =
+        serde_json::from_str(&content).expect("af_enum_values.json must be valid JSON");
+    let cases = |key: &str| -> Vec<serde_json::Value> {
+        fixture[key]
+            .as_array()
+            .unwrap_or_else(|| panic!("{key} must be an array"))
+            .clone()
+    };
+    let text = |value: &serde_json::Value| -> String {
+        value.as_str().expect("must be a string").to_owned()
+    };
+    let integer =
+        |value: &serde_json::Value| -> i64 { value.as_i64().expect("must be an integer") };
+    let members = |value: &serde_json::Value| -> Vec<SummaryType> {
+        value
+            .as_array()
+            .expect("members must be an array")
+            .iter()
+            .map(|member| parse_summary_type(member.as_str().expect("must be a string")))
+            .collect()
+    };
+
+    let integers = |value: &serde_json::Value| -> Vec<i64> {
+        value
+            .as_array()
+            .expect("values must be an array")
+            .iter()
+            .map(|item| item.as_i64().expect("must be an integer"))
+            .collect()
+    };
+    for case in cases("summary_result_keys_cases") {
         assert_eq!(
-            check_element_path(&case.input.path).is_ok(),
-            case.expected.valid,
+            summary_types_from_af_values(&integers(&case["input"]["values"])),
+            Ok(members(&case["expected"]["members"])),
             "mismatch in case '{}'",
-            case.name
+            text(&case["name"])
         );
     }
-    for case in fixture.attribute_cases {
-        let actual = split_attribute_path(&case.input.path)
-            .ok()
-            .map(|(element, attribute)| (element.to_owned(), attribute.to_owned()));
+
+    let table = cases("cases");
+    assert!(!table.is_empty(), "fixture cases must not be empty");
+    for case in table {
+        let name = text(&case["name"]);
+        let enum_name = text(&case["input"]["enum"]);
+        let member = text(&case["input"]["member"]);
+        let expected = integer(&case["expected"]["value"]);
         assert_eq!(
-            actual, case.expected.parts,
-            "mismatch in case '{}'",
-            case.name
+            af_value_of(&enum_name, &member),
+            expected,
+            "mismatch in case '{name}'"
         );
+        match enum_name.as_str() {
+            "point_type" => assert_eq!(
+                PointType::from_af_value(expected).map(point_type_name),
+                Ok(member.as_str()),
+                "mismatch in case '{name}'"
+            ),
+            "summary_type" => assert_eq!(
+                SummaryType::from_af_value(expected).map(summary_type_name),
+                Ok(member.as_str()),
+                "mismatch in case '{name}'"
+            ),
+            _ => {}
+        }
+    }
+    for case in cases("summary_types_cases") {
+        assert_eq!(
+            summary_types_af_value(members(&case["input"]["members"])),
+            Ok(integer(&case["expected"]["value"])),
+            "mismatch in case '{}'",
+            text(&case["name"])
+        );
+    }
+    for case in cases("error_cases") {
+        let name = text(&case["name"]);
+        let input = &case["input"];
+        let failed = match text(&input["function"]).as_str() {
+            "point_type_from_af_value" => {
+                PointType::from_af_value(integer(&input["value"])).is_err()
+            }
+            "summary_type_from_af_value" => {
+                SummaryType::from_af_value(integer(&input["value"])).is_err()
+            }
+            "summary_types_af_value" => summary_types_af_value(members(&input["members"])).is_err(),
+            "summary_types_from_af_values" => {
+                summary_types_from_af_values(&integers(&input["values"])).is_err()
+            }
+            other => panic!("unexpected function in fixture: {other}"),
+        };
+        assert!(failed, "case '{name}' must be an error");
+    }
+}
+
+#[test]
+fn validation_matches_shared_fixtures() {
+    let content =
+        fs::read_to_string(fixture_path("validation")).expect("validation.json must be readable");
+    let fixture: serde_json::Value =
+        serde_json::from_str(&content).expect("validation.json must be valid JSON");
+    let cases = |key: &str| -> Vec<serde_json::Value> {
+        fixture[key]
+            .as_array()
+            .unwrap_or_else(|| panic!("{key} must be an array"))
+            .clone()
+    };
+    let text = |value: &serde_json::Value| -> String {
+        value.as_str().expect("must be a string").to_owned()
+    };
+
+    let table = cases("cases");
+    assert!(!table.is_empty(), "fixture cases must not be empty");
+    for case in table {
+        let name = text(&case["name"]);
+        let path = text(&case["input"]["path"]);
+        let element = text(&case["expected"]["element"]);
+        let expected = match case["expected"]["attribute"].as_str() {
+            None => AssetPath::Element(&element),
+            Some(attribute) => AssetPath::Attribute {
+                element: &element,
+                attribute,
+            },
+        };
+        assert_eq!(asset_path(&path), Ok(expected), "mismatch in case '{name}'");
+    }
+    for case in cases("error_cases") {
+        let path = text(&case["input"]["path"]);
+        assert!(
+            asset_path(&path).is_err(),
+            "case '{}' must be an error",
+            text(&case["name"])
+        );
+    }
+    for case in cases("positive_cases") {
+        let name = text(&case["name"]);
+        let result = check_positive(
+            &text(&case["input"]["name"]),
+            case["input"]["value"]
+                .as_i64()
+                .expect("value must be an integer"),
+        );
+        match case["expected"]["message"].as_str() {
+            None => assert_eq!(result, Ok(()), "mismatch in case '{name}'"),
+            Some(message) => assert_eq!(
+                result,
+                Err(afsdk_core::CoreError::InvalidArgument(message.to_owned())),
+                "mismatch in case '{name}'"
+            ),
+        }
     }
 }

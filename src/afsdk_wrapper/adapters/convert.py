@@ -15,7 +15,7 @@ from OSIsoft.AF.Data import (
     AFSummaryTypes,
     AFTimestampCalculation,
 )
-from OSIsoft.AF.PI import PIPoint
+from OSIsoft.AF.PI import PIPoint, PIPointType
 from OSIsoft.AF.Time import AFTime, AFTimeRange, AFTimeSpan
 from System import Convert, String
 from System import Exception as NetException
@@ -35,17 +35,21 @@ from afsdk_wrapper.core import (
     PointError,
     PointErrorKind,
     PointInfo,
+    PointType,
     RetrievalMode,
     SummaryType,
     TimestampCalculation,
-    af_code,
+    boundary_type_af_value,
+    calculation_basis_af_value,
     datetime_from_utc_seconds,
     interval_seconds,
     pi_value_from_parts,
     pi_values_from_parts,
-    point_type_from_af_code,
-    summary_type_from_af_flag,
-    summary_types_af_flags,
+    point_type_from_af_value,
+    retrieval_mode_af_value,
+    summary_type_from_af_value,
+    summary_types_af_value,
+    timestamp_calculation_af_value,
     utc_seconds,
 )
 
@@ -106,30 +110,32 @@ def to_af_time_list(times: Iterable[TimeInput]) -> List[AFTime]:
 
 
 def to_af_summary_types(summary_types: Iterable[SummaryType]) -> AFSummaryTypes:
-    """SummaryType の集合を AFSummaryTypes のフラグに合成する。空集合は InvalidArgumentError。"""
-    # フラグの合成（ビット和）は Rust で行い、列挙型のコンストラクタで AFSummaryTypes にする
-    # （.NET の列挙型に対する | が pythonnet で使えるかは文書で確認できないため）。
-    return AFSummaryTypes(summary_types_af_flags(summary_types))
+    """SummaryType の集合を AFSummaryTypes のフラグにする。空集合は InvalidArgumentError。
+
+    ビット和は core（Rust）で求め、列挙型のコンストラクタで AFSummaryTypes に戻す
+    （.NET の列挙型に対する | が pythonnet で使えるかは文書で確認できないため）。
+    """
+    return AFSummaryTypes(summary_types_af_value(summary_types))
 
 
 def to_summary_type(summary_type: AFSummaryTypes) -> SummaryType:
-    return summary_type_from_af_flag(enum_value(summary_type))
+    return summary_type_from_af_value(enum_value(summary_type))
 
 
 def to_af_calculation_basis(basis: CalculationBasis) -> AFCalculationBasis:
-    return AFCalculationBasis(af_code(basis))
+    return AFCalculationBasis(calculation_basis_af_value(basis))
 
 
 def to_af_timestamp_calculation(timestamp: TimestampCalculation) -> AFTimestampCalculation:
-    return AFTimestampCalculation(af_code(timestamp))
+    return AFTimestampCalculation(timestamp_calculation_af_value(timestamp))
 
 
 def to_af_boundary_type(boundary: BoundaryType) -> AFBoundaryType:
-    return AFBoundaryType(af_code(boundary))
+    return AFBoundaryType(boundary_type_af_value(boundary))
 
 
 def to_af_retrieval_mode(mode: RetrievalMode) -> AFRetrievalMode:
-    return AFRetrievalMode(af_code(mode))
+    return AFRetrievalMode(retrieval_mode_af_value(mode))
 
 
 def to_datetime(time: AFTime) -> datetime:
@@ -137,12 +143,13 @@ def to_datetime(time: AFTime) -> datetime:
     return datetime_from_utc_seconds(time.UtcSeconds)
 
 
+def to_point_type(point_type: PIPointType) -> PointType:
+    """PIPointType を PointType にする。対応しない値は InvalidArgumentError。"""
+    return point_type_from_af_value(enum_value(point_type))
+
+
 def to_point_info(point: PIPoint) -> PointInfo:
-    return PointInfo(
-        name=point.Name,
-        point_type=point_type_from_af_code(enum_value(point.PointType)),
-        step=point.Step,
-    )
+    return PointInfo(name=point.Name, point_type=to_point_type(point.PointType), step=point.Step)
 
 
 def _to_value_data(value: object) -> PIValueData:

@@ -1,0 +1,533 @@
+{
+  "cases": [
+    {
+      "name": "point_type.null",
+      "input": {
+        "enum": "point_type",
+        "member": "null"
+      },
+      "expected": {
+        "value": 0
+      }
+    },
+    {
+      "name": "point_type.int16",
+      "input": {
+        "enum": "point_type",
+        "member": "int16"
+      },
+      "expected": {
+        "value": 6
+      }
+    },
+    {
+      "name": "point_type.int32",
+      "input": {
+        "enum": "point_type",
+        "member": "int32"
+      },
+      "expected": {
+        "value": 8
+      }
+    },
+    {
+      "name": "point_type.float16",
+      "input": {
+        "enum": "point_type",
+        "member": "float16"
+      },
+      "expected": {
+        "value": 11
+      }
+    },
+    {
+      "name": "point_type.float32",
+      "input": {
+        "enum": "point_type",
+        "member": "float32"
+      },
+      "expected": {
+        "value": 12
+      }
+    },
+    {
+      "name": "point_type.float64",
+      "input": {
+        "enum": "point_type",
+        "member": "float64"
+      },
+      "expected": {
+        "value": 13
+      }
+    },
+    {
+      "name": "point_type.digital",
+      "input": {
+        "enum": "point_type",
+        "member": "digital"
+      },
+      "expected": {
+        "value": 101
+      }
+    },
+    {
+      "name": "point_type.blob",
+      "input": {
+        "enum": "point_type",
+        "member": "blob"
+      },
+      "expected": {
+        "value": 102
+      }
+    },
+    {
+      "name": "point_type.timestamp",
+      "input": {
+        "enum": "point_type",
+        "member": "timestamp"
+      },
+      "expected": {
+        "value": 104
+      }
+    },
+    {
+      "name": "point_type.string",
+      "input": {
+        "enum": "point_type",
+        "member": "string"
+      },
+      "expected": {
+        "value": 105
+      }
+    },
+    {
+      "name": "summary_type.total",
+      "input": {
+        "enum": "summary_type",
+        "member": "total"
+      },
+      "expected": {
+        "value": 1
+      }
+    },
+    {
+      "name": "summary_type.average",
+      "input": {
+        "enum": "summary_type",
+        "member": "average"
+      },
+      "expected": {
+        "value": 2
+      }
+    },
+    {
+      "name": "summary_type.minimum",
+      "input": {
+        "enum": "summary_type",
+        "member": "minimum"
+      },
+      "expected": {
+        "value": 4
+      }
+    },
+    {
+      "name": "summary_type.maximum",
+      "input": {
+        "enum": "summary_type",
+        "member": "maximum"
+      },
+      "expected": {
+        "value": 8
+      }
+    },
+    {
+      "name": "summary_type.range",
+      "input": {
+        "enum": "summary_type",
+        "member": "range"
+      },
+      "expected": {
+        "value": 16
+      }
+    },
+    {
+      "name": "summary_type.std_dev",
+      "input": {
+        "enum": "summary_type",
+        "member": "std_dev"
+      },
+      "expected": {
+        "value": 32
+      }
+    },
+    {
+      "name": "summary_type.population_std_dev",
+      "input": {
+        "enum": "summary_type",
+        "member": "population_std_dev"
+      },
+      "expected": {
+        "value": 64
+      }
+    },
+    {
+      "name": "summary_type.count",
+      "input": {
+        "enum": "summary_type",
+        "member": "count"
+      },
+      "expected": {
+        "value": 128
+      }
+    },
+    {
+      "name": "summary_type.percent_good",
+      "input": {
+        "enum": "summary_type",
+        "member": "percent_good"
+      },
+      "expected": {
+        "value": 8192
+      }
+    },
+    {
+      "name": "calculation_basis.time_weighted",
+      "input": {
+        "enum": "calculation_basis",
+        "member": "time_weighted"
+      },
+      "expected": {
+        "value": 0
+      }
+    },
+    {
+      "name": "calculation_basis.event_weighted",
+      "input": {
+        "enum": "calculation_basis",
+        "member": "event_weighted"
+      },
+      "expected": {
+        "value": 1
+      }
+    },
+    {
+      "name": "calculation_basis.time_weighted_continuous",
+      "input": {
+        "enum": "calculation_basis",
+        "member": "time_weighted_continuous"
+      },
+      "expected": {
+        "value": 2
+      }
+    },
+    {
+      "name": "calculation_basis.time_weighted_discrete",
+      "input": {
+        "enum": "calculation_basis",
+        "member": "time_weighted_discrete"
+      },
+      "expected": {
+        "value": 3
+      }
+    },
+    {
+      "name": "calculation_basis.event_weighted_exclude_most_recent_event",
+      "input": {
+        "enum": "calculation_basis",
+        "member": "event_weighted_exclude_most_recent_event"
+      },
+      "expected": {
+        "value": 4
+      }
+    },
+    {
+      "name": "calculation_basis.event_weighted_exclude_earliest_event",
+      "input": {
+        "enum": "calculation_basis",
+        "member": "event_weighted_exclude_earliest_event"
+      },
+      "expected": {
+        "value": 5
+      }
+    },
+    {
+      "name": "calculation_basis.event_weighted_include_both_ends",
+      "input": {
+        "enum": "calculation_basis",
+        "member": "event_weighted_include_both_ends"
+      },
+      "expected": {
+        "value": 6
+      }
+    },
+    {
+      "name": "timestamp_calculation.auto",
+      "input": {
+        "enum": "timestamp_calculation",
+        "member": "auto"
+      },
+      "expected": {
+        "value": 0
+      }
+    },
+    {
+      "name": "timestamp_calculation.earliest_time",
+      "input": {
+        "enum": "timestamp_calculation",
+        "member": "earliest_time"
+      },
+      "expected": {
+        "value": 1
+      }
+    },
+    {
+      "name": "timestamp_calculation.most_recent_time",
+      "input": {
+        "enum": "timestamp_calculation",
+        "member": "most_recent_time"
+      },
+      "expected": {
+        "value": 2
+      }
+    },
+    {
+      "name": "boundary_type.inside",
+      "input": {
+        "enum": "boundary_type",
+        "member": "inside"
+      },
+      "expected": {
+        "value": 0
+      }
+    },
+    {
+      "name": "boundary_type.outside",
+      "input": {
+        "enum": "boundary_type",
+        "member": "outside"
+      },
+      "expected": {
+        "value": 1
+      }
+    },
+    {
+      "name": "boundary_type.interpolated",
+      "input": {
+        "enum": "boundary_type",
+        "member": "interpolated"
+      },
+      "expected": {
+        "value": 2
+      }
+    },
+    {
+      "name": "retrieval_mode.auto",
+      "input": {
+        "enum": "retrieval_mode",
+        "member": "auto"
+      },
+      "expected": {
+        "value": 0
+      }
+    },
+    {
+      "name": "retrieval_mode.at_or_before",
+      "input": {
+        "enum": "retrieval_mode",
+        "member": "at_or_before"
+      },
+      "expected": {
+        "value": 1
+      }
+    },
+    {
+      "name": "retrieval_mode.at_or_after",
+      "input": {
+        "enum": "retrieval_mode",
+        "member": "at_or_after"
+      },
+      "expected": {
+        "value": 2
+      }
+    },
+    {
+      "name": "retrieval_mode.exact",
+      "input": {
+        "enum": "retrieval_mode",
+        "member": "exact"
+      },
+      "expected": {
+        "value": 4
+      }
+    },
+    {
+      "name": "retrieval_mode.before",
+      "input": {
+        "enum": "retrieval_mode",
+        "member": "before"
+      },
+      "expected": {
+        "value": 6
+      }
+    },
+    {
+      "name": "retrieval_mode.after",
+      "input": {
+        "enum": "retrieval_mode",
+        "member": "after"
+      },
+      "expected": {
+        "value": 7
+      }
+    }
+  ],
+  "summary_types_cases": [
+    {
+      "name": "1 つ",
+      "input": {
+        "members": [
+          "average"
+        ]
+      },
+      "expected": {
+        "value": 2
+      }
+    },
+    {
+      "name": "複数のビット和",
+      "input": {
+        "members": [
+          "total",
+          "average",
+          "percent_good"
+        ]
+      },
+      "expected": {
+        "value": 8195
+      }
+    },
+    {
+      "name": "重複は 1 つとみなす",
+      "input": {
+        "members": [
+          "count",
+          "count"
+        ]
+      },
+      "expected": {
+        "value": 128
+      }
+    },
+    {
+      "name": "すべて（TotalWithUOM を除く AFSummaryTypes.All）",
+      "input": {
+        "members": [
+          "total",
+          "average",
+          "minimum",
+          "maximum",
+          "range",
+          "std_dev",
+          "population_std_dev",
+          "count",
+          "percent_good"
+        ]
+      },
+      "expected": {
+        "value": 8447
+      }
+    }
+  ],
+  "error_cases": [
+    {
+      "name": "PIPointType にない値",
+      "input": {
+        "function": "point_type_from_af_value",
+        "value": 7
+      }
+    },
+    {
+      "name": "PIPointType の負の値",
+      "input": {
+        "function": "point_type_from_af_value",
+        "value": -1
+      }
+    },
+    {
+      "name": "AFSummaryTypes.None",
+      "input": {
+        "function": "summary_type_from_af_value",
+        "value": 0
+      }
+    },
+    {
+      "name": "AFSummaryTypes の複数のフラグの合成",
+      "input": {
+        "function": "summary_type_from_af_value",
+        "value": 3
+      }
+    },
+    {
+      "name": "AFSummaryTypes.TotalWithUOM",
+      "input": {
+        "function": "summary_type_from_af_value",
+        "value": 16384
+      }
+    },
+    {
+      "name": "サマリーの種別の空集合",
+      "input": {
+        "function": "summary_types_af_value",
+        "members": []
+      }
+    },
+    {
+      "name": "サマリーの結果のキーの重複",
+      "input": {
+        "function": "summary_types_from_af_values",
+        "values": [
+          1,
+          1
+        ]
+      }
+    },
+    {
+      "name": "サマリーの結果のキーに未定義の値",
+      "input": {
+        "function": "summary_types_from_af_values",
+        "values": [
+          1,
+          16384
+        ]
+      }
+    }
+  ],
+  "summary_result_keys_cases": [
+    {
+      "name": "結果の順を保つ",
+      "input": {
+        "values": [
+          8192,
+          1,
+          128
+        ]
+      },
+      "expected": {
+        "members": [
+          "percent_good",
+          "total",
+          "count"
+        ]
+      }
+    },
+    {
+      "name": "空",
+      "input": {
+        "values": []
+      },
+      "expected": {
+        "members": []
+      }
+    }
+  ]
+}

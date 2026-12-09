@@ -46,6 +46,7 @@ from afsdk_wrapper.core import (
     ValuesResult,
     check_positive,
     order_results,
+    point_summaries_from_parts,
 )
 
 Tags = list[str] | tuple[str, ...]
@@ -551,17 +552,21 @@ def _bulk_values(values: AFValues) -> ValuesResult:
 def _to_summaries(name: str, result: Dictionary[AFSummaryTypes, AFValues]) -> PointSummaries:
     # IDictionary の反復は .NET と同じく KeyValuePair（pythonnet は .NET のコレクションを
     # Python の dict に変換しない）
-    return PointSummaries(
-        name,
-        {convert.to_summary_type(pair.Key): convert.to_pi_values(pair.Value) for pair in result},
-    )
+    keys: list[int] = []
+    groups: list[tuple[PIValue, ...]] = []
+    for pair in result:
+        keys.append(convert.enum_value(pair.Key))
+        groups.append(convert.to_pi_values(pair.Value))
+    return point_summaries_from_parts(name, keys, groups)
 
 
 def _to_summary(name: str, result: Dictionary[AFSummaryTypes, AFValue]) -> PointSummaries:
-    summaries: dict[SummaryType, tuple[PIValue, ...]] = {
-        convert.to_summary_type(pair.Key): (convert.to_pi_value(pair.Value),) for pair in result
-    }
-    return PointSummaries(name, summaries)
+    keys: list[int] = []
+    groups: list[tuple[PIValue, ...]] = []
+    for pair in result:
+        keys.append(convert.enum_value(pair.Key))
+        groups.append((convert.to_pi_value(pair.Value),))
+    return point_summaries_from_parts(name, keys, groups)
 
 
 def _bulk_summaries(result: Dictionary[AFSummaryTypes, AFValues]) -> SummariesResult:

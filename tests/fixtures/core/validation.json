@@ -1,0 +1,188 @@
+{
+  "cases": [
+    {
+      "name": "要素（1 階層）",
+      "input": {
+        "path": "Area1"
+      },
+      "expected": {
+        "element": "Area1",
+        "attribute": null
+      }
+    },
+    {
+      "name": "要素（複数階層）",
+      "input": {
+        "path": "Area1\\Pump01"
+      },
+      "expected": {
+        "element": "Area1\\Pump01",
+        "attribute": null
+      }
+    },
+    {
+      "name": "属性",
+      "input": {
+        "path": "Area1\\Pump01|Flow"
+      },
+      "expected": {
+        "element": "Area1\\Pump01",
+        "attribute": "Flow"
+      }
+    },
+    {
+      "name": "子属性（最初の | で分ける）",
+      "input": {
+        "path": "Area1\\Pump01|Flow|High Limit"
+      },
+      "expected": {
+        "element": "Area1\\Pump01",
+        "attribute": "Flow|High Limit"
+      }
+    },
+    {
+      "name": "名前の途中の . と空白",
+      "input": {
+        "path": "Area 1\\Pump.01|Flow.Rate"
+      },
+      "expected": {
+        "element": "Area 1\\Pump.01",
+        "attribute": "Flow.Rate"
+      }
+    },
+    {
+      "name": "ASCII 以外の文字",
+      "input": {
+        "path": "エリア1\\ポンプ|流量"
+      },
+      "expected": {
+        "element": "エリア1\\ポンプ",
+        "attribute": "流量"
+      }
+    }
+  ],
+  "error_cases": [
+    {
+      "name": "空",
+      "input": {
+        "path": ""
+      }
+    },
+    {
+      "name": "完全なパス",
+      "input": {
+        "path": "\\\\AF01\\Plant\\Area1"
+      }
+    },
+    {
+      "name": "先頭の \\",
+      "input": {
+        "path": "\\Area1"
+      }
+    },
+    {
+      "name": "相対参照 ..",
+      "input": {
+        "path": "..\\Area1"
+      }
+    },
+    {
+      "name": "相対参照 .",
+      "input": {
+        "path": ".\\Area1"
+      }
+    },
+    {
+      "name": "末尾の \\",
+      "input": {
+        "path": "Area1\\"
+      }
+    },
+    {
+      "name": "空の要素名",
+      "input": {
+        "path": "Area1\\\\Pump01"
+      }
+    },
+    {
+      "name": "先頭の |",
+      "input": {
+        "path": "|Flow"
+      }
+    },
+    {
+      "name": "空の属性名",
+      "input": {
+        "path": "Area1\\Pump01|"
+      }
+    },
+    {
+      "name": "末尾の |",
+      "input": {
+        "path": "Area1\\Pump01|Flow|"
+      }
+    },
+    {
+      "name": "属性の先頭の .",
+      "input": {
+        "path": "Area1|.Flow"
+      }
+    },
+    {
+      "name": "属性の先頭の \\",
+      "input": {
+        "path": "Area1|\\Flow"
+      }
+    },
+    {
+      "name": "要素の部分が不正",
+      "input": {
+        "path": "Area1\\|Flow"
+      }
+    }
+  ],
+  "positive_cases": [
+    {
+      "name": "1",
+      "input": {
+        "name": "count",
+        "value": 1
+      },
+      "expected": {
+        "valid": true
+      }
+    },
+    {
+      "name": "大きな値",
+      "input": {
+        "name": "count",
+        "value": 9223372036854775807
+      },
+      "expected": {
+        "valid": true
+      }
+    },
+    {
+      "name": "0",
+      "input": {
+        "name": "page_size",
+        "value": 0
+      },
+      "expected": {
+        "valid": false,
+        "message": "page_size must be positive"
+      }
+    },
+    {
+      "name": "負の値",
+      "input": {
+        "name": "count",
+        "value": -1
+      },
+      "expected": {
+        "valid": false,
+        "message": "count must be positive"
+      }
+    }
+  ]
+}

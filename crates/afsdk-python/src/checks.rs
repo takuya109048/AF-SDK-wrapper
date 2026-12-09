@@ -1,0 +1,55 @@
+//! 引数と AF のパスの検査（`afsdk_core::validation` への委譲。`src/afsdk_wrapper/core/README.md`）。
+
+use afsdk_core::{AssetPath, CoreError};
+use pyo3::prelude::*;
+
+use crate::values::invalid_argument;
+
+fn core_error(py: Python<'_>, error: CoreError) -> PyErr {
+    match error {
+        CoreError::InvalidArgument(message) => invalid_argument(py, &message),
+    }
+}
+
+/// `value` が正の整数か検査する。0 以下は `InvalidArgumentError`（`<name> must be positive`）。
+#[pyfunction]
+pub fn check_positive(py: Python<'_>, name: &str, value: i64) -> PyResult<()> {
+    afsdk_core::check_positive(name, value).map_err(|error| core_error(py, error))
+}
+
+/// 要素のパス（AF データベースからの相対パス）を検査して返す。
+#[pyfunction]
+pub fn parse_element_path(py: Python<'_>, path: &str) -> PyResult<String> {
+    afsdk_core::element_path(path)
+        .map(str::to_owned)
+        .map_err(|error| core_error(py, error))
+}
+
+/// 属性のパス（`要素|属性`）を検査し、要素のパスと属性のパスに分ける。
+#[pyfunction]
+pub fn parse_attribute_path(py: Python<'_>, path: &str) -> PyResult<(String, String)> {
+    afsdk_core::attribute_path(path)
+        .map(|(element, attribute)| (element.to_owned(), attribute.to_owned()))
+        .map_err(|error| core_error(py, error))
+}
+
+/// `|` を含めば属性のパス、含まなければ要素のパスとして検査し、`(要素のパス, 属性のパス | None)` を返す。
+#[pyfunction]
+pub fn parse_asset_path(py: Python<'_>, path: &str) -> PyResult<(String, Option<String>)> {
+    match afsdk_core::asset_path(path) {
+        Ok(AssetPath::Element(element)) => Ok((element.to_owned(), None)),
+        Ok(AssetPath::Attribute { element, attribute }) => {
+            Ok((element.to_owned(), Some(attribute.to_owned())))
+        }
+        Err(error) => Err(core_error(py, error)),
+    }
+}
+
+/// 検査の関数をモジュールに登録する。
+pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    module.add_function(wrap_pyfunction!(check_positive, module)?)?;
+    module.add_function(wrap_pyfunction!(parse_element_path, module)?)?;
+    module.add_function(wrap_pyfunction!(parse_attribute_path, module)?)?;
+    module.add_function(wrap_pyfunction!(parse_asset_path, module)?)?;
+    Ok(())
+}

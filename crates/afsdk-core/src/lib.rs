@@ -3,13 +3,14 @@
 //! 仕様の正は `src/afsdk_wrapper/core/README.md`、本クレートの構成は
 //! `crates/afsdk-core/README.md` を参照。
 
-pub mod af;
+pub mod af_codes;
 pub mod errors;
 pub mod ordering;
 pub mod status;
 pub mod types;
+pub mod validation;
 
-pub use af::{check_element_path, check_positive, split_attribute_path, summary_types_af_flags};
+pub use af_codes::{summary_types_af_value, summary_types_from_af_values};
 pub use errors::CoreError;
 pub use ordering::{HasPointName, order_results};
 pub use status::quality_from_status;
@@ -19,3 +20,4 @@ pub use types::{
     PointValue, PointValues, Quality, RetrievalMode, StatusFlags, SummariesResult, SummaryType,
     TimestampCalculation, UtcTimestamp, ValueResult, ValuesResult,
 };
+pub use validation::{AssetPath, asset_path, attribute_path, check_positive, element_path};
