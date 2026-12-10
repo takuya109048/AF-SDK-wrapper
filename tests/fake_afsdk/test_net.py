@@ -1,14 +1,25 @@
+import math
+from collections.abc import Iterator
+
 import pytest
 from afsdk_fake.exceptions import (
     ArgumentException,
+    ArgumentOutOfRangeException,
     FakeNotSupportedError,
     KeyNotFoundException,
 )
-from afsdk_fake.net import require_net_enumerable
+from afsdk_fake.net import OneShotEnumerable, require_net_enumerable
 from afsdk_fake.server import FakePoint, register_server
 from OSIsoft.AF.Asset import AFValues
 from OSIsoft.AF.PI import PIException, PIPoint, PIPointList, PIPointType, PIServer
-from System import Convert, String
+from System import (
+    AggregateException,
+    Convert,
+    InvalidOperationException,
+    OperationCanceledException,
+    String,
+    TimeSpan,
+)
 from System import Exception as NetException
 from System.Collections.Generic import Dictionary, KeyValuePair, List
 
@@ -46,6 +57,79 @@ class TestDictionary:
             table["a"]
 
 
+class TestTimeSpan:
+    def test_factories_and_properties(self) -> None:
+        from_sec = TimeSpan.FromSeconds(1.5)
+        assert from_sec.TotalSeconds == 1.5
+        assert from_sec.TotalMilliseconds == 1500.0
+
+        from_ms = TimeSpan.FromMilliseconds(250)
+        assert from_ms.TotalSeconds == 0.25
+        assert from_ms.TotalMilliseconds == 250.0
+
+        hms = TimeSpan(1, 2, 3)
+        assert hms.TotalSeconds == 3723.0
+        assert TimeSpan.Zero == TimeSpan() == TimeSpan.FromSeconds(0)
+
+    def test_ordering_equality_and_hash(self) -> None:
+        short = TimeSpan.FromSeconds(10)
+        long = TimeSpan.FromSeconds(60)
+        assert short < long and long > short and short <= short and long >= short
+        assert short == TimeSpan.FromMilliseconds(10_000)
+        assert len({short, TimeSpan.FromMilliseconds(10_000)}) == 1
+        assert "10.0" in repr(short)
+
+    def test_invalid_values(self) -> None:
+        with pytest.raises(ArgumentException):
+            TimeSpan.FromSeconds(math.nan)
+        with pytest.raises(ArgumentException):
+            TimeSpan.FromMilliseconds(math.nan)
+        with pytest.raises(ArgumentOutOfRangeException):
+            TimeSpan.FromSeconds(math.inf)
+        with pytest.raises(ArgumentOutOfRangeException):
+            TimeSpan.FromSeconds(-math.inf)
+        with pytest.raises(ArgumentOutOfRangeException):
+            TimeSpan.FromSeconds(1e20)
+        with pytest.raises(ArgumentOutOfRangeException):
+            TimeSpan.FromMilliseconds(math.inf)
+        with pytest.raises(TypeError):
+            TimeSpan.FromSeconds(True)  # type: ignore[arg-type]
+        with pytest.raises(TypeError):
+            TimeSpan(True, 0, 0)  # type: ignore[arg-type]
+
+
+class TestOneShotEnumerable:
+    def test_lazy_and_single_pass(self) -> None:
+        log: list[int] = []
+
+        def gen() -> Iterator[int]:
+            for i in range(3):
+                log.append(i)
+                yield i
+
+        stream = OneShotEnumerable(gen)
+        assert log == []
+        it = iter(stream)
+        assert log == []
+        assert next(it) == 0
+        assert log == [0]
+        # 反復途中でも 2 回目の iter() は失敗する
+        with pytest.raises(InvalidOperationException):
+            iter(stream)
+        assert list(it) == [1, 2]
+        assert log == [0, 1, 2]
+        # 反復終了後の 2 回目も失敗する
+        with pytest.raises(InvalidOperationException):
+            list(stream)
+
+    def test_no_len_or_indexing(self) -> None:
+        stream = OneShotEnumerable(lambda: iter([1, 2]))
+        with pytest.raises(TypeError):
+            len(stream)  # type: ignore[arg-type]
+        with pytest.raises(TypeError):
+            _ = stream[0]  # type: ignore[index]
+
+
 def test_convert_to_int32() -> None:
     assert Convert.ToInt32(PIPointType.Digital) == 101
     assert Convert.ToInt32(7) == 7
@@ -56,7 +140,34 @@ def test_convert_to_int32() -> None:
 def test_exceptions_derive_from_system_exception() -> None:
     assert issubclass(PIException, NetException)
     assert issubclass(ArgumentException, NetException)
+    assert issubclass(InvalidOperationException, NetException)
+    assert issubclass(OperationCanceledException, NetException)
+    assert issubclass(AggregateException, NetException)
     assert not issubclass(RuntimeError, NetException)
+
+
+class TestAggregateException:
+    def test_construction_and_inner_exceptions(self) -> None:
+        empty = AggregateException()
+        assert empty.InnerExceptions == ()
+        assert empty.InnerExceptions.Count == 0
+        assert empty.InnerException is None
+
+        first = PIException("first error")
+        second = PIException("second error")
+        agg = AggregateException([first, second])
+        assert agg.InnerExceptions == (first, second)
+        assert agg.InnerExceptions.Count == 2
+        assert agg.InnerException is first
+        assert "first error" in str(agg) and "second error" in str(agg)
+
+        custom = AggregateException("batch failed", [first])
+        assert custom.InnerExceptions == (first,)
+        assert "batch failed" in str(custom) and "first error" in str(custom)
+
+    def test_rejects_non_net_inner_exception(self) -> None:
+        with pytest.raises(TypeError):
+            AggregateException([RuntimeError("boom")])  # type: ignore[list-item]
 
 
 class TestRequireNetEnumerable:
@@ -69,7 +180,8 @@ class TestRequireNetEnumerable:
             require_net_enumerable(value, "names")  # type: ignore[arg-type]
 
     def test_net_collections_are_accepted(self) -> None:
-        for value in (List(["A"]), AFValues(), PIPointList()):
+        one_shot: OneShotEnumerable[str] = OneShotEnumerable(lambda: iter(["A"]))
+        for value in (List(["A"]), AFValues(), PIPointList(), one_shot):
             assert require_net_enumerable(value, "items") is value  # type: ignore[arg-type]
 
     def test_find_pi_points_rejects_python_list(self) -> None:

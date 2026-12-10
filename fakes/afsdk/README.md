@@ -17,7 +17,7 @@
 | パス | 内容 |
 | --- | --- |
 | `OSIsoft/AF/{Time,Data,Asset,PI}/` | 本物と同じ名前空間の疑似クラス。公開名は本物に存在するものだけにする |
-| `System/` | .NET の `System` 名前空間の疑似（例外クラス、`String`、`Convert`、`System.Collections.Generic` の `List` / `Dictionary` / `KeyValuePair`。実体は `afsdk_fake.exceptions`・`afsdk_fake.net`） |
+| `System/` | .NET の `System` 名前空間の疑似（例外クラス、`String`、`TimeSpan`、`Convert`、`System.Collections.Generic` の `List` / `Dictionary` / `KeyValuePair`。実体は `afsdk_fake.exceptions`・`afsdk_fake.net`） |
 | `afsdk_fake/` | 疑似専用の API（実行環境の設定、データ投入、例外クラス）と内部実装 |
 
 - テストでは `pyproject.toml` の pytest 設定で本ディレクトリを import パスに追加する
@@ -29,15 +29,16 @@
 | .NET の型 | 疑似での型 |
 | --- | --- |
 | `System.DateTime` | タイムゾーン付きの `datetime` |
-| `System.TimeSpan` | `timedelta` |
+| `System.TimeSpan` | 戻り値（`AFTimeRange.Span` 等）は `timedelta`。引数（`PIPagingConfiguration` 等）は疑似の `System.TimeSpan`（`FromSeconds` / `FromMilliseconds`） |
 | `System.Double` / `Int32` / `String` / `Boolean` | `float` / `int` / `str` / `bool` |
-| `IList<T>` / `IEnumerable<T>`（戻り値） | 疑似の `System.Collections.Generic.List`（`list` の派生） |
+| `IList<T>` / `IEnumerable<T>`（戻り値） | `FindPIPoints` 等は疑似の `System.Collections.Generic.List`（`list` の派生）。`PIPointList` の複数値一括取得は遅延評価・1 回限り反復可能な疑似 `IEnumerable`（`afsdk_fake.net.OneShotEnumerable`） |
 | `IList<T>` / `IEnumerable<T>`（引数） | 疑似の `List`、`AFValues`、`PIPointList` などの .NET の型に限る（下記） |
 | `IDictionary<K, V>` | 疑似の `System.Collections.Generic.Dictionary`（反復すると .NET と同じく `KeyValuePair` を返す） |
 
-- `System` 名前空間の例外は、.NET の例外名と同じ名前のクラスを `afsdk_fake.exceptions` に定義して送出する（`FormatException`、`ArgumentOutOfRangeException`、`ArgumentNullException` など）。adapters が本物と同じ `from System import ArgumentException` で捕捉できるよう、疑似の `System` 名前空間からも同じクラスを公開する。AF SDK 自身の例外（`PIException` など）は本物と同じ名前空間に置く
+- `System` 名前空間の例外は、.NET の例外名と同じ名前のクラスを `afsdk_fake.exceptions` に定義して送出する（`FormatException`、`ArgumentOutOfRangeException`、`ArgumentNullException`、`InvalidOperationException`、`OperationCanceledException`、`AggregateException` など）。adapters が本物と同じ `from System import ArgumentException` で捕捉できるよう、疑似の `System` 名前空間からも同じクラスを公開する。AF SDK 自身の例外（`PIException` など）は本物と同じ名前空間に置く
 - .NET の例外はすべて `System.Exception` に相当する基底クラス（`afsdk_fake.exceptions.NetException`。疑似の `System` 名前空間では `Exception` として公開）を継承する
 - .NET のコレクションを受け取る引数（`FindPIPoints` の名前リストと `attributeNames`、`InterpolatedValuesAtTimes` の時刻リスト、`PIPointList` のコンストラクターと `AddRange`）に Python の `list`・`tuple`・`set`・イテレーターを渡すと `FakeNotSupportedError` を送出する。pythonnet 3 がこれらを .NET のコレクションに変換するかは文書で確認できないため、adapters が `List[String]()` などで .NET の型を明示的に作ることを疑似で強制する
+- `PIPagingConfiguration` の `TimeSpan` 引数（`OperationTimeoutOverride`・`KeepAliveTimeout`）に Python の `timedelta` を渡すと `FakeNotSupportedError` を送出する。adapters が `System.TimeSpan.FromSeconds(...)` で明示的に作ることを疑似で強制する
 - `System.Convert.ToInt32` は疑似の列挙型（`IntEnum` / `IntFlag`）と `int` のみ受け付ける
 - .NET のオーバーロードは、1 つのメソッドで引数の型により分岐して再現する。型だけでは区別できないもの（`AFTime(Int64 ticks)` と `AFTime(Double seconds)` など）は、範囲外として明示的にエラーにする
 - 時刻の精度はマイクロ秒（.NET は 100 ナノ秒）
@@ -50,7 +51,10 @@
 
 ### データ投入
 
-- `afsdk_fake.server.register_server(name, points, default=False)` で疑似 PI Server を登録する。`PIServers()` は登録済みのサーバーを返し、`DefaultPIServer` は `default=True` で登録したサーバー（なければ最初に登録したサーバー）
+- `afsdk_fake.server.register_server(name, points=(), default=False, *, arc_max_collect=None, bulk_error=None, on_point_read=None)` で疑似 PI Server を登録する。`PIServers()` は登録済みのサーバーを返し、`DefaultPIServer` は `default=True` で登録したサーバー（なければ最初に登録したサーバー）
+- `arc_max_collect` に正の整数を指定すると、PI Data Archive の `ArcMaxCollect` 上限を模擬する。`RecordedValues` / `RecordedValuesByCount` / `InterpolatedValues` / `InterpolatedValuesByCount` / `InterpolatedValuesAtTimes` で返却件数が上限を超えた場合、`PIException("[-11091] Event collection exceeded the maximum allowed.")` を送出する（一括取得では対象 PI Point の Bad 値に包む）。`RecordedValues` で `maxCount` を `arc_max_collect` 以下に指定した場合は上限内に収まるため成功する
+- `bulk_error` にエラー文字列（`PIException` として扱う）または .NET 例外（`PIException`・`AggregateException` 等）を指定すると、空でない `PIPointList` の複数値一括取得の反復開始時に `pagingConfig.Error` へその例外を格納して `OperationCanceledException` を送出する
+- `on_point_read` にコールバック（`Callable[[str], None]`）を指定すると、PI Point のアーカイブ読み出しごとにタグ名で呼び出す（一括取得の遅延評価をテストで検証するために使う）
 - PI Point は `afsdk_fake.server.FakePoint`（名前、`PIPointType`、Step、Point Source、記録値の列）で定義する。記録値は `afsdk_fake.server.FakeEvent`（時刻、値、`AFValueStatus`）で、時刻順に並べる必要はない
 - SYSTEM デジタルステートの記録値は `FakeEvent.system_state(時刻, "No Data")` で作成し、状態は `Bad` とする
 - PI Point 単位のエラーを再現する場合は `FakePoint` の `error` にメッセージを指定する。その PI Point のデータ取得は `PIException` を送出する（一括取得では、その PI Point の結果がエラーを包んだ Bad 値になる）
@@ -129,7 +133,8 @@
   - 複数値の結果の順序は、`PIPointList` で最初に現れた順とする（リファレンスの Remarks の例では PI Data Archive ごとにまとめた順で、その中はリストで最初に現れた順。複数 PI Server にまたがる一括取得は当面の非対応のため `FakeNotSupportedError`）
   - 引数の不正（間隔が 0、`times` が単調でない、`count <= 0`、`numberOfValues <= 0` など）は呼び出し全体の例外にする。PI Point 単位のエラー（`PIException`）だけを、その PI Point の結果として Bad 値に包む（Data Call Error Handling の「Invalid request: Affects the entire method call」）
   - 包み方は Data Call Error Handling の規則に従う: 単一値はエラーの `AFValue`、複数値はエラーの値 1 件だけの `AFValues`、`Summaries` は要求した各サマリー種別にエラーの値 1 件だけの `AFValues`
-  - `PIPagingConfiguration`（`PageType`, `PageSize`）は性能のための設定であり、疑似では結果に影響しない
+  - 複数値の一括取得が返す `IEnumerable` は遅延評価で **1 回限りしか反復できない**（[List / Bulk Data Methods Overview](https://docs.aveva.com/bundle/af-sdk/page/html/bulk-data-methods-overview.htm)）。引数の不正は呼び出し時に即座に送出し、各 PI Point のデータ取得は反復時に 1 件ずつ行う。2 回目の反復を試みると `InvalidOperationException` を送出する
+  - `PIPagingConfiguration` はリファレンスの 3 つのコンストラクターとプロパティ（`PageType`・`PageSize`・`MaximumRetries`〔既定 5、非負整数〕・`OperationTimeoutOverride`・`KeepAliveTimeout`・`BulkPayloadPercentThreshold`・読み取り専用の `Error`）を再現する（[PIPagingConfiguration](https://docs.aveva.com/bundle/af-sdk/page/html/T_OSIsoft_AF_PI_PIPagingConfiguration.htm)）。ページング設定自体は性能のための指定であり、疑似では返すデータの順序・内容には影響しない。バルク操作全体が失敗した場合（`bulk_error` 設定時）は `Error` に真の例外を格納し、`OperationCanceledException` を送出する
 
 ## 当面の非対応
 
@@ -140,12 +145,9 @@
 
 ## 今後の拡張予定（大規模データ取得）
 
-大規模データ取得機能（[docs/large-data-retrieval-design.md](../../docs/large-data-retrieval-design.md)）の仕様テストに向けて、以下を疑似 AF SDK へ段階的に追加する（未実装）。
+大規模データ取得機能（[docs/large-data-retrieval-design.md](../../docs/large-data-retrieval-design.md)）の仕様テストに向けて、`PIPagingConfiguration`（全コンストラクター・プロパティ・`OperationCanceledException` と `Error`）・`ArcMaxCollect` 上限模擬・一括取得の遅延評価 1 回限りイテレーターは実装済み。残りの未実装項目は以下のとおり。
 
-- `PIPagingConfiguration`: `PageType`・`PageSize`（正の整数検査）・`OperationTimeoutOverride`・`Error` の再現と、エラー時の `OperationCanceledException` 送出の模擬
-- `ArcMaxCollect` 上限の模擬: 疑似 PI Server の設定で 1 回の取得イベント上限（例: `arc_max_collect`）を注入できるようにし、超過時に `PIException`（`[-11091]` 相当。一括取得では対象タグにエラーを包んだ Bad 値）を返す
 - `PIPoint.PlotValues` / `PIPointList.PlotValues`: 区間数指定（`intervals <= 0` は `ArgumentOutOfRangeException`）で区間ごとに最大 5 点（先頭・末尾・最大・最小・例外点最大 1 件）を返す挙動の再現
-- 一括取得の遅延評価テスト補助: 消費側が全件実体化せずに先頭から順次受け取れることを検証できるイテレーター挙動の確認手段
 
 ## 時刻文字列（AFTime / AFTimeRange / AFTimeSpan）
 
@@ -248,8 +250,9 @@
 - フィルター式の評価の細部（いずれも暫定）: 数値以外（デジタルステート・文字列・Bad 値）を含む算術演算と `Not` / `And` / `Or` はエラー値になり、式の結果がエラー値または数値以外ならその値を除く。関係演算子は数値どうし、または文字列どうし（デジタルステートは状態名で比べる。大文字・小文字を区別しない）を比べ、型が異なれば偽（0）。0 による除算はエラー値
 - フィルター式の構文の誤りの例外（暫定: `PIException`）
 - フィルター式と `maxCount` / `count` の関係（暫定: フィルターを適用した後の件数で数える）
-- `PIPagingConfiguration` の `PageSize` に 0 以下を指定した場合（暫定: 検証しない）
-- 一括取得の戻り値の `IEnumerable` が遅延評価か、引数の不正による例外がいつ送出されるか（暫定: 呼び出し時にすべて計算して `list` で返し、例外も呼び出し時に送出する）
+- `PIPagingConfiguration` の不正な値の例外型（`PageSize <= 0`、`MaximumRetries < 0`、`OperationTimeoutOverride` / `KeepAliveTimeout` が 0 以下、`BulkPayloadPercentThreshold` が 1〜100 の範囲外。公式文書は `MaximumRetries` が非負であることのみ明記し例外型の記載がないため、暫定ですべて `ArgumentOutOfRangeException` とする）
+- 一括取得の戻り値の `IEnumerable` を 2 回反復したときの具体的な例外型（リファレンスは「exception」とだけ記載するため、暫定で `InvalidOperationException` とする）と、引数の不正による例外の送出時点（暫定: 引数不正は呼び出し時に即座に送出し、各 PI Point の取得と `OperationCanceledException` は反復時に遅延評価する）
+- `ArcMaxCollect` の適用対象とフィルター式との関係（暫定: `RecordedValues` / `RecordedValuesByCount` / `InterpolatedValues` / `InterpolatedValuesByCount` / `InterpolatedValuesAtTimes` でフィルター・`maxCount` / `count` 適用後の返却件数が上限を超えたときに `PIException("[-11091] Event collection exceeded the maximum allowed.")` を送出する）
 - `RecordedValuesByCount` の `Outside` / `Interpolated` 境界値を含めたときの件数上限（暫定: 境界値を含めて最大 `count` 件とする。`startTime` に記録値がなく `Outside` の場合は、`forward=True` なら直前、`forward=False` なら直後の記録値を先頭に加える）
 - `InterpolatedValuesByCount` で `numberOfValues=1` のときの時刻（暫定: `timeRange.StartTime` の 1 点を返す。`numberOfValues >= 2` は両端を含めて `timeRange` を `numberOfValues - 1` 等分し、`timeRange` の向きに従う）
 - `CurrentValue` の取得対象（暫定: 実行環境の現在時刻 `now` 以前の最新記録値を返し、記録値がない場合は `now` の `No Data` の Bad 値を返す）
