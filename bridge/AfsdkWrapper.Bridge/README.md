@@ -1,6 +1,6 @@
 # AfsdkWrapper.Bridge（オプション C# ブリッジ DLL）
 
-本物の AF SDK（Windows + `.NET Framework 4.7.2/4.8` + `pythonnet 3`）で `AFValues` を 1 パスの JIT 最適化ループで 4 本のリトルエンディアンバイト列へ変換し、Python ⇄ .NET の境界往復を O(N) から O(1) へ削減するためのオプション DLL。
+本物の AF SDK（Windows + `.NET Framework 4.7.2/4.8` + `pythonnet 3`）で `AFValues` を 1 パスの JIT 最適化ループで列指向リトルエンディアンバイト列へ変換し、Python ⇄ .NET の境界往復を削減するためのオプション DLL。単一タグ抽出（LOH 二重確保の削減・`CopyTo` 対応）に加え、複数タグ CSR 一括パック（`BatchColumnReader`）および .NET 側有界並列取得＋有界キューパイプライン（`ParallelBatchFetcher`）を提供する。
 
 設計の背景・バイナリ契約・フォールバック方針の詳細は [docs/csharp-bridge-design.md](../../docs/csharp-bridge-design.md) を参照。
 
@@ -10,7 +10,8 @@
 
 | パス | 内容 |
 | --- | --- |
-| `ColumnExtractor.cs` | C# 5 互換のブリッジ実装（`ColumnPackResult` / `ColumnExtractor.ExtractColumns`） |
+| `ColumnExtractor.cs` | C# 5 互換の列抽出実装（`ColumnPackResult`・`ColumnExtractor.ExtractColumns`・`BatchColumnPackResult`・`BatchColumnReader`・`ColumnExtractor.OpenBatchStream`） |
+| `ParallelBatchFetcher.cs` | C# 5 互換の有界並列取得＋有界キューパイプライン実装（`ParallelBatchFetcher`・`ParallelBatchReader`） |
 | `AfsdkWrapper.Bridge.csproj` | `.NET Framework 4.7.2`（`net472`）向けプロジェクトファイル（`dotnet build` / `msbuild` 用） |
 | `build.ps1` | Windows 標準の `.NET Framework 4.x` コンパイラ（`csc.exe`）で .NET SDK なしに DLL をビルドするスクリプト |
 | `tests/` | `OSIsoft.AFSDK.dll` がない開発環境で、公式リファレンス準拠の最小スタブに対してコンパイル・動作検証を行う C# 単体テスト |

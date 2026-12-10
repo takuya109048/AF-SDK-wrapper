@@ -1,4 +1,4 @@
-﻿$ErrorActionPreference = "Stop"
+$ErrorActionPreference = "Stop"
 
 $testsDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $bridgeDir = Split-Path -Parent $testsDir
@@ -18,7 +18,9 @@ try {
     & $csc /nologo /target:library /optimize+ /warnaserror+ "/out:$stubDll" (Join-Path $testsDir "StubAfsdk.cs")
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-    & $csc /nologo /target:library /optimize+ /warnaserror+ "/reference:$stubDll" "/out:$bridgeDll" (Join-Path $bridgeDir "ColumnExtractor.cs")
+    & $csc /nologo /target:library /optimize+ /warnaserror+ "/reference:$stubDll" "/out:$bridgeDll" `
+        (Join-Path $bridgeDir "ColumnExtractor.cs") `
+        (Join-Path $bridgeDir "ParallelBatchFetcher.cs")
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
     & $csc /nologo /target:exe /optimize+ /warnaserror+ "/reference:$stubDll" "/reference:$bridgeDll" "/out:$testExe" (Join-Path $testsDir "ColumnExtractorTests.cs")
