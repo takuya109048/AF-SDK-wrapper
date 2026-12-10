@@ -6,12 +6,12 @@
 use afsdk_core::{
     COLUMN_FLAG_ANNOTATED, COLUMN_FLAG_NUMERIC, COLUMN_FLAG_SUBSTITUTED, COLUMN_QUALITY_BAD,
     COLUMN_QUALITY_GOOD, COLUMN_QUALITY_QUESTIONABLE, ColumnSlices, CoreError,
-    concat_column_slices, pack_column_entry, point_columns_from_le_bytes,
+    concat_column_slices, decode_le_batch_columns, pack_column_entry, point_columns_from_le_bytes,
 };
 use pyo3::exceptions::PyTypeError;
 use pyo3::ffi;
 use pyo3::prelude::*;
-use pyo3::types::{PyBool, PyFloat, PyInt, PyList, PyString, PyTuple};
+use pyo3::types::{PyBool, PyBytes, PyFloat, PyInt, PyList, PyString, PyTuple};
 
 use crate::records::DigitalState;
 use crate::values::invalid_argument;
@@ -416,6 +416,73 @@ pub fn point_columns_from_buffers<'py>(
     )
 }
 
+/// CSR 形式の複数タグ結合 C 連続バッファから `PointColumns` のタプルを一括構築する。
+#[pyfunction]
+pub fn point_columns_batch_from_buffers<'py>(
+    py: Python<'py>,
+    point_names: &Bound<'py, PyAny>,
+    offsets: &Bound<'py, PyAny>,
+    timestamps_us: &Bound<'py, PyAny>,
+    values: &Bound<'py, PyAny>,
+    qualities: &Bound<'py, PyAny>,
+    flags: &Bound<'py, PyAny>,
+) -> PyResult<Bound<'py, PyTuple>> {
+    if point_names.is_instance_of::<PyString>() || point_names.is_instance_of::<PyBytes>() {
+        return Err(PyTypeError::new_err(
+            "point_names must be a sequence of str, not str or bytes",
+        ));
+    }
+    let mut names: Vec<Bound<'py, PyString>> = if let Ok(list) = point_names.cast::<PyList>() {
+        Vec::with_capacity(list.len())
+    } else if let Ok(tuple) = point_names.cast::<PyTuple>() {
+        Vec::with_capacity(tuple.len())
+    } else {
+        Vec::new()
+    };
+    for item in point_names.try_iter()? {
+        let obj = item?;
+        let text = obj.cast::<PyString>().map_err(|_| {
+            PyTypeError::new_err(format!(
+                "point_names elements must be str, got {}",
+                obj.get_type()
+                    .name()
+                    .map_or_else(|_| "unknown".to_owned(), |n| n.to_string())
+            ))
+        })?;
+        names.push(text.clone());
+    }
+
+    let offsets_view = ContiguousBytesView::acquire(offsets)?;
+    let ts_view = ContiguousBytesView::acquire(timestamps_us)?;
+    let val_view = ContiguousBytesView::acquire(values)?;
+    let q_view = ContiguousBytesView::acquire(qualities)?;
+    let flag_view = ContiguousBytesView::acquire(flags)?;
+
+    let decoded = decode_le_batch_columns(
+        names.len(),
+        offsets_view.as_slice(),
+        ts_view.as_slice(),
+        val_view.as_slice(),
+        q_view.as_slice(),
+        flag_view.as_slice(),
+    )
+    .map_err(|err| core_error(py, err))?;
+
+    let mut items: Vec<Py<PointColumns>> = Vec::with_capacity(decoded.len());
+    for (name, col) in names.into_iter().zip(decoded) {
+        let pc = PointColumns::from_vecs(
+            py,
+            name,
+            col.timestamps_us,
+            col.values,
+            col.qualities,
+            col.flags,
+        )?;
+        items.push(Py::new(py, pc)?);
+    }
+    PyTuple::new(py, items)
+}
+
 /// `PointColumns` の `[start, end)` 部分列を再検証なしの連続スライスコピーで作る。
 #[pyfunction]
 #[pyo3(signature = (columns, start, end=None))]
@@ -548,6 +615,7 @@ pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add("COLUMN_FLAG_NUMERIC", COLUMN_FLAG_NUMERIC)?;
     module.add_function(wrap_pyfunction!(point_columns_from_parts, module)?)?;
     module.add_function(wrap_pyfunction!(point_columns_from_buffers, module)?)?;
+    module.add_function(wrap_pyfunction!(point_columns_batch_from_buffers, module)?)?;
     module.add_function(wrap_pyfunction!(slice_point_columns, module)?)?;
     module.add_function(wrap_pyfunction!(concat_point_columns, module)?)?;
     Ok(())

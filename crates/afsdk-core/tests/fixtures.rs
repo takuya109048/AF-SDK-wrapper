@@ -9,8 +9,9 @@ use afsdk_core::{
     PIValue, PIValueData, PageType, PointError, PointErrorKind, PointSummaries, PointType,
     PointValue, PointValues, Quality, RetrievalMode, StatusFlags, SummaryType,
     TimestampCalculation, UtcTimestamp, advance_chunk_cursor, asset_path, check_positive,
-    order_results, plan_time_windows, point_columns_from_le_bytes, point_columns_from_parts,
-    quality_from_status, summary_types_af_value, summary_types_from_af_values,
+    order_results, plan_time_windows, point_columns_batch_from_le_bytes,
+    point_columns_from_le_bytes, point_columns_from_parts, quality_from_status,
+    summary_types_af_value, summary_types_from_af_values,
 };
 use serde::Deserialize;
 
@@ -958,4 +959,146 @@ fn chunking_matches_shared_fixtures() {
             "cursor error case '{name}' must fail"
         );
     }
+}
+
+#[test]
+fn point_columns_batch_matches_shared_fixtures() {
+    let content = fs::read_to_string(fixture_path("point_columns_batch"))
+        .expect("point_columns_batch.json must be readable");
+    let fixture: serde_json::Value =
+        serde_json::from_str(&content).expect("point_columns_batch.json must be valid JSON");
+
+    let parse_strings = |val: &serde_json::Value| -> Vec<String> {
+        val.as_array()
+            .expect("must be string array")
+            .iter()
+            .map(|item| item.as_str().expect("str").to_owned())
+            .collect()
+    };
+    let parse_i64s = |val: &serde_json::Value| -> Vec<i64> {
+        val.as_array()
+            .expect("must be i64 array")
+            .iter()
+            .map(|item| item.as_i64().expect("i64"))
+            .collect()
+    };
+    let parse_f64s = |val: &serde_json::Value| -> Vec<f64> {
+        val.as_array()
+            .expect("must be f64 array")
+            .iter()
+            .map(special_seconds)
+            .collect()
+    };
+    let parse_u8s = |val: &serde_json::Value| -> Vec<u8> {
+        val.as_array()
+            .expect("must be u8 array")
+            .iter()
+            .map(|item| u8::try_from(item.as_u64().expect("u8")).expect("u8 range"))
+            .collect()
+    };
+
+    for case in fixture["cases"].as_array().expect("cases must be an array") {
+        let name = case["name"].as_str().expect("name");
+        let input = &case["input"];
+        let point_names = parse_strings(&input["point_names"]);
+        let offsets_bytes: Vec<u8> = parse_i64s(&input["offsets"])
+            .into_iter()
+            .flat_map(i64::to_le_bytes)
+            .collect();
+        let ts_bytes: Vec<u8> = parse_i64s(&input["timestamps_us"])
+            .into_iter()
+            .flat_map(i64::to_le_bytes)
+            .collect();
+        let val_bytes: Vec<u8> = parse_f64s(&input["values"])
+            .into_iter()
+            .flat_map(f64::to_le_bytes)
+            .collect();
+        let q_bytes = parse_u8s(&input["qualities"]);
+        let f_bytes = parse_u8s(&input["flags"]);
+
+        let actual = point_columns_batch_from_le_bytes(
+            &point_names,
+            &offsets_bytes,
+            &ts_bytes,
+            &val_bytes,
+            &q_bytes,
+            &f_bytes,
+        )
+        .unwrap_or_else(|err| panic!("batch case '{name}' failed unexpectedly: {err}"));
+
+        let expected = case["expected"].as_array().expect("expected array");
+        assert_eq!(actual.len(), expected.len(), "len in '{name}'");
+        for (col, exp) in actual.iter().zip(expected) {
+            assert_eq!(
+                col.point_name,
+                exp["point_name"].as_str().expect("point_name"),
+                "point_name in '{name}'"
+            );
+            assert_eq!(
+                col.timestamps_us,
+                parse_i64s(&exp["timestamps_us"]),
+                "timestamps in '{name}'"
+            );
+            assert_eq!(
+                col.qualities,
+                parse_u8s(&exp["qualities"]),
+                "qualities in '{name}'"
+            );
+            assert_eq!(col.flags, parse_u8s(&exp["flags"]), "flags in '{name}'");
+            let exp_vals = parse_f64s(&exp["values"]);
+            assert_eq!(col.values.len(), exp_vals.len(), "val len in '{name}'");
+            for (a, e) in col.values.iter().zip(&exp_vals) {
+                if e.is_nan() {
+                    assert!(a.is_nan(), "expected NaN in '{name}', got {a}");
+                } else {
+                    assert_eq!(a, e, "value mismatch in '{name}'");
+                }
+            }
+        }
+    }
+
+    for case in fixture["error_cases"]
+        .as_array()
+        .expect("error_cases must be an array")
+    {
+        let name = case["name"].as_str().expect("name");
+        let input = &case["input"];
+        let point_names = parse_strings(&input["point_names"]);
+        let offsets_bytes: Vec<u8> = parse_i64s(&input["offsets"])
+            .into_iter()
+            .flat_map(i64::to_le_bytes)
+            .collect();
+        let ts_bytes: Vec<u8> = parse_i64s(&input["timestamps_us"])
+            .into_iter()
+            .flat_map(i64::to_le_bytes)
+            .collect();
+        let val_bytes: Vec<u8> = parse_f64s(&input["values"])
+            .into_iter()
+            .flat_map(f64::to_le_bytes)
+            .collect();
+        let q_bytes = parse_u8s(&input["qualities"]);
+        let f_bytes = parse_u8s(&input["flags"]);
+        assert!(
+            point_columns_batch_from_le_bytes(
+                &point_names,
+                &offsets_bytes,
+                &ts_bytes,
+                &val_bytes,
+                &q_bytes,
+                &f_bytes,
+            )
+            .is_err(),
+            "batch error case '{name}' must fail"
+        );
+    }
+    assert!(point_columns_batch_from_le_bytes(&["A"], &[0, 1, 2], &[], &[], &[], &[]).is_err());
+    let zero_offsets = 0_i64.to_le_bytes();
+    assert!(
+        point_columns_batch_from_le_bytes::<&str>(&[], &zero_offsets, &[0, 1, 2], &[], &[], &[])
+            .is_err()
+    );
+    assert!(
+        point_columns_batch_from_le_bytes::<&str>(&[], &zero_offsets, &[], &[0, 1, 2], &[], &[])
+            .is_err()
+    );
 }
