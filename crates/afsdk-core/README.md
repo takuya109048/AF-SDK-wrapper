@@ -45,13 +45,13 @@
 - `PointType::from_af_value(value: i64) -> Result<PointType, CoreError>`、`SummaryType::from_af_value`、`summary_types_af_value(types) -> Result<i64, CoreError>`、各列挙型（`PageType` を含む）の `af_value(self) -> i64`（AF SDK の列挙型の値との対応。`src/af_codes.rs`、`tests/fixtures/core/af_enum_values.json` で Python 版と一致を確認）
 - `summary_types_from_af_values(values: &[i64]) -> Result<Vec<SummaryType>, CoreError>`（サマリーの結果のキー。重複は `CoreError`）
 - `check_positive`、`element_path`、`attribute_path`、`asset_path`（`AssetPath` を返す。`src/validation.rs`、`tests/fixtures/core/validation.json` で Python 版と一致を確認）
-- `pack_column_entry` / `point_columns_from_parts` / `point_columns_from_le_bytes` / `slice_point_columns` / `concat_point_columns` / `concat_column_slices`（列指向 `PointColumns` の組み立て・リトルエンディアンバイト列からの検証付きデコード・部分スライス・複数チャンクの連続結合。`src/columns.rs`、`tests/fixtures/core/point_columns.json`・`tests/fixtures/core/chunking.json` で Python 版と一致を確認）
+- `pack_column_entry` / `point_columns_from_parts` / `point_columns_from_le_bytes` / `point_columns_batch_from_le_bytes` / `decode_le_batch_columns` / `slice_point_columns` / `concat_point_columns` / `concat_column_slices`（列指向 `PointColumns` の組み立て・リトルエンディアンバイト列および CSR 複数タグ結合バッファからの検証付きデコード・部分スライス・複数チャンクの連続結合。`src/columns.rs`、`tests/fixtures/core/point_columns.json`・`tests/fixtures/core/point_columns_batch.json`・`tests/fixtures/core/chunking.json` で Python 版と一致を確認）
 - `plan_time_windows` / `advance_chunk_cursor`（時間窓分割計画とカーソル境界の重複除去・進行停滞検出。`src/chunking.rs`、`tests/fixtures/core/chunking.json` で Python 版と一致を確認）
 - `order_results<T: HasPointName + Clone, S: AsRef<str>>(requested: &[S], results: &[Result<T, PointError>]) -> Vec<Result<T, PointError>>`、`order_result_indices<S1: AsRef<str>, S2: AsRef<str>>(requested: &[S1], result_names: &[S2]) -> Vec<Result<usize, PointError>>`（照合は ASCII 大文字・小文字無視の借用キーで行い、キーの小文字化コピーを避ける）
 
-## 今後の拡張予定（大規模データ取得）
+## 大規模データ取得への対応状況
 
-Step 2 の純粋処理（`PageType`・`plan_time_windows`・`advance_chunk_cursor`・`slice_point_columns`・`concat_point_columns`）は実装済み。残りの未実装項目（Step 3: 複数タグ CSR 結合バッファの検証・デコード）も外部依存ゼロのまま本クレートに実装し、`tests/fixtures/core/` の言語非依存 JSON で Python 版との等価性を検証する。詳細は [src/afsdk_wrapper/core/README.md](../../src/afsdk_wrapper/core/README.md) と [docs/large-data-retrieval-design.md](../../docs/large-data-retrieval-design.md) を参照。
+Step 2 の純粋処理（`PageType`・`plan_time_windows`・`advance_chunk_cursor`・`slice_point_columns`・`concat_point_columns`）と Step 3 の純粋処理（複数タグ CSR 結合バッファの検証・デコード `point_columns_batch_from_le_bytes` / `decode_le_batch_columns`）はすべて外部依存ゼロで本クレートに実装済み。`tests/fixtures/core/` の言語非依存 JSON で Python 版との等価性を検証している。詳細は [src/afsdk_wrapper/core/README.md](../../src/afsdk_wrapper/core/README.md) と [docs/large-data-retrieval-design.md](../../docs/large-data-retrieval-design.md) を参照。
 
 ## 検証コマンド
 

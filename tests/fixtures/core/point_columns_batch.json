@@ -1,0 +1,207 @@
+{
+  "cases": [
+    {
+      "name": "empty_batch",
+      "input": {
+        "point_names": [],
+        "offsets": [0],
+        "timestamps_us": [],
+        "values": [],
+        "qualities": [],
+        "flags": []
+      },
+      "expected": []
+    },
+    {
+      "name": "mixed_empty_and_non_empty_tags",
+      "input": {
+        "point_names": ["Plant.Empty1", "Plant.Flow", "Plant.Empty2", "Plant.Temp"],
+        "offsets": [0, 0, 3, 3, 4],
+        "timestamps_us": [0, 1500000, -62135596800000000, 253402300799999999],
+        "values": [12.5, 999.0, -1.25, 99.5],
+        "qualities": [2, 0, 1, 2],
+        "flags": [4, 0, 5, 7]
+      },
+      "expected": [
+        {
+          "point_name": "Plant.Empty1",
+          "timestamps_us": [],
+          "values": [],
+          "qualities": [],
+          "flags": []
+        },
+        {
+          "point_name": "Plant.Flow",
+          "timestamps_us": [0, 1500000, -62135596800000000],
+          "values": [12.5, "nan", -1.25],
+          "qualities": [2, 0, 1],
+          "flags": [4, 0, 5]
+        },
+        {
+          "point_name": "Plant.Empty2",
+          "timestamps_us": [],
+          "values": [],
+          "qualities": [],
+          "flags": []
+        },
+        {
+          "point_name": "Plant.Temp",
+          "timestamps_us": [253402300799999999],
+          "values": [99.5],
+          "qualities": [2],
+          "flags": [7]
+        }
+      ]
+    },
+    {
+      "name": "duplicate_tag_names_preserved",
+      "input": {
+        "point_names": ["Plant.Flow", "Plant.Flow"],
+        "offsets": [0, 1, 3],
+        "timestamps_us": [1000000, 2000000, 3000000],
+        "values": [1.0, 2.0, "nan"],
+        "qualities": [2, 2, 0],
+        "flags": [4, 4, 0]
+      },
+      "expected": [
+        {
+          "point_name": "Plant.Flow",
+          "timestamps_us": [1000000],
+          "values": [1.0],
+          "qualities": [2],
+          "flags": [4]
+        },
+        {
+          "point_name": "Plant.Flow",
+          "timestamps_us": [2000000, 3000000],
+          "values": [2.0, "nan"],
+          "qualities": [2, 0],
+          "flags": [4, 0]
+        }
+      ]
+    }
+  ],
+  "error_cases": [
+    {
+      "name": "offsets_empty",
+      "input": {
+        "point_names": [],
+        "offsets": [],
+        "timestamps_us": [],
+        "values": [],
+        "qualities": [],
+        "flags": []
+      }
+    },
+    {
+      "name": "offsets_length_mismatch",
+      "input": {
+        "point_names": ["A", "B"],
+        "offsets": [0, 1],
+        "timestamps_us": [0],
+        "values": [1.0],
+        "qualities": [2],
+        "flags": [4]
+      }
+    },
+    {
+      "name": "first_offset_non_zero",
+      "input": {
+        "point_names": ["A"],
+        "offsets": [1, 1],
+        "timestamps_us": [0],
+        "values": [1.0],
+        "qualities": [2],
+        "flags": [4]
+      }
+    },
+    {
+      "name": "negative_offset",
+      "input": {
+        "point_names": ["A"],
+        "offsets": [0, -1],
+        "timestamps_us": [],
+        "values": [],
+        "qualities": [],
+        "flags": []
+      }
+    },
+    {
+      "name": "decreasing_offsets",
+      "input": {
+        "point_names": ["A", "B"],
+        "offsets": [0, 2, 1],
+        "timestamps_us": [0],
+        "values": [1.0],
+        "qualities": [2],
+        "flags": [4]
+      }
+    },
+    {
+      "name": "last_offset_less_than_total",
+      "input": {
+        "point_names": ["A"],
+        "offsets": [0, 1],
+        "timestamps_us": [0, 1000000],
+        "values": [1.0, 2.0],
+        "qualities": [2, 2],
+        "flags": [4, 4]
+      }
+    },
+    {
+      "name": "last_offset_greater_than_total",
+      "input": {
+        "point_names": ["A"],
+        "offsets": [0, 2],
+        "timestamps_us": [0],
+        "values": [1.0],
+        "qualities": [2],
+        "flags": [4]
+      }
+    },
+    {
+      "name": "mismatched_column_lengths",
+      "input": {
+        "point_names": ["A"],
+        "offsets": [0, 2],
+        "timestamps_us": [0, 1000000],
+        "values": [1.0],
+        "qualities": [2, 2],
+        "flags": [4, 4]
+      }
+    },
+    {
+      "name": "timestamp_out_of_range",
+      "input": {
+        "point_names": ["A"],
+        "offsets": [0, 1],
+        "timestamps_us": [253402300800000000],
+        "values": [1.0],
+        "qualities": [2],
+        "flags": [4]
+      }
+    },
+    {
+      "name": "invalid_quality_code",
+      "input": {
+        "point_names": ["A"],
+        "offsets": [0, 1],
+        "timestamps_us": [0],
+        "values": [1.0],
+        "qualities": [3],
+        "flags": [4]
+      }
+    },
+    {
+      "name": "undefined_flag_bit",
+      "input": {
+        "point_names": ["A"],
+        "offsets": [0, 1],
+        "timestamps_us": [0],
+        "values": [1.0],
+        "qualities": [2],
+        "flags": [8]
+      }
+    }
+  ]
+}

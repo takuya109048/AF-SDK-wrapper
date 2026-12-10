@@ -24,7 +24,8 @@ AF SDK に依存しない、ラッパーのデータ型と純粋関数。Rust �
 | `pi_values_from_parts(utc_seconds, values, statuses) -> tuple[PIValue, ...]` | `pi_value_from_parts` を列でまとめて行う（3 つの列の長さが異なれば `InvalidArgumentError`） |
 | `point_values_from_parts(point_name, utc_seconds, values, statuses) -> PointValues` | `pi_values_from_parts` と同じ変換を行い、生成済みの `PIValue` タプルの再検証を省いて `PointValues` を作る |
 | `point_columns_from_parts(point_name, utc_seconds, values, statuses) -> PointColumns` | 時刻（`UtcSeconds`）・値（数値または非数値 `str` / `DigitalState` / `None`）・状態から、`PIValue` を生成せずに列指向の `PointColumns` を作る（時刻の丸め・範囲検査・品質判定は `pi_values_from_parts` と同じ） |
-| `point_columns_from_buffers(point_name, timestamps_us, values, qualities, flags) -> PointColumns` | C 連続のバイト列／バッファ（`bytes`・`bytearray`・`memoryview`・`array.array` 等、リトルエンディアン `i64` / `f64` / `u8` / `u8`）を検証して一括で `PointColumns` を作る（将来の C# ブリッジ DLL からの O(1) 一括転送の受け口） |
+| `point_columns_from_buffers(point_name, timestamps_us, values, qualities, flags) -> PointColumns` | C 連続のバイト列／バッファ（`bytes`・`bytearray`・`memoryview`・`array.array` 等、リトルエンディアン `i64` / `f64` / `u8` / `u8`）を検証して一括で `PointColumns` を作る（C# ブリッジ DLL からの O(1) 一括転送の受け口） |
+| `point_columns_batch_from_buffers(point_names, offsets, timestamps_us, values, qualities, flags) -> tuple[PointColumns, ...]` | C 連続の CSR 結合バッファ（`offsets` は長さ `len(point_names) + 1` のリトルエンディアン `i64` で先頭 `0`・単調非減少・末尾が総イベント数。4 本の列バッファは `point_columns_from_buffers` と同一レイアウト）を検証し、1 回の境界呼び出しで複数タグ分の `PointColumns` のタプルへデコードする（複数タグ一括パックの受け口） |
 | `point_type_from_af_value(value: int) -> PointType` | AF SDK の `PIPointType` の値（リファレンス記載の数値）を `PointType` にする。対応しない値は `InvalidArgumentError` |
 | `summary_type_from_af_value(value: int) -> SummaryType` | `AFSummaryTypes` の 1 つのフラグの値を `SummaryType` にする。対応しない値（`None`、`TotalWithUOM`、複数のフラグの合成など）は `InvalidArgumentError` |
 | `summary_types_af_value(types: Iterable[SummaryType]) -> int` | `SummaryType` の集合を `AFSummaryTypes` のフラグの値（ビット和）に合成する。重複は 1 つとみなす。空なら `InvalidArgumentError`、`SummaryType` 以外の要素は `TypeError` |
@@ -67,8 +68,6 @@ AF SDK に依存しない、ラッパーのデータ型と純粋関数。Rust �
 - `quality_from_status` と `order_results` は `afsdk_wrapper._rust` 経由で `afsdk-core` の実装に委譲し、公開データ型・例外のインターフェースは変えない
 - `tests/fixtures/core/` の言語非依存 JSON データで、Python 公開 API（`afsdk_wrapper.core`）と純粋 Rust クレート（`afsdk-core`）の両方が同じ仕様を満たすことを検証する
 
-## 今後の要件（大規模データ取得）
+## 大規模データ取得への対応状況
 
-大規模データ取得の全体設計と段階計画は [docs/large-data-retrieval-design.md](../../../docs/large-data-retrieval-design.md) を参照。Step 2 の純粋処理（`PageType`・`plan_time_windows`・`advance_chunk_cursor`・`slice_point_columns`・`concat_point_columns`）は実装済み。残りの未実装項目は以下のとおり。
-
-- **複数タグ一括パック（CSR）デコード**: C# ブリッジから 1 回の境界往復で渡される複数タグ結合バッファ（`offsets` + 列バッファ群）の検証・構築関数（Step 3）
+大規模データ取得の全体設計と段階計画は [docs/large-data-retrieval-design.md](../../../docs/large-data-retrieval-design.md) を参照。core で担当する純粋処理（Step 2: `PageType`・`plan_time_windows`・`advance_chunk_cursor`・`slice_point_columns`・`concat_point_columns`、Step 3: 複数タグ CSR 結合バッファのデコード `point_columns_batch_from_buffers`）はすべて実装済み。

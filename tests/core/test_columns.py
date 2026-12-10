@@ -23,11 +23,13 @@ from afsdk_wrapper.core import (
     PointError,
     PointErrorKind,
     order_results,
+    point_columns_batch_from_buffers,
     point_columns_from_buffers,
     point_columns_from_parts,
 )
 
 FIXTURE = load_fixture("point_columns")
+BATCH_FIXTURE = load_fixture("point_columns_batch")
 
 
 def _special(value: object) -> float:
@@ -245,3 +247,91 @@ def test_point_columns_from_buffers_rejects_bad_buffers() -> None:
     # Buffer Protocol 非対応型は TypeError
     with pytest.raises(TypeError):
         point_columns_from_buffers("A", "not-bytes", b"", b"", b"")  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    "case",
+    BATCH_FIXTURE["cases"],
+    ids=[str(case["name"]) for case in BATCH_FIXTURE["cases"]],
+)
+def test_point_columns_batch_from_buffers_matches_fixture(case: dict) -> None:
+    inp = case["input"]
+    offsets = b"".join(struct.pack("<q", o) for o in inp["offsets"])
+    ts = b"".join(struct.pack("<q", t) for t in inp["timestamps_us"])
+    vals = b"".join(struct.pack("<d", _special(v)) for v in inp["values"])
+    qs = bytes(inp["qualities"])
+    fs = bytes(inp["flags"])
+
+    actual = point_columns_batch_from_buffers(inp["point_names"], offsets, ts, vals, qs, fs)
+    assert isinstance(actual, tuple)
+    assert len(actual) == len(case["expected"])
+    for col, exp in zip(actual, case["expected"], strict=True):
+        assert isinstance(col, PointColumns)
+        assert col.point_name == exp["point_name"]
+        assert col.timestamps_us.tolist() == exp["timestamps_us"]
+        assert col.qualities.tolist() == exp["qualities"]
+        assert col.flags.tolist() == exp["flags"]
+        actual_vals = col.values.tolist()
+        expected_vals = [_special(v) for v in exp["values"]]
+        assert len(actual_vals) == len(expected_vals)
+        for a, e in zip(actual_vals, expected_vals, strict=True):
+            if math.isnan(e):
+                assert math.isnan(a)
+            else:
+                assert a == e
+
+
+@pytest.mark.parametrize(
+    "case",
+    BATCH_FIXTURE["error_cases"],
+    ids=[str(case["name"]) for case in BATCH_FIXTURE["error_cases"]],
+)
+def test_point_columns_batch_from_buffers_errors_match_fixture(case: dict) -> None:
+    inp = case["input"]
+    offsets = b"".join(struct.pack("<q", o) for o in inp["offsets"])
+    ts = b"".join(struct.pack("<q", t) for t in inp["timestamps_us"])
+    vals = b"".join(struct.pack("<d", _special(v)) for v in inp["values"])
+    qs = bytes(inp["qualities"])
+    fs = bytes(inp["flags"])
+    with pytest.raises(InvalidArgumentError):
+        point_columns_batch_from_buffers(inp["point_names"], offsets, ts, vals, qs, fs)
+
+
+def test_point_columns_batch_from_buffers_types_and_bad_inputs() -> None:
+    # array.array / bytearray / memoryview など各種 Buffer Protocol とタプル point_names に対応
+    offsets_arr = array.array("q", [0, 2, 2, 3])
+    ts_arr = array.array("q", [0, 1_000_000, 2_000_000])
+    val_arr = array.array("d", [1.5, 2.5, 3.5])
+    q_buf = bytearray([COLUMN_QUALITY_GOOD, COLUMN_QUALITY_GOOD, COLUMN_QUALITY_BAD])
+    f_buf = memoryview(bytes([COLUMN_FLAG_NUMERIC, COLUMN_FLAG_NUMERIC, COLUMN_FLAG_NUMERIC]))
+
+    batch = point_columns_batch_from_buffers(
+        ("A", "Empty", "B"), offsets_arr, ts_arr, val_arr, q_buf, f_buf
+    )
+    assert len(batch) == 3
+    assert batch[0] == point_columns_from_parts("A", [0.0, 1.0], [1.5, 2.5], [192, 192])
+    assert batch[1] == point_columns_from_parts("Empty", [], [], [])
+    assert batch[2] == point_columns_from_parts("B", [2.0], [3.5], [0])
+
+    # bare str / bytes の point_names は 1 文字ずつ分解せず TypeError
+    zero = struct.pack("<q", 0)
+    with pytest.raises(TypeError, match="point_names"):
+        point_columns_batch_from_buffers("A", struct.pack("<qq", 0, 0), b"", b"", b"", b"")
+    with pytest.raises(TypeError, match="point_names"):
+        point_columns_batch_from_buffers(b"A", struct.pack("<qq", 0, 0), b"", b"", b"", b"")  # type: ignore[arg-type]
+    with pytest.raises(TypeError, match="point_names"):
+        point_columns_batch_from_buffers([123], struct.pack("<qq", 0, 0), b"", b"", b"", b"")  # type: ignore[list-item]
+
+    # 8 の倍数でないバイト長
+    with pytest.raises(InvalidArgumentError, match="multiple of 8"):
+        point_columns_batch_from_buffers(["A"], b"\x00\x01\x02", b"", b"", b"", b"")
+    with pytest.raises(InvalidArgumentError, match="multiple of 8"):
+        point_columns_batch_from_buffers([], zero, b"\x00\x01\x02", b"", b"", b"")
+    with pytest.raises(InvalidArgumentError, match="multiple of 8"):
+        point_columns_batch_from_buffers([], zero, b"", b"\x00\x01\x02", b"", b"")
+
+    # 非連続スライス（BufferError）・非バッファ（TypeError）
+    with pytest.raises(BufferError):
+        point_columns_batch_from_buffers(["A"], memoryview(b"\x00" * 32)[::2], b"", b"", b"", b"")
+    with pytest.raises(TypeError):
+        point_columns_batch_from_buffers([], "bad", b"", b"", b"", b"")  # type: ignore[arg-type]

@@ -19,8 +19,9 @@ pub use chunking::{
 };
 pub use columns::{
     COLUMN_FLAG_ANNOTATED, COLUMN_FLAG_NUMERIC, COLUMN_FLAG_SUBSTITUTED, COLUMN_QUALITY_BAD,
-    COLUMN_QUALITY_GOOD, COLUMN_QUALITY_QUESTIONABLE, ColumnSlices, ColumnsResult, PointColumns,
-    concat_column_slices, concat_point_columns, pack_column_entry, point_columns_from_le_bytes,
+    COLUMN_QUALITY_GOOD, COLUMN_QUALITY_QUESTIONABLE, ColumnSlices, ColumnsResult, DecodedColumns,
+    PointColumns, concat_column_slices, concat_point_columns, decode_le_batch_columns,
+    pack_column_entry, point_columns_batch_from_le_bytes, point_columns_from_le_bytes,
     point_columns_from_parts, slice_point_columns,
 };
 pub use errors::CoreError;

@@ -399,6 +399,14 @@ def point_columns_from_buffers(
     qualities: Buffer,
     flags: Buffer,
 ) -> PointColumns: ...
+def point_columns_batch_from_buffers(
+    point_names: Sequence[str],
+    offsets: Buffer,
+    timestamps_us: Buffer,
+    values: Buffer,
+    qualities: Buffer,
+    flags: Buffer,
+) -> tuple[PointColumns, ...]: ...
 def slice_point_columns(
     columns: PointColumns, start: int, end: int | None = None
 ) -> PointColumns: ...
