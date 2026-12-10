@@ -7,12 +7,18 @@ afsdk_fake の各モジュールは本モジュールを import するため、�
 
 import re
 from collections.abc import Callable, Iterable, Iterator
-from datetime import datetime
+from datetime import datetime, timedelta
 from enum import IntEnum
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, overload
 
 from afsdk_fake.exceptions import NetException
-from afsdk_fake.net import Dictionary, List, require_net_enumerable
+from afsdk_fake.net import (
+    Dictionary,
+    List,
+    OneShotEnumerable,
+    TimeSpan,
+    require_net_enumerable,
+)
 
 from OSIsoft.AF import AFListResults
 from OSIsoft.AF.Asset import AFValue, AFValues, AFValueStatus
@@ -28,6 +34,7 @@ from OSIsoft.AF.Time import AFTime, AFTimeRange, AFTimeSpan
 if TYPE_CHECKING:
     from afsdk_fake.archive import Archive
     from afsdk_fake.model import FakeEvent, FakePoint
+    from afsdk_fake.server import FakeServer
 
 
 class PIPointType(IntEnum):
@@ -167,13 +174,11 @@ class PIPoint:
         attributeNames は属性の事前読み込みの指定であり、疑似では結果に影響しない。
         名前リストと attributeNames は .NET のコレクション（List[String] など）に限る。
         """
-        from afsdk_fake.server import registered_servers
+        from afsdk_fake.server import find_server
 
         if attributeNames is not None:
             require_net_enumerable(attributeNames, "attributeNames")
-        registered = next(
-            (s for s in registered_servers() if s.name.lower() == piServer.Name.lower()), None
-        )
+        registered = find_server(piServer.Name)
         if registered is None:
             raise PIException(f"PI Server not found: {piServer.Name}")
         points = [
@@ -239,7 +244,9 @@ class PIPoint:
             current_environment().now,
         )
         filtered = self._filtered(events, filterExpression, includeFilteredValues)
-        return self._to_values(filtered[:maxCount] if maxCount > 0 else filtered)
+        selected = filtered[:maxCount] if maxCount > 0 else filtered
+        self._check_arc_max_collect(len(selected))
+        return self._to_values(selected)
 
     def RecordedValuesByCount(
         self,
@@ -261,7 +268,9 @@ class PIPoint:
             startTime.UtcTime, len(archive.events) + 1, forward, boundaryType
         )
         filtered = self._filtered(events, filterExpression, includeFilteredValues)
-        return self._to_values(filtered[:count])
+        selected = filtered[:count]
+        self._check_arc_max_collect(len(selected))
+        return self._to_values(selected)
 
     def InterpolatedValue(self, time: AFTime) -> AFValue:
         """指定時刻の内挿値。タイムスタンプは指定した時刻。"""
@@ -286,7 +295,9 @@ class PIPoint:
             times.reverse()
         archive = self._archive()
         events = [archive.interpolate(time) for time in times]
-        return self._to_values(self._filtered(events, filterExpression, includeFilteredValues))
+        filtered = self._filtered(events, filterExpression, includeFilteredValues)
+        self._check_arc_max_collect(len(filtered))
+        return self._to_values(filtered)
 
     def InterpolatedValuesByCount(
         self,
@@ -299,7 +310,9 @@ class PIPoint:
         times = _count_times(timeRange, numberOfValues)
         archive = self._archive()
         events = [archive.interpolate(time) for time in times]
-        return self._to_values(self._filtered(events, filterExpression, includeFilteredValues))
+        filtered = self._filtered(events, filterExpression, includeFilteredValues)
+        self._check_arc_max_collect(len(filtered))
+        return self._to_values(filtered)
 
     def InterpolatedValuesAtTimes(
         self,
@@ -318,7 +331,9 @@ class PIPoint:
             raise ArgumentException("The times list must be monotonic.")
         archive = self._archive()
         events = [archive.interpolate(time) for time in utc_times]
-        return self._to_values(self._filtered(events, filterExpression, includeFilteredValues))
+        filtered = self._filtered(events, filterExpression, includeFilteredValues)
+        self._check_arc_max_collect(len(filtered))
+        return self._to_values(filtered)
 
     def Summary(
         self,
@@ -389,10 +404,27 @@ class PIPoint:
             )
         return result
 
+    def _server_definition(self) -> "FakeServer | None":
+        from afsdk_fake.server import find_server
+
+        return find_server(self._server.Name)
+
+    def _check_arc_max_collect(self, count: int) -> None:
+        server_def = self._server_definition()
+        if (
+            server_def is not None
+            and server_def.arc_max_collect is not None
+            and count > server_def.arc_max_collect
+        ):
+            raise PIException("[-11091] Event collection exceeded the maximum allowed.")
+
     def _archive(self) -> "Archive":
         """記録値の読み取り。PI Point 単位のエラーが設定されていれば PIException。"""
         from afsdk_fake.archive import Archive
 
+        server_def = self._server_definition()
+        if server_def is not None and server_def.on_point_read is not None:
+            server_def.on_point_read(self.Name)
         if self._definition.error is not None:
             raise PIException(self._definition.error)
         return Archive(self._definition)
@@ -440,32 +472,234 @@ class PIPageType(IntEnum):
     EventCount = 2
 
 
-class PIPagingConfiguration:
-    """一括取得のページング設定。
+_DEFAULT_MAXIMUM_RETRIES = 5
 
-    リファレンスの PIPagingConfiguration(PIPageType, Int32) に対応する。
-    性能のための設定であり、疑似では結果に影響しない。
+
+def _validate_page_type(value: object) -> PIPageType:
+    from afsdk_fake.exceptions import ArgumentOutOfRangeException
+
+    if not isinstance(value, PIPageType):
+        raise ArgumentOutOfRangeException(f"invalid PIPageType: {value!r}")
+    return value
+
+
+def _validate_page_size(value: object) -> int:
+    from afsdk_fake.exceptions import ArgumentOutOfRangeException
+
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise TypeError(f"PageSize must be int, not {type(value).__name__}")
+    if value <= 0:
+        raise ArgumentOutOfRangeException("PageSize must be greater than zero.")
+    return value
+
+
+def _validate_maximum_retries(value: object) -> int:
+    from afsdk_fake.exceptions import ArgumentOutOfRangeException
+
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise TypeError(f"MaximumRetries must be int, not {type(value).__name__}")
+    if value < 0:
+        raise ArgumentOutOfRangeException("MaximumRetries cannot be negative.")
+    return value
+
+
+def _validate_optional_timespan(value: object, parameter: str) -> TimeSpan | None:
+    from afsdk_fake.exceptions import ArgumentOutOfRangeException, FakeNotSupportedError
+
+    if value is None:
+        return None
+    if isinstance(value, timedelta):
+        raise FakeNotSupportedError(
+            f"{parameter}: pass System.TimeSpan (e.g. System.TimeSpan.FromSeconds), "
+            "not datetime.timedelta"
+        )
+    if not isinstance(value, TimeSpan):
+        raise TypeError(f"{parameter} must be System.TimeSpan or None, not {type(value).__name__}")
+    if value.TotalSeconds <= 0:
+        raise ArgumentOutOfRangeException(f"{parameter} must be greater than zero.")
+    return value
+
+
+def _validate_bulk_payload_percent_threshold(value: object) -> int | None:
+    from afsdk_fake.exceptions import ArgumentOutOfRangeException
+
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise TypeError(
+            f"BulkPayloadPercentThreshold must be int or None, not {type(value).__name__}"
+        )
+    if not 1 <= value <= 100:
+        raise ArgumentOutOfRangeException("BulkPayloadPercentThreshold must be between 1 and 100.")
+    return value
+
+
+class PIPagingConfiguration:
+    """一括取得のページング設定（OSIsoft.AF.PI.PIPagingConfiguration）。
+
+    リファレンスの 3 つのコンストラクターを再現する:
+    - PIPagingConfiguration(pageType, pageSize)
+    - PIPagingConfiguration(pageType, pageSize, operationTimeoutOverride=None,
+                            keepAliveTimeout=None, bulkPayloadPercentThreshold=None)
+    - PIPagingConfiguration(pageType, pageSize, maximumRetries,
+                            operationTimeoutOverride=None, keepAliveTimeout=None,
+                            bulkPayloadPercentThreshold=None)
     """
 
-    __slots__ = ("_page_type", "_page_size")
+    __slots__ = (
+        "_page_type",
+        "_page_size",
+        "_maximum_retries",
+        "_operation_timeout_override",
+        "_keep_alive_timeout",
+        "_bulk_payload_percent_threshold",
+        "_error",
+    )
 
-    def __init__(self, pageType: PIPageType, pageSize: int) -> None:
-        self._page_type = pageType
-        self._page_size = pageSize
+    @overload
+    def __init__(
+        self,
+        pageType: PIPageType,
+        pageSize: int,
+        operationTimeoutOverride: TimeSpan | None = None,
+        keepAliveTimeout: TimeSpan | None = None,
+        bulkPayloadPercentThreshold: int | None = None,
+    ) -> None: ...
+
+    @overload
+    def __init__(
+        self,
+        pageType: PIPageType,
+        pageSize: int,
+        maximumRetries: int,
+        operationTimeoutOverride: TimeSpan | None = None,
+        keepAliveTimeout: TimeSpan | None = None,
+        bulkPayloadPercentThreshold: int | None = None,
+    ) -> None: ...
+
+    def __init__(
+        self,
+        pageType: PIPageType,
+        pageSize: int,
+        *args: object,
+        maximumRetries: int | None = None,
+        operationTimeoutOverride: TimeSpan | None = None,
+        keepAliveTimeout: TimeSpan | None = None,
+        bulkPayloadPercentThreshold: int | None = None,
+    ) -> None:
+        max_retries: object = _DEFAULT_MAXIMUM_RETRIES if maximumRetries is None else maximumRetries
+        op_timeout: object = operationTimeoutOverride
+        keep_alive: object = keepAliveTimeout
+        payload_pct: object = bulkPayloadPercentThreshold
+
+        if args:
+            if isinstance(args[0], int) and not isinstance(args[0], bool):
+                if len(args) > 4:
+                    raise TypeError(
+                        f"PIPagingConfiguration expected at most 6 arguments, got {2 + len(args)}"
+                    )
+                if maximumRetries is not None:
+                    raise TypeError("got multiple values for argument 'maximumRetries'")
+                max_retries = args[0]
+                rest = args[1:]
+            else:
+                if len(args) > 3:
+                    raise TypeError(
+                        f"PIPagingConfiguration expected at most 5 arguments, got {2 + len(args)}"
+                    )
+                rest = args
+            if len(rest) >= 1:
+                if operationTimeoutOverride is not None:
+                    raise TypeError("got multiple values for argument 'operationTimeoutOverride'")
+                op_timeout = rest[0]
+            if len(rest) >= 2:
+                if keepAliveTimeout is not None:
+                    raise TypeError("got multiple values for argument 'keepAliveTimeout'")
+                keep_alive = rest[1]
+            if len(rest) >= 3:
+                if bulkPayloadPercentThreshold is not None:
+                    raise TypeError(
+                        "got multiple values for argument 'bulkPayloadPercentThreshold'"
+                    )
+                payload_pct = rest[2]
+
+        self._page_type: PIPageType = _validate_page_type(pageType)
+        self._page_size: int = _validate_page_size(pageSize)
+        self._maximum_retries: int = _validate_maximum_retries(max_retries)
+        self._operation_timeout_override: TimeSpan | None = _validate_optional_timespan(
+            op_timeout, "OperationTimeoutOverride"
+        )
+        self._keep_alive_timeout: TimeSpan | None = _validate_optional_timespan(
+            keep_alive, "KeepAliveTimeout"
+        )
+        self._bulk_payload_percent_threshold: int | None = _validate_bulk_payload_percent_threshold(
+            payload_pct
+        )
+        self._error: NetException | None = None
 
     @property
     def PageType(self) -> PIPageType:
         return self._page_type
 
+    @PageType.setter
+    def PageType(self, value: PIPageType) -> None:
+        self._page_type = _validate_page_type(value)
+
     @property
     def PageSize(self) -> int:
         return self._page_size
+
+    @PageSize.setter
+    def PageSize(self, value: int) -> None:
+        self._page_size = _validate_page_size(value)
+
+    @property
+    def MaximumRetries(self) -> int:
+        return self._maximum_retries
+
+    @MaximumRetries.setter
+    def MaximumRetries(self, value: int) -> None:
+        self._maximum_retries = _validate_maximum_retries(value)
+
+    @property
+    def OperationTimeoutOverride(self) -> TimeSpan | None:
+        return self._operation_timeout_override
+
+    @OperationTimeoutOverride.setter
+    def OperationTimeoutOverride(self, value: TimeSpan | None) -> None:
+        self._operation_timeout_override = _validate_optional_timespan(
+            value, "OperationTimeoutOverride"
+        )
+
+    @property
+    def KeepAliveTimeout(self) -> TimeSpan | None:
+        return self._keep_alive_timeout
+
+    @KeepAliveTimeout.setter
+    def KeepAliveTimeout(self, value: TimeSpan | None) -> None:
+        self._keep_alive_timeout = _validate_optional_timespan(value, "KeepAliveTimeout")
+
+    @property
+    def BulkPayloadPercentThreshold(self) -> int | None:
+        return self._bulk_payload_percent_threshold
+
+    @BulkPayloadPercentThreshold.setter
+    def BulkPayloadPercentThreshold(self, value: int | None) -> None:
+        self._bulk_payload_percent_threshold = _validate_bulk_payload_percent_threshold(value)
+
+    @property
+    def Error(self) -> NetException | None:
+        return self._error
+
+    def _set_error(self, error: NetException | None) -> None:
+        self._error = error
 
 
 class PIPointList:
     """PI Point のリスト。一括取得のメソッドを持つ。
 
     一括取得の結果は PIPointList で最初に現れた順で、重複した PI Point は 1 回分だけ返す。
+    複数値の一括取得は遅延評価で 1 回限り反復できる OneShotEnumerable を返す。
     PI Point 単位のエラー（PIException）は、その PI Point の結果として Bad 値に包む。
     """
 
@@ -544,16 +778,22 @@ class PIPointList:
         includeFilteredValues: bool,
         pagingConfig: PIPagingConfiguration | None,
         maxCount: int = 0,
-    ) -> List[AFValues]:
-        """各 PI Point の記録値。"""
-        return List(
-            _values_or_error(
+    ) -> OneShotEnumerable[AFValues]:
+        """各 PI Point の記録値（遅延評価・1 回限り反復可能）。"""
+        from afsdk_fake.exceptions import ArgumentOutOfRangeException
+
+        unique, config = self._prepare_bulk(pagingConfig)
+        if maxCount < 0:
+            raise ArgumentOutOfRangeException("maxCount cannot be less than zero")
+        return self._bulk_stream(
+            unique,
+            config,
+            lambda point: _values_or_error(
                 point,
                 lambda p: p.RecordedValues(
                     timeRange, boundaryType, filterExpression, includeFilteredValues, maxCount
                 ),
-            )
-            for point in self._unique_points(pagingConfig)
+            ),
         )
 
     def RecordedValuesByCount(
@@ -565,21 +805,22 @@ class PIPointList:
         filterExpression: str | None,
         includeFilteredValues: bool,
         pagingConfig: PIPagingConfiguration | None,
-    ) -> List[AFValues]:
-        """各 PI Point の件数指定の記録値。"""
+    ) -> OneShotEnumerable[AFValues]:
+        """各 PI Point の件数指定の記録値（遅延評価・1 回限り反復可能）。"""
         from afsdk_fake.exceptions import ArgumentException
 
-        unique = self._unique_points(pagingConfig)
+        unique, config = self._prepare_bulk(pagingConfig)
         if count <= 0:
             raise ArgumentException("count must be greater than zero")
-        return List(
-            _values_or_error(
+        return self._bulk_stream(
+            unique,
+            config,
+            lambda point: _values_or_error(
                 point,
                 lambda p: p.RecordedValuesByCount(
                     startTime, count, forward, boundaryType, filterExpression, includeFilteredValues
                 ),
-            )
-            for point in unique
+            ),
         )
 
     def InterpolatedValues(
@@ -589,16 +830,19 @@ class PIPointList:
         filterExpression: str | None,
         includeFilteredValues: bool,
         pagingConfig: PIPagingConfiguration | None,
-    ) -> List[AFValues]:
-        """各 PI Point の一定間隔の内挿値。"""
-        return List(
-            _values_or_error(
+    ) -> OneShotEnumerable[AFValues]:
+        """各 PI Point の一定間隔の内挿値（遅延評価・1 回限り反復可能）。"""
+        unique, config = self._prepare_bulk(pagingConfig)
+        _step_times(timeRange, interval)
+        return self._bulk_stream(
+            unique,
+            config,
+            lambda point: _values_or_error(
                 point,
                 lambda p: p.InterpolatedValues(
                     timeRange, interval, filterExpression, includeFilteredValues
                 ),
-            )
-            for point in self._unique_points(pagingConfig)
+            ),
         )
 
     def InterpolatedValuesByCount(
@@ -608,18 +852,19 @@ class PIPointList:
         filterExpression: str | None,
         includeFilteredValues: bool,
         pagingConfig: PIPagingConfiguration | None,
-    ) -> List[AFValues]:
-        """各 PI Point の件数指定の内挿値。"""
-        unique = self._unique_points(pagingConfig)
+    ) -> OneShotEnumerable[AFValues]:
+        """各 PI Point の件数指定の内挿値（遅延評価・1 回限り反復可能）。"""
+        unique, config = self._prepare_bulk(pagingConfig)
         _count_times(timeRange, numberOfValues)
-        return List(
-            _values_or_error(
+        return self._bulk_stream(
+            unique,
+            config,
+            lambda point: _values_or_error(
                 point,
                 lambda p: p.InterpolatedValuesByCount(
                     timeRange, numberOfValues, filterExpression, includeFilteredValues
                 ),
-            )
-            for point in unique
+            ),
         )
 
     def InterpolatedValuesAtTimes(
@@ -628,17 +873,27 @@ class PIPointList:
         filterExpression: str | None,
         includeFilteredValues: bool,
         pagingConfig: PIPagingConfiguration | None,
-    ) -> List[AFValues]:
-        """各 PI Point の指定時刻の内挿値。"""
-        time_list = None if times is None else List(require_net_enumerable(times, "times"))
-        return List(
-            _values_or_error(
+    ) -> OneShotEnumerable[AFValues]:
+        """各 PI Point の指定時刻の内挿値（遅延評価・1 回限り反復可能）。"""
+        from afsdk_fake.exceptions import ArgumentException, ArgumentNullException
+
+        unique, config = self._prepare_bulk(pagingConfig)
+        if times is None:
+            raise ArgumentNullException("times")
+        time_list = List(require_net_enumerable(times, "times"))
+        utc_times = [time.UtcTime for time in time_list]
+        pairs = list(zip(utc_times, utc_times[1:], strict=False))
+        if not (all(a <= b for a, b in pairs) or all(a >= b for a, b in pairs)):
+            raise ArgumentException("The times list must be monotonic.")
+        return self._bulk_stream(
+            unique,
+            config,
+            lambda point: _values_or_error(
                 point,
                 lambda p: p.InterpolatedValuesAtTimes(
                     time_list, filterExpression, includeFilteredValues
                 ),
-            )
-            for point in self._unique_points(pagingConfig)
+            ),
         )
 
     def Summaries(
@@ -649,28 +904,31 @@ class PIPointList:
         calculationBasis: AFCalculationBasis,
         timeType: AFTimestampCalculation,
         pagingConfig: PIPagingConfiguration | None,
-    ) -> List[Dictionary[AFSummaryTypes, AFValues]]:
-        """各 PI Point の一定間隔のサマリー。"""
+    ) -> OneShotEnumerable[Dictionary[AFSummaryTypes, AFValues]]:
+        """各 PI Point の一定間隔のサマリー（遅延評価・1 回限り反復可能）。"""
         from afsdk_fake.summary import requested_types
 
+        unique, config = self._prepare_bulk(pagingConfig)
         types = requested_types(summaryTypes)
-        results: List[Dictionary[AFSummaryTypes, AFValues]] = List()
-        for point in self._unique_points(pagingConfig):
+        _step_times(timeRange, summaryDuration)
+
+        def summarize_point(point: PIPoint) -> Dictionary[AFSummaryTypes, AFValues]:
             try:
-                results.append(
-                    point.Summaries(
-                        timeRange, summaryDuration, summaryTypes, calculationBasis, timeType
-                    )
+                return point.Summaries(
+                    timeRange, summaryDuration, summaryTypes, calculationBasis, timeType
                 )
             except PIException as error:
                 errors: Dictionary[AFSummaryTypes, AFValues] = Dictionary()
                 for summary_type in types:
                     errors.Add(summary_type, _error_values(point, error))
-                results.append(errors)
-        return results
+                return errors
 
-    def _unique_points(self, pagingConfig: PIPagingConfiguration | None) -> list[PIPoint]:
-        """一括取得の対象（最初に現れた順、重複なし）。"""
+        return self._bulk_stream(unique, config, summarize_point)
+
+    def _prepare_bulk(
+        self, pagingConfig: PIPagingConfiguration | None
+    ) -> tuple[list[PIPoint], PIPagingConfiguration]:
+        """一括取得の共通事前検査（pagingConfig 非 None・単一サーバー・重複除去）。"""
         from afsdk_fake.exceptions import ArgumentNullException, FakeNotSupportedError
 
         if pagingConfig is None:
@@ -678,7 +936,36 @@ class PIPointList:
         unique = list(dict.fromkeys(self._points))
         if len({point.Server for point in unique}) > 1:
             raise FakeNotSupportedError("bulk calls across multiple PI Servers are not supported")
-        return unique
+        return unique, pagingConfig
+
+    def _bulk_stream[T](
+        self,
+        unique: list[PIPoint],
+        pagingConfig: PIPagingConfiguration,
+        per_point: Callable[[PIPoint], T],
+    ) -> OneShotEnumerable[T]:
+        """一括取得の 1 回限り遅延評価ストリームを組み立てる。"""
+        pagingConfig._set_error(None)
+
+        def generate() -> Iterator[T]:
+            if not unique:
+                return
+            from afsdk_fake.exceptions import OperationCanceledException
+            from afsdk_fake.server import find_server
+
+            server_def = find_server(unique[0].Server.Name)
+            if server_def is not None and server_def.bulk_error is not None:
+                bulk_err = (
+                    PIException(server_def.bulk_error)
+                    if isinstance(server_def.bulk_error, str)
+                    else server_def.bulk_error
+                )
+                pagingConfig._set_error(bulk_err)
+                raise OperationCanceledException("The operation was canceled.")
+            for point in unique:
+                yield per_point(point)
+
+        return OneShotEnumerable(generate)
 
 
 def _values_or_error(point: PIPoint, call: Callable[[PIPoint], AFValues]) -> AFValues:

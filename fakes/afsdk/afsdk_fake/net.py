@@ -5,14 +5,152 @@ adapters が pythonnet の暗黙の型変換（未確認の挙動）に依存し
 Python の list などを拒否する（`require_net_enumerable`）。
 """
 
-from collections.abc import Iterable, Iterator
+import math
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
+from datetime import timedelta
 from enum import Enum
+from typing import ClassVar
 
-from afsdk_fake.exceptions import ArgumentException, FakeNotSupportedError, KeyNotFoundException
+from afsdk_fake.exceptions import (
+    ArgumentException,
+    ArgumentOutOfRangeException,
+    FakeNotSupportedError,
+    InvalidOperationException,
+    KeyNotFoundException,
+)
 
 String = str
 """System.String。疑似では Python の str をそのまま使う。"""
+
+
+class TimeSpan:
+    """System.TimeSpan（FromSeconds / FromMilliseconds / (hours, minutes, seconds)）。
+
+    adapters が pythonnet の暗黙の timedelta 変換に依存しないよう、
+    `System.TimeSpan.FromSeconds(...)` で明示的に構築できるようにする。
+    """
+
+    __slots__ = ("_delta",)
+
+    Zero: ClassVar["TimeSpan"]
+
+    def __init__(self, hours: int = 0, minutes: int = 0, seconds: int = 0) -> None:
+        if (
+            isinstance(hours, bool)
+            or isinstance(minutes, bool)
+            or isinstance(seconds, bool)
+            or not isinstance(hours, int)
+            or not isinstance(minutes, int)
+            or not isinstance(seconds, int)
+        ):
+            raise TypeError("TimeSpan(hours, minutes, seconds) requires int arguments")
+        try:
+            self._delta = timedelta(hours=hours, minutes=minutes, seconds=seconds)
+        except OverflowError as error:
+            raise ArgumentOutOfRangeException(
+                "TimeSpan overflowed because the duration is too long."
+            ) from error
+
+    @classmethod
+    def _from_delta(cls, delta: timedelta) -> "TimeSpan":
+        instance = cls.__new__(cls)
+        instance._delta = delta
+        return instance
+
+    @classmethod
+    def FromSeconds(cls, value: float) -> "TimeSpan":
+        if isinstance(value, bool) or not isinstance(value, int | float):
+            raise TypeError(f"seconds must be a real number, not {type(value).__name__}")
+        if math.isnan(value):
+            raise ArgumentException("TimeSpan does not accept floating point Not-a-Number values.")
+        if not math.isfinite(value):
+            raise ArgumentOutOfRangeException(
+                "TimeSpan overflowed because the duration is too long."
+            )
+        try:
+            return cls._from_delta(timedelta(seconds=float(value)))
+        except OverflowError as error:
+            raise ArgumentOutOfRangeException(
+                "TimeSpan overflowed because the duration is too long."
+            ) from error
+
+    @classmethod
+    def FromMilliseconds(cls, value: float) -> "TimeSpan":
+        if isinstance(value, bool) or not isinstance(value, int | float):
+            raise TypeError(f"milliseconds must be a real number, not {type(value).__name__}")
+        if math.isnan(value):
+            raise ArgumentException("TimeSpan does not accept floating point Not-a-Number values.")
+        if not math.isfinite(value):
+            raise ArgumentOutOfRangeException(
+                "TimeSpan overflowed because the duration is too long."
+            )
+        try:
+            return cls._from_delta(timedelta(milliseconds=float(value)))
+        except OverflowError as error:
+            raise ArgumentOutOfRangeException(
+                "TimeSpan overflowed because the duration is too long."
+            ) from error
+
+    @property
+    def TotalSeconds(self) -> float:
+        return self._delta.total_seconds()
+
+    @property
+    def TotalMilliseconds(self) -> float:
+        return self._delta.total_seconds() * 1000.0
+
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, TimeSpan) and self._delta == other._delta
+
+    def __hash__(self) -> int:
+        return hash(self._delta)
+
+    def __lt__(self, other: "TimeSpan") -> bool:
+        if not isinstance(other, TimeSpan):
+            return NotImplemented
+        return self._delta < other._delta
+
+    def __le__(self, other: "TimeSpan") -> bool:
+        if not isinstance(other, TimeSpan):
+            return NotImplemented
+        return self._delta <= other._delta
+
+    def __gt__(self, other: "TimeSpan") -> bool:
+        if not isinstance(other, TimeSpan):
+            return NotImplemented
+        return self._delta > other._delta
+
+    def __ge__(self, other: "TimeSpan") -> bool:
+        if not isinstance(other, TimeSpan):
+            return NotImplemented
+        return self._delta >= other._delta
+
+    def __repr__(self) -> str:
+        return f"TimeSpan.FromSeconds({self.TotalSeconds!r})"
+
+
+TimeSpan.Zero = TimeSpan(0, 0, 0)
+
+
+class OneShotEnumerable[T]:
+    """1 回限り反復できる遅延評価の疑似 IEnumerable<T>。
+
+    PIPointList の複数値一括取得が返す IEnumerable<T> の挙動（1 回だけ反復でき、
+    2 回目の反復で例外を送出する）を再現する。
+    """
+
+    __slots__ = ("_factory", "_enumerated")
+
+    def __init__(self, factory: Callable[[], Iterator[T]]) -> None:
+        self._factory = factory
+        self._enumerated = False
+
+    def __iter__(self) -> Iterator[T]:
+        if self._enumerated:
+            raise InvalidOperationException("Bulk data results can only be enumerated once.")
+        self._enumerated = True
+        return self._factory()
 
 
 class List[T](list[T]):

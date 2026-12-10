@@ -591,3 +591,90 @@ class TestRecordedValue:
         assert value.Timestamp == AFTime(expected_time)
         assert (value.Value, value.Status) == (expected_value, expected_status)
         assert value.PIPoint == point
+
+
+class TestArcMaxCollect:
+    @pytest.mark.parametrize("limit", [0, -1, True])
+    def test_register_server_rejects_invalid_arc_max_collect(self, limit: object) -> None:
+        with pytest.raises(ValueError, match="arc_max_collect"):
+            register_server("S", (), arc_max_collect=limit)  # type: ignore[arg-type]
+
+    def test_register_server_rejects_invalid_bulk_error_type(self) -> None:
+        with pytest.raises(TypeError, match="bulk_error"):
+            register_server("S", (), bulk_error=123)  # type: ignore[arg-type]
+
+    def test_recorded_values_limit_and_max_count_cap(self) -> None:
+        register_server("Limited", (FLOW,), arc_max_collect=2)
+        point = find(PIServer("Limited"), "Plant.Flow")
+        with set_environment(now=NOW):
+            # 3 件あるため maxCount=0（無制限）は [-11091] で失敗する
+            with pytest.raises(PIException, match=r"-11091"):
+                point.RecordedValues(time_range(t(0), t(5)), AFBoundaryType.Inside, None, False, 0)
+            # maxCount > arc_max_collect かつ実件数 > arc_max_collect も失敗する
+            with pytest.raises(PIException, match=r"-11091"):
+                point.RecordedValues(time_range(t(0), t(5)), AFBoundaryType.Inside, None, False, 3)
+            # maxCount <= arc_max_collect で件数を抑えれば成功する（境界値 = 2）
+            capped = point.RecordedValues(
+                time_range(t(0), t(5)), AFBoundaryType.Inside, None, False, 2
+            )
+            assert len(capped) == 2
+            # フィルターで 2 件以下に絞られた場合も成功する
+            filtered = point.RecordedValues(
+                time_range(t(0), t(5)),
+                AFBoundaryType.Inside,
+                "'Plant.Flow' >= 20",
+                False,
+                0,
+            )
+            assert len(filtered) == 2
+
+    def test_recorded_values_by_count_limit(self) -> None:
+        register_server("Limited", (FLOW,), arc_max_collect=2)
+        point = find(PIServer("Limited"), "Plant.Flow")
+        assert (
+            len(
+                point.RecordedValuesByCount(
+                    AFTime(t(1)), 2, True, AFBoundaryType.Inside, None, False
+                )
+            )
+            == 2
+        )
+        with pytest.raises(PIException, match=r"-11091"):
+            point.RecordedValuesByCount(AFTime(t(1)), 3, True, AFBoundaryType.Inside, None, False)
+
+    def test_interpolated_methods_limit(self) -> None:
+        register_server("Limited", (FLOW,), arc_max_collect=2)
+        point = find(PIServer("Limited"), "Plant.Flow")
+        assert (
+            len(
+                point.InterpolatedValues(
+                    time_range(t(1), t(2)), AFTimeSpan.Parse("1h"), None, False
+                )
+            )
+            == 2
+        )
+        with pytest.raises(PIException, match=r"-11091"):
+            point.InterpolatedValues(time_range(t(1), t(3)), AFTimeSpan.Parse("1h"), None, False)
+
+        assert len(point.InterpolatedValuesByCount(time_range(t(1), t(4)), 2, None, False)) == 2
+        with pytest.raises(PIException, match=r"-11091"):
+            point.InterpolatedValuesByCount(time_range(t(1), t(4)), 3, None, False)
+
+        assert (
+            len(point.InterpolatedValuesAtTimes(List([AFTime(t(1)), AFTime(t(2))]), None, False))
+            == 2
+        )
+        with pytest.raises(PIException, match=r"-11091"):
+            point.InterpolatedValuesAtTimes(
+                List([AFTime(t(1)), AFTime(t(2)), AFTime(t(3))]), None, False
+            )
+
+    def test_on_point_read_callback(self) -> None:
+        reads: list[str] = []
+        broken = FakePoint("Broken", error="bad tag")
+        register_server("Watched", (FLOW, broken), on_point_read=reads.append)
+        srv = PIServer("Watched")
+        find(srv, "Plant.Flow").CurrentValue()
+        with pytest.raises(PIException):
+            find(srv, "Broken").CurrentValue()
+        assert reads == ["Plant.Flow", "Broken"]
