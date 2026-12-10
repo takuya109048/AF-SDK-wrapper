@@ -196,6 +196,14 @@ py_enum! {
     }
 }
 
+py_enum! {
+    /// 一括取得のページング方法（AF SDK の PIPageType に対応）。
+    PageType => PageType {
+        TAG_COUNT => TagCount = "tag_count",
+        EVENT_COUNT => EventCount = "event_count",
+    }
+}
+
 /// 列挙型のクラスをモジュールに登録する。
 pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<Quality>()?;
@@ -206,6 +214,7 @@ pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<TimestampCalculation>()?;
     module.add_class::<BoundaryType>()?;
     module.add_class::<RetrievalMode>()?;
+    module.add_class::<PageType>()?;
     Ok(())
 }
 
@@ -222,6 +231,10 @@ mod tests {
         for &member in RetrievalMode::MEMBERS {
             let core: afsdk_core::RetrievalMode = member.into();
             assert_eq!(RetrievalMode::from(core), member);
+        }
+        for &member in PageType::MEMBERS {
+            let core: afsdk_core::PageType = member.into();
+            assert_eq!(PageType::from(core), member);
         }
     }
 

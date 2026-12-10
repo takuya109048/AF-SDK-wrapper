@@ -5,11 +5,12 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use afsdk_core::{
-    AssetPath, BoundaryType, CalculationBasis, CivilDateTime, PIValue, PIValueData, PointError,
-    PointErrorKind, PointSummaries, PointType, PointValue, PointValues, Quality, RetrievalMode,
-    StatusFlags, SummaryType, TimestampCalculation, UtcTimestamp, asset_path, check_positive,
-    order_results, point_columns_from_le_bytes, point_columns_from_parts, quality_from_status,
-    summary_types_af_value, summary_types_from_af_values,
+    AssetPath, BoundaryType, CalculationBasis, ChunkCursorStep, CivilDateTime, CursorBoundary,
+    PIValue, PIValueData, PageType, PointError, PointErrorKind, PointSummaries, PointType,
+    PointValue, PointValues, Quality, RetrievalMode, StatusFlags, SummaryType,
+    TimestampCalculation, UtcTimestamp, advance_chunk_cursor, asset_path, check_positive,
+    order_results, plan_time_windows, point_columns_from_le_bytes, point_columns_from_parts,
+    quality_from_status, summary_types_af_value, summary_types_from_af_values,
 };
 use serde::Deserialize;
 
@@ -513,6 +514,13 @@ fn af_value_of(enum_name: &str, member: &str) -> i64 {
         .into_iter()
         .find(|(name, _)| *name == member)
         .map(|(_, mode)| mode.af_value()),
+        "page_type" => [
+            ("tag_count", PageType::TagCount),
+            ("event_count", PageType::EventCount),
+        ]
+        .into_iter()
+        .find(|(name, _)| *name == member)
+        .map(|(_, page_type)| page_type.af_value()),
         _ => None,
     };
     value.unwrap_or_else(|| panic!("unexpected member in fixture: {enum_name}.{member}"))
@@ -830,4 +838,124 @@ fn point_columns_matches_shared_fixtures() {
     }
     assert!(point_columns_from_le_bytes("A", &[0, 1, 2], &[], &[], &[]).is_err());
     assert!(point_columns_from_le_bytes("A", &[], &[0, 1, 2], &[], &[]).is_err());
+}
+
+#[test]
+fn chunking_matches_shared_fixtures() {
+    let content =
+        fs::read_to_string(fixture_path("chunking")).expect("chunking.json must be readable");
+    let fixture: serde_json::Value =
+        serde_json::from_str(&content).expect("chunking.json must be valid JSON");
+
+    let parse_boundary = |val: &serde_json::Value| -> Option<CursorBoundary> {
+        if val.is_null() {
+            None
+        } else {
+            let arr = val.as_array().expect("boundary must be [ts, count]");
+            Some(CursorBoundary {
+                timestamp_us: arr[0].as_i64().expect("ts must be i64"),
+                count_at_timestamp: usize::try_from(arr[1].as_u64().expect("count must be u64"))
+                    .expect("fits usize"),
+            })
+        }
+    };
+    let parse_timestamps = |val: &serde_json::Value| -> Vec<i64> {
+        val.as_array()
+            .expect("timestamps_us must be an array")
+            .iter()
+            .map(|item| item.as_i64().expect("timestamp must be i64"))
+            .collect()
+    };
+    let parse_max_count = |val: &serde_json::Value| -> Option<usize> {
+        if val.is_null() {
+            None
+        } else {
+            Some(usize::try_from(val.as_u64().expect("max_count must be u64")).expect("fits usize"))
+        }
+    };
+
+    for case in fixture["window_cases"]
+        .as_array()
+        .expect("window_cases must be an array")
+    {
+        let name = case["name"].as_str().expect("name must be a string");
+        let input = &case["input"];
+        let actual = plan_time_windows(
+            UtcTimestamp::from_micros(input["start_us"].as_i64().expect("start_us")),
+            UtcTimestamp::from_micros(input["end_us"].as_i64().expect("end_us")),
+            input["window_us"].as_i64().expect("window_us"),
+        )
+        .unwrap_or_else(|err| panic!("window case '{name}' failed unexpectedly: {err}"));
+        let expected: Vec<(UtcTimestamp, UtcTimestamp)> = case["expected"]
+            .as_array()
+            .expect("expected must be an array")
+            .iter()
+            .map(|pair| {
+                let arr = pair.as_array().expect("pair must be [start, end]");
+                (
+                    UtcTimestamp::from_micros(arr[0].as_i64().expect("start")),
+                    UtcTimestamp::from_micros(arr[1].as_i64().expect("end")),
+                )
+            })
+            .collect();
+        assert_eq!(actual, expected, "mismatch in window case '{name}'");
+    }
+
+    for case in fixture["window_error_cases"]
+        .as_array()
+        .expect("window_error_cases must be an array")
+    {
+        let name = case["name"].as_str().expect("name must be a string");
+        let input = &case["input"];
+        assert!(
+            plan_time_windows(
+                UtcTimestamp::from_micros(input["start_us"].as_i64().expect("start_us")),
+                UtcTimestamp::from_micros(input["end_us"].as_i64().expect("end_us")),
+                input["window_us"].as_i64().expect("window_us"),
+            )
+            .is_err(),
+            "window error case '{name}' must fail"
+        );
+    }
+
+    for case in fixture["cursor_cases"]
+        .as_array()
+        .expect("cursor_cases must be an array")
+    {
+        let name = case["name"].as_str().expect("name must be a string");
+        let input = &case["input"];
+        let exp = &case["expected"];
+        let actual = advance_chunk_cursor(
+            &parse_timestamps(&input["timestamps_us"]),
+            parse_boundary(&input["previous"]),
+            input["descending"].as_bool().expect("descending"),
+            parse_max_count(&input["max_count"]),
+        )
+        .unwrap_or_else(|err| panic!("cursor case '{name}' failed unexpectedly: {err}"));
+        let expected = ChunkCursorStep {
+            skip_count: usize::try_from(exp["skip_count"].as_u64().expect("skip_count"))
+                .expect("fits usize"),
+            next_boundary: parse_boundary(&exp["next_boundary"]),
+            has_more: exp["has_more"].as_bool().expect("has_more"),
+        };
+        assert_eq!(actual, expected, "mismatch in cursor case '{name}'");
+    }
+
+    for case in fixture["cursor_error_cases"]
+        .as_array()
+        .expect("cursor_error_cases must be an array")
+    {
+        let name = case["name"].as_str().expect("name must be a string");
+        let input = &case["input"];
+        assert!(
+            advance_chunk_cursor(
+                &parse_timestamps(&input["timestamps_us"]),
+                parse_boundary(&input["previous"]),
+                input["descending"].as_bool().expect("descending"),
+                parse_max_count(&input["max_count"]),
+            )
+            .is_err(),
+            "cursor error case '{name}' must fail"
+        );
+    }
 }

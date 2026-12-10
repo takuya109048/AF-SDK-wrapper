@@ -32,7 +32,8 @@
 | `PointErrorKind` | `PointErrorKind` | `NotFound` / `DataError` |
 | `PointError` | `PointError` | `point_name`, `kind`, `message` |
 | `ValueResult` / `ValuesResult` / `ColumnsResult` / `SummariesResult` | 同名型エイリアス | `Result<PointValue, PointError>` / `Result<PointValues, PointError>` / `Result<PointColumns, PointError>` / `Result<PointSummaries, PointError>` |
-| `CalculationBasis` / `TimestampCalculation` / `BoundaryType` / `RetrievalMode` | 同名 `Enum` | メンバー構成は Python 版と同一 |
+| `CalculationBasis` / `TimestampCalculation` / `BoundaryType` / `RetrievalMode` / `PageType` | 同名 `Enum` | メンバー構成は Python 版と同一 |
+| `CursorBoundary` / `ChunkCursorStep` | 同名データ型 | チャンク・カーソル境界重複除去の入力・結果（`src/chunking.rs`） |
 | `CoreError` | `AfsdkWrapperError` / `InvalidArgumentError` | `InvalidArgument(String)` |
 
 ## 実装済みの純粋関数
@@ -41,15 +42,16 @@
 - `UtcTimestamp::from_seconds(seconds: f64) -> Result<UtcTimestamp, CoreError>`（秒をマイクロ秒に偶数丸め）と `UtcTimestamp::as_seconds(self) -> f64`（`tests/fixtures/core/utc_timestamp.json` で Python 版と一致を確認）
 - `UtcTimestamp::check_civil_range(self) -> Result<(), CoreError>`（Python の `datetime` の範囲（1 年 1 月 1 日〜9999 年 12 月 31 日）に収まるかを暦分解なしで検査する。範囲外は `CoreError`）
 - `UtcTimestamp::to_civil(self) -> Result<CivilDateTime, CoreError>`（UTC の暦の日時（年・月・日・時・分・秒・マイクロ秒）に分解する。Python の `datetime` の範囲（1 年 1 月 1 日〜9999 年 12 月 31 日）の外は `CoreError`。`utc_timestamp.json` の `civil_cases` / `civil_error_cases`）
-- `PointType::from_af_value(value: i64) -> Result<PointType, CoreError>`、`SummaryType::from_af_value`、`summary_types_af_value(types) -> Result<i64, CoreError>`、各列挙型の `af_value(self) -> i64`（AF SDK の列挙型の値との対応。`src/af_codes.rs`、`tests/fixtures/core/af_enum_values.json` で Python 版と一致を確認）
+- `PointType::from_af_value(value: i64) -> Result<PointType, CoreError>`、`SummaryType::from_af_value`、`summary_types_af_value(types) -> Result<i64, CoreError>`、各列挙型（`PageType` を含む）の `af_value(self) -> i64`（AF SDK の列挙型の値との対応。`src/af_codes.rs`、`tests/fixtures/core/af_enum_values.json` で Python 版と一致を確認）
 - `summary_types_from_af_values(values: &[i64]) -> Result<Vec<SummaryType>, CoreError>`（サマリーの結果のキー。重複は `CoreError`）
 - `check_positive`、`element_path`、`attribute_path`、`asset_path`（`AssetPath` を返す。`src/validation.rs`、`tests/fixtures/core/validation.json` で Python 版と一致を確認）
-- `pack_column_entry` / `point_columns_from_parts` / `point_columns_from_le_bytes`（時刻の丸め・範囲検査・品質/フラグのバイト化と、列指向 `PointColumns` の組み立て・リトルエンディアンバイト列からの検証付きデコード。`src/columns.rs`、`tests/fixtures/core/point_columns.json` で Python 版と一致を確認）
+- `pack_column_entry` / `point_columns_from_parts` / `point_columns_from_le_bytes` / `slice_point_columns` / `concat_point_columns` / `concat_column_slices`（列指向 `PointColumns` の組み立て・リトルエンディアンバイト列からの検証付きデコード・部分スライス・複数チャンクの連続結合。`src/columns.rs`、`tests/fixtures/core/point_columns.json`・`tests/fixtures/core/chunking.json` で Python 版と一致を確認）
+- `plan_time_windows` / `advance_chunk_cursor`（時間窓分割計画とカーソル境界の重複除去・進行停滞検出。`src/chunking.rs`、`tests/fixtures/core/chunking.json` で Python 版と一致を確認）
 - `order_results<T: HasPointName + Clone, S: AsRef<str>>(requested: &[S], results: &[Result<T, PointError>]) -> Vec<Result<T, PointError>>`、`order_result_indices<S1: AsRef<str>, S2: AsRef<str>>(requested: &[S1], result_names: &[S2]) -> Vec<Result<usize, PointError>>`（照合は ASCII 大文字・小文字無視の借用キーで行い、キーの小文字化コピーを避ける）
 
 ## 今後の拡張予定（大規模データ取得）
 
-大規模データ取得向けの純粋処理（`PIPageType` 対応、時間窓分割計画、カーソル境界の重複除去・進行判定、`PointColumns` チャンク結合、複数タグ CSR 結合バッファの検証・デコード）は外部依存ゼロのまま本クレートに実装し、`tests/fixtures/core/` の言語非依存 JSON で Python 版との等価性を検証する。詳細は [src/afsdk_wrapper/core/README.md](../../src/afsdk_wrapper/core/README.md) と [docs/large-data-retrieval-design.md](../../docs/large-data-retrieval-design.md) を参照。
+Step 2 の純粋処理（`PageType`・`plan_time_windows`・`advance_chunk_cursor`・`slice_point_columns`・`concat_point_columns`）は実装済み。残りの未実装項目（Step 3: 複数タグ CSR 結合バッファの検証・デコード）も外部依存ゼロのまま本クレートに実装し、`tests/fixtures/core/` の言語非依存 JSON で Python 版との等価性を検証する。詳細は [src/afsdk_wrapper/core/README.md](../../src/afsdk_wrapper/core/README.md) と [docs/large-data-retrieval-design.md](../../docs/large-data-retrieval-design.md) を参照。
 
 ## 検証コマンド
 

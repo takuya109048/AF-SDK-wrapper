@@ -140,6 +140,47 @@ class RetrievalMode:
     def value(self) -> str: ...
 
 @final
+class PageType:
+    """一括取得のページング方法（AF SDK の PIPageType に対応）。"""
+
+    TAG_COUNT: ClassVar[PageType]
+    EVENT_COUNT: ClassVar[PageType]
+
+    def __init__(self, value: str) -> None: ...
+    @property
+    def name(self) -> str: ...
+    @property
+    def value(self) -> str: ...
+
+@final
+class CursorBoundary:
+    """チャンク・カーソル分割の境界状態（前回チャンク末尾の時刻と出力済み件数）。"""
+
+    __match_args__: ClassVar[tuple[str, ...]]
+
+    def __init__(self, timestamp_us: int, count_at_timestamp: int) -> None: ...
+    @property
+    def timestamp_us(self) -> int: ...
+    @property
+    def count_at_timestamp(self) -> int: ...
+
+@final
+class ChunkCursorStep:
+    """1 チャンク分の境界重複除去・進行判定の結果。"""
+
+    __match_args__: ClassVar[tuple[str, ...]]
+
+    def __init__(
+        self, skip_count: int, next_boundary: CursorBoundary | None, has_more: bool
+    ) -> None: ...
+    @property
+    def skip_count(self) -> int: ...
+    @property
+    def next_boundary(self) -> CursorBoundary | None: ...
+    @property
+    def has_more(self) -> bool: ...
+
+@final
 class StatusFlags:
     """値の状態から求めた品質とフラグ。"""
 
@@ -358,6 +399,10 @@ def point_columns_from_buffers(
     qualities: Buffer,
     flags: Buffer,
 ) -> PointColumns: ...
+def slice_point_columns(
+    columns: PointColumns, start: int, end: int | None = None
+) -> PointColumns: ...
+def concat_point_columns(chunks: Iterable[PointColumns]) -> PointColumns: ...
 def point_summaries_from_parts(
     point_name: str, summary_types: Sequence[int], values: Sequence[tuple[PIValue, ...]]
 ) -> PointSummaries: ...
@@ -372,6 +417,17 @@ def calculation_basis_af_value(basis: CalculationBasis) -> int: ...
 def timestamp_calculation_af_value(timestamp: TimestampCalculation) -> int: ...
 def boundary_type_af_value(boundary: BoundaryType) -> int: ...
 def retrieval_mode_af_value(mode: RetrievalMode) -> int: ...
+def page_type_af_value(page_type: PageType) -> int: ...
+def plan_time_windows(
+    start: datetime, end: datetime, window: timedelta
+) -> tuple[tuple[datetime, datetime], ...]: ...
+def advance_chunk_cursor(
+    timestamps_us: Buffer | Sequence[int],
+    previous: CursorBoundary | None = None,
+    *,
+    descending: bool = False,
+    max_count: int | None = None,
+) -> ChunkCursorStep: ...
 def order_result_indices(
     requested: Sequence[str], result_names: Sequence[str]
 ) -> list[int | PointError]: ...

@@ -28,13 +28,17 @@ AF SDK に依存しない、ラッパーのデータ型と純粋関数。Rust �
 | `point_type_from_af_value(value: int) -> PointType` | AF SDK の `PIPointType` の値（リファレンス記載の数値）を `PointType` にする。対応しない値は `InvalidArgumentError` |
 | `summary_type_from_af_value(value: int) -> SummaryType` | `AFSummaryTypes` の 1 つのフラグの値を `SummaryType` にする。対応しない値（`None`、`TotalWithUOM`、複数のフラグの合成など）は `InvalidArgumentError` |
 | `summary_types_af_value(types: Iterable[SummaryType]) -> int` | `SummaryType` の集合を `AFSummaryTypes` のフラグの値（ビット和）に合成する。重複は 1 つとみなす。空なら `InvalidArgumentError`、`SummaryType` 以外の要素は `TypeError` |
-| `calculation_basis_af_value` / `timestamp_calculation_af_value` / `boundary_type_af_value` / `retrieval_mode_af_value` | `CalculationBasis` / `TimestampCalculation` / `BoundaryType` / `RetrievalMode` を `AFCalculationBasis` / `AFTimestampCalculation` / `AFBoundaryType` / `AFRetrievalMode` の値にする |
+| `calculation_basis_af_value` / `timestamp_calculation_af_value` / `boundary_type_af_value` / `retrieval_mode_af_value` / `page_type_af_value` | `CalculationBasis` / `TimestampCalculation` / `BoundaryType` / `RetrievalMode` / `PageType` を `AFCalculationBasis` / `AFTimestampCalculation` / `AFBoundaryType` / `AFRetrievalMode` / `PIPageType` の値にする |
 | `point_summaries_from_parts(point_name, summary_types, values) -> PointSummaries` | サマリーの結果のキー（`AFSummaryTypes` の 1 つのフラグの値）と値の列（`PIValue` のタプル）の組から、結果の順を保って `PointSummaries` を作る。対応しない値・重複したキー・2 つの列の長さの違いは `InvalidArgumentError` |
 | `check_positive(name: str, value: int) -> None` | 正の整数か検査する（`count`・`page_size` など）。0 以下は `InvalidArgumentError`（`<name> must be positive`） |
 | `parse_element_path(path: str) -> str` | 要素のパス（AF データベースからの相対パス、`\` 区切り）を検査して返す。空、空の名前、先頭が `\`・`.`・`\|`、または `\|` を含めば `InvalidArgumentError` |
 | `parse_attribute_path(path: str) -> tuple[str, str]` | 属性のパス（`要素\|属性`）を最初の `\|` で要素のパスと属性のパスに分けて検査する。`\|` がない、属性のパスが空、属性のパス（`\|` 区切り）に空の名前があるか先頭が `\`・`.`・`\|`、または要素のパスが不正なら `InvalidArgumentError` |
 | `parse_asset_path(path: str) -> tuple[str, str \| None]` | `\|` を含めば `parse_attribute_path`、含まなければ `parse_element_path` で検査し、`(要素のパス, 属性のパス)`（要素なら属性のパスは `None`）を返す |
 | `order_results(requested, results)` | 一括取得の結果（順序の保証なし、重複なし）を、要求したタグ名の順に並べる。タグ名は ASCII の大文字・小文字を区別せずに照合する（Rust の `eq_ignore_ascii_case` と同じ。PI の名前の検索は大文字・小文字を区別しないが、ASCII 以外の文字の扱いは文書に記載がないため完全一致とする）。要求に重複があれば同じ結果をそれぞれの位置に置く。結果がないタグ名は、要求したタグ名を `point_name` に持つ `PointError(kind=NOT_FOUND)` にする。同じ名前の結果が複数あれば最初のものを使い、要求にない結果は捨てる |
+| `plan_time_windows(start: datetime, end: datetime, window: timedelta) -> tuple[tuple[datetime, datetime], ...]` | タイムゾーン付きの `start`〜`end` を幅 `window`（正の `timedelta`）の連続した UTC の部分時間範囲に分割する。`start > end`（降順）では `start` から `end` へ向かって降順の窓を返し、`start == end` では `((start_utc, end_utc),)` の 1 窓を返す。タイムゾーンなし・`window <= 0`・窓数が上限（1,000,000）を超える場合は `InvalidArgumentError` |
+| `advance_chunk_cursor(timestamps_us, previous=None, *, descending=False, max_count=None) -> ChunkCursorStep` | チャンクのタイムスタンプ列（`int64` `memoryview` / `Buffer` または `Sequence[int]`）と前回境界 `previous` から、先頭の重複スキップ件数・次境界・`max_count` 継続有無を計算する。前回境界より過去（降順なら未来）の要素と、前回境界時刻と一致する先頭最大 `count_at_timestamp` 件をスキップする。`max_count` 指定時に取得件数が `max_count` 以上かつ新要素が 0 件または境界時刻の累計件数が `max_count` 以上でカーソルが進行できない場合は `InvalidArgumentError` |
+| `slice_point_columns(columns: PointColumns, start: int, end: int \| None = None) -> PointColumns` | `PointColumns` の `[start, end)` 部分列を、再検証なしの連続スライスコピーで作る（`start == 0` かつ `end == len(columns)` なら同じオブジェクトを返す）。負数・`start > end`・範囲外は `InvalidArgumentError` |
+| `concat_point_columns(chunks: Sequence[PointColumns]) -> PointColumns` | 同一 `point_name` の複数 `PointColumns` を 1 本の連続配列へ結合する（1 件のみならそのまま返す）。空列または `point_name` 不一致は `InvalidArgumentError` |
 
 - AF SDK の列挙型の値は、AF SDK のリファレンスの各列挙型のページに記載の数値（[fakes/afsdk/README.md](../../../fakes/afsdk/README.md) の「列挙型（リファレンス記載の値）」）。adapters は .NET の列挙型から `System.Convert.ToInt32` で取り出した値を渡し、AF SDK に渡す列挙型は返された値から列挙型のコンストラクターで作る
 - 入出力の例は `tests/fixtures/core/` に言語非依存のデータ（JSON）として置き、Python と Rust の両方の実装で同じテストを通す（形式は [tests/fixtures/README.md](../../../tests/fixtures/README.md)）
@@ -65,9 +69,6 @@ AF SDK に依存しない、ラッパーのデータ型と純粋関数。Rust �
 
 ## 今後の要件（大規模データ取得）
 
-大規模データ取得の全体設計と段階計画は [docs/large-data-retrieval-design.md](../../../docs/large-data-retrieval-design.md) を参照。.NET に触れない純粋処理は Rust 優先の原則に従い、以下を core（`afsdk-core` + `afsdk-python`）へ段階的に追加する（未実装）。
+大規模データ取得の全体設計と段階計画は [docs/large-data-retrieval-design.md](../../../docs/large-data-retrieval-design.md) を参照。Step 2 の純粋処理（`PageType`・`plan_time_windows`・`advance_chunk_cursor`・`slice_point_columns`・`concat_point_columns`）は実装済み。残りの未実装項目は以下のとおり。
 
-- **`PIPageType` などの AF SDK 列挙値対応**: 既存の列挙対応関数と同様に、リファレンス記載の数値を Rust に持つ
-- **時間窓分割計画**: 指定した時間範囲とチャンク幅・向きから連続した部分時間範囲の列を計算する純粋関数
-- **カーソルページングの境界重複除去・進行判定**: `maxCount` 指定の継続取得で、前回チャンク末尾のタイムスタンプと一致するイベント件数を数えて次チャンク先頭の重複を厳密にスキップし、全件同一タイムスタンプで進行できない場合はエラーを返す純粋関数
-- **列指向チャンク結合と複数タグ一括パック（CSR）デコード**: 複数チャンクの `PointColumns` を 1 本の連続配列へ高速結合する関数、および C# ブリッジから 1 回の境界往復で渡される複数タグ結合バッファ（`offsets` + 列バッファ群）の検証・構築関数
+- **複数タグ一括パック（CSR）デコード**: C# ブリッジから 1 回の境界往復で渡される複数タグ結合バッファ（`offsets` + 列バッファ群）の検証・構築関数（Step 3）

@@ -4,6 +4,7 @@
 //! `crates/afsdk-core/README.md` を参照。
 
 pub mod af_codes;
+pub mod chunking;
 pub mod columns;
 pub mod errors;
 pub mod ordering;
@@ -12,18 +13,23 @@ pub mod types;
 pub mod validation;
 
 pub use af_codes::{summary_types_af_value, summary_types_from_af_values};
+pub use chunking::{
+    ChunkCursorStep, CursorBoundary, MAX_TIME_WINDOWS, advance_chunk_cursor,
+    plan_time_window_count, plan_time_windows,
+};
 pub use columns::{
     COLUMN_FLAG_ANNOTATED, COLUMN_FLAG_NUMERIC, COLUMN_FLAG_SUBSTITUTED, COLUMN_QUALITY_BAD,
-    COLUMN_QUALITY_GOOD, COLUMN_QUALITY_QUESTIONABLE, ColumnsResult, PointColumns,
-    pack_column_entry, point_columns_from_le_bytes, point_columns_from_parts,
+    COLUMN_QUALITY_GOOD, COLUMN_QUALITY_QUESTIONABLE, ColumnSlices, ColumnsResult, PointColumns,
+    concat_column_slices, concat_point_columns, pack_column_entry, point_columns_from_le_bytes,
+    point_columns_from_parts, slice_point_columns,
 };
 pub use errors::CoreError;
 pub use ordering::{HasPointName, order_result_indices, order_results};
 pub use status::quality_from_status;
 pub use types::{
     AttributeInfo, AttributeValue, BoundaryType, CalculationBasis, CivilDateTime, DigitalState,
-    ElementInfo, PIValue, PIValueData, PointError, PointErrorKind, PointInfo, PointSummaries,
-    PointType, PointValue, PointValues, Quality, RetrievalMode, StatusFlags, SummariesResult,
-    SummaryType, TimestampCalculation, UtcTimestamp, ValueResult, ValuesResult,
+    ElementInfo, PIValue, PIValueData, PageType, PointError, PointErrorKind, PointInfo,
+    PointSummaries, PointType, PointValue, PointValues, Quality, RetrievalMode, StatusFlags,
+    SummariesResult, SummaryType, TimestampCalculation, UtcTimestamp, ValueResult, ValuesResult,
 };
 pub use validation::{AssetPath, asset_path, attribute_path, check_positive, element_path};
