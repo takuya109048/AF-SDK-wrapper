@@ -4,9 +4,11 @@
 「未確定の事項」の暫定仕様を参照。
 """
 
+import math
 from bisect import bisect_left, bisect_right
 from datetime import datetime, timedelta
 
+from OSIsoft.AF.Asset import AFEnumerationValue
 from OSIsoft.AF.Data import AFBoundaryType, AFRetrievalMode
 
 from afsdk_fake.exceptions import ArgumentException, ArgumentOutOfRangeException
@@ -161,6 +163,80 @@ class Archive:
                 elif boundary == AFBoundaryType.Interpolated:
                     result.insert(0, self.interpolate(start))
         return result[:count]
+
+    def plot_values(self, start: datetime, end: datetime, intervals: int) -> list[FakeEvent]:
+        """PlotValues の結果（各区間から最大 5 点: 先頭・末尾・最大・最小・例外点最大 1 件）。
+
+        start > end の場合は時刻の降順で返す。intervals <= 0 は ArgumentOutOfRangeException。
+        """
+        if isinstance(intervals, bool) or not isinstance(intervals, int):
+            raise TypeError(f"intervals must be int, not {type(intervals).__name__}")
+        if intervals <= 0:
+            raise ArgumentOutOfRangeException("The intervals must be greater than zero.")
+        low, high = min(start, end), max(start, end)
+        events = [event for event in self._events if low <= event.timestamp <= high]
+        if not events:
+            return []
+        span_us = (high - low) // timedelta(microseconds=1)
+        result: list[FakeEvent] = []
+        if span_us == 0:
+            result = _select_plot_bucket(events)
+        else:
+            current_bucket_idx: int | None = None
+            bucket: list[FakeEvent] = []
+            for event in events:
+                offset_us = (event.timestamp - low) // timedelta(microseconds=1)
+                bucket_idx = min((offset_us * intervals) // span_us, intervals - 1)
+                if current_bucket_idx is not None and bucket_idx != current_bucket_idx:
+                    result.extend(_select_plot_bucket(bucket))
+                    bucket = []
+                current_bucket_idx = bucket_idx
+                bucket.append(event)
+            if bucket:
+                result.extend(_select_plot_bucket(bucket))
+        if start > end:
+            result.reverse()
+        return result
+
+
+def _select_plot_bucket(bucket: list[FakeEvent]) -> list[FakeEvent]:
+    """1 区間の記録値から最大 5 点（先頭・末尾・最大・最小・例外点最大 1 件）を時系列順で選ぶ。"""
+    if not bucket:
+        return []
+    selected: set[int] = {0, len(bucket) - 1}
+    min_idx: int | None = None
+    min_val = 0.0
+    max_idx: int | None = None
+    max_val = 0.0
+    first_bad: int | None = None
+    first_digital: int | None = None
+
+    for idx, event in enumerate(bucket):
+        if not event.is_good:
+            if first_bad is None:
+                first_bad = idx
+            continue
+        if isinstance(event.value, AFEnumerationValue):
+            if first_digital is None:
+                first_digital = idx
+            continue
+        num = _as_number(event.value)
+        if num is not None and not math.isnan(num):
+            if min_idx is None or num < min_val:
+                min_idx = idx
+                min_val = num
+            if max_idx is None or num > max_val:
+                max_idx = idx
+                max_val = num
+
+    if min_idx is not None:
+        selected.add(min_idx)
+    if max_idx is not None:
+        selected.add(max_idx)
+    exceptional = first_bad if first_bad is not None else first_digital
+    if exceptional is not None:
+        selected.add(exceptional)
+    return [bucket[idx] for idx in sorted(selected)]
 
 
 def _between(

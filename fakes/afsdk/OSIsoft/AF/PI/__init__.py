@@ -335,6 +335,15 @@ class PIPoint:
         self._check_arc_max_collect(len(filtered))
         return self._to_values(filtered)
 
+    def PlotValues(self, timeRange: AFTimeRange, intervals: int) -> AFValues:
+        """描画向けに区間ごとの代表点（最大 5 点）を返す。"""
+        _validate_plot_intervals(intervals)
+        events = self._archive().plot_values(
+            timeRange.StartTime.UtcTime, timeRange.EndTime.UtcTime, intervals
+        )
+        self._check_arc_max_collect(len(events))
+        return self._to_values(events)
+
     def Summary(
         self,
         timeRange: AFTimeRange,
@@ -896,6 +905,21 @@ class PIPointList:
             ),
         )
 
+    def PlotValues(
+        self,
+        timeRange: AFTimeRange,
+        intervals: int,
+        pagingConfig: PIPagingConfiguration | None,
+    ) -> OneShotEnumerable[AFValues]:
+        """各 PI Point のプロット値（遅延評価・1 回限り反復可能）。"""
+        unique, config = self._prepare_bulk(pagingConfig)
+        _validate_plot_intervals(intervals)
+        return self._bulk_stream(
+            unique,
+            config,
+            lambda point: _values_or_error(point, lambda p: p.PlotValues(timeRange, intervals)),
+        )
+
     def Summaries(
         self,
         timeRange: AFTimeRange,
@@ -966,6 +990,16 @@ class PIPointList:
                 yield per_point(point)
 
         return OneShotEnumerable(generate)
+
+
+def _validate_plot_intervals(intervals: object) -> int:
+    from afsdk_fake.exceptions import ArgumentOutOfRangeException
+
+    if isinstance(intervals, bool) or not isinstance(intervals, int):
+        raise TypeError(f"intervals must be int, not {type(intervals).__name__}")
+    if intervals <= 0:
+        raise ArgumentOutOfRangeException("The intervals must be greater than zero.")
+    return intervals
 
 
 def _values_or_error(point: PIPoint, call: Callable[[PIPoint], AFValues]) -> AFValues:

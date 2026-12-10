@@ -678,3 +678,134 @@ class TestArcMaxCollect:
         with pytest.raises(PIException):
             find(srv, "Broken").CurrentValue()
         assert reads == ["Plant.Flow", "Broken"]
+
+
+class TestPlotValues:
+    def test_selects_up_to_five_unique_significant_points_per_interval(self) -> None:
+        # 1 区間に 8 点（先頭 50, 中間 40, 最小 10, 最大 90, Bad1, Bad2, 中間 60, 末尾 55）
+        point_def = FakePoint(
+            "Plant.Trend",
+            PIPointType.Float64,
+            events=(
+                FakeEvent(t(0, 0), 50.0),
+                FakeEvent(t(0, 5), 40.0),
+                FakeEvent(t(0, 10), 10.0),
+                FakeEvent(t(0, 20), 90.0),
+                FakeEvent.system_state(t(0, 25), "I/O Timeout"),
+                FakeEvent.system_state(t(0, 30), "Shutdown"),
+                FakeEvent(t(0, 40), 60.0),
+                FakeEvent(t(0, 55), 55.0),
+            ),
+        )
+        register_server("PlotSrv", (point_def,))
+        point = find(PIServer("PlotSrv"), "Plant.Trend")
+
+        values = point.PlotValues(time_range(t(0), t(1)), 1)
+        assert values.PIPoint == point
+        assert all(v.PIPoint == point for v in values)
+        assert snapshot(values) == [
+            (t(0, 0), 50.0, GOOD),
+            (t(0, 10), 10.0, GOOD),
+            (t(0, 20), 90.0, GOOD),
+            (t(0, 25), AFEnumerationValue("I/O Timeout", 246), BAD),
+            (t(0, 55), 55.0, GOOD),
+        ]
+
+        # 降順では逆順になる
+        desc = point.PlotValues(time_range(t(1), t(0)), 1)
+        assert snapshot(desc) == list(reversed(snapshot(values)))
+
+    def test_multiple_intervals_partition_without_overlap_and_deduplicate(self) -> None:
+        # 3 区間 [0:00, 1:00), [1:00, 2:00), [2:00, 3:00]
+        # 区間 0: 単調増加 3 点 → 先頭・末尾の 2 点に縮約
+        # 区間 1: イベントなし → 0 点
+        # 区間 2: 境界 2:00 と終端 3:00 を含む
+        point_def = FakePoint(
+            "Plant.Multi",
+            PIPointType.Float64,
+            events=(
+                FakeEvent(t(0, 0), 1.0),
+                FakeEvent(t(0, 20), 2.0),
+                FakeEvent(t(0, 40), 3.0),
+                FakeEvent(t(2, 0), 10.0),
+                FakeEvent(t(2, 30), 5.0),
+                FakeEvent(t(3, 0), 20.0),
+            ),
+        )
+        register_server("PlotMulti", (point_def,))
+        point = find(PIServer("PlotMulti"), "Plant.Multi")
+
+        assert snapshot(point.PlotValues(time_range(t(0), t(3)), 3)) == [
+            (t(0, 0), 1.0, GOOD),
+            (t(0, 40), 3.0, GOOD),
+            (t(2, 0), 10.0, GOOD),
+            (t(2, 30), 5.0, GOOD),
+            (t(3, 0), 20.0, GOOD),
+        ]
+
+        # 非常に大きい intervals でもイベント数 O(N) で高速に動作する
+        assert len(point.PlotValues(time_range(t(0), t(3)), 1_000_000)) == 6
+
+    def test_empty_zero_width_and_non_numeric_points(self) -> None:
+        text_point = FakePoint(
+            "Plant.Note",
+            PIPointType.String,
+            events=(
+                FakeEvent(t(1, 0), "start"),
+                FakeEvent(t(1, 10), "mid"),
+                FakeEvent.system_state(t(1, 20), "No Data"),
+                FakeEvent(t(1, 30), "end"),
+            ),
+        )
+        digital_point = FakePoint(
+            "Plant.Mode",
+            PIPointType.Digital,
+            events=(
+                FakeEvent(t(1, 0), AFEnumerationValue("OFF", 0)),
+                FakeEvent(t(1, 10), AFEnumerationValue("ON", 1)),
+                FakeEvent.system_state(t(1, 20), "Bad Input"),
+                FakeEvent(t(1, 30), AFEnumerationValue("AUTO", 2)),
+            ),
+        )
+        register_server("PlotNonNum", (text_point, digital_point))
+        srv = PIServer("PlotNonNum")
+
+        note = find(srv, "Plant.Note")
+        assert snapshot(note.PlotValues(time_range(t(0), t(0, 30)), 5)) == []
+        assert snapshot(note.PlotValues(time_range(t(1, 0), t(1, 0)), 5)) == [
+            (t(1, 0), "start", GOOD)
+        ]
+        assert snapshot(note.PlotValues(time_range(t(1, 0), t(2, 0)), 1)) == [
+            (t(1, 0), "start", GOOD),
+            (t(1, 20), NO_DATA, BAD),
+            (t(1, 30), "end", GOOD),
+        ]
+
+        mode = find(srv, "Plant.Mode")
+        assert snapshot(mode.PlotValues(time_range(t(1, 0), t(2, 0)), 1)) == [
+            (t(1, 0), AFEnumerationValue("OFF", 0), GOOD),
+            (t(1, 20), AFEnumerationValue("Bad Input", 255), BAD),
+            (t(1, 30), AFEnumerationValue("AUTO", 2), GOOD),
+        ]
+
+    @pytest.mark.parametrize("intervals", [0, -1, -100])
+    def test_non_positive_intervals_raises_argument_out_of_range(
+        self, server: PIServer, intervals: int
+    ) -> None:
+        with pytest.raises(ArgumentOutOfRangeException):
+            find(server, "Plant.Flow").PlotValues(time_range(t(0), t(5)), intervals)
+
+    def test_invalid_intervals_type_raises_type_error(self, server: PIServer) -> None:
+        with pytest.raises(TypeError):
+            find(server, "Plant.Flow").PlotValues(time_range(t(0), t(5)), True)
+        with pytest.raises(TypeError):
+            find(server, "Plant.Flow").PlotValues(time_range(t(0), t(5)), 2.5)  # type: ignore[arg-type]
+
+    def test_arc_max_collect_applies_to_plot_values(self) -> None:
+        register_server("PlotCap", (FLOW,), arc_max_collect=2)
+        point = find(PIServer("PlotCap"), "Plant.Flow")
+        # 1 区間では単調増加 3 点が先頭・末尾の 2 点に縮約されるため上限 2 以内で成功
+        assert len(point.PlotValues(time_range(t(0), t(5)), 1)) == 2
+        # 5 区間では 3 点返るため ArcMaxCollect [-11091] で失敗
+        with pytest.raises(PIException, match=r"-11091"):
+            point.PlotValues(time_range(t(0), t(5)), 5)
