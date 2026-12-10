@@ -123,7 +123,7 @@ core（Rust: afsdk-core / afsdk-python）
 | 段階 | 主な内容 | 対象要件 | 完了条件・検証観点 |
 | --- | --- | --- | --- |
 | **Step 1: 実機計測の拡張**（ツール・安全化は実装済み、実機計測待ち） | `scripts/benchmark_afsdk.py` を複数タグ・`PIPageType.EventCount`・`long[]`/`double[]` vs `byte[]` 転送コスト計測・ブリッジ出力等価性検証に対応。`bridge.py` の `PyObject_GetBuffer` 直接受け渡し安全化 | R7, §7 | 本物環境で PI I/O・境界転送・Rust 組み立ての比率と、.NET 配列 Buffer Protocol の実挙動を確定する |
-| **Step 2: 定数メモリ化と `ArcMaxCollect` 回避**（疑似 AF SDK・core〔Rust〕は実装済み、adapters は未実装） | `PIPagingConfiguration` 柔軟化（`EventCount`・`OperationTimeoutOverride`・呼び出しごとの生成と `Error` 抽出）、`PIPoint` 事前解決ハンドル、遅延ストリーミング API、時間窓 / `maxCount` チャンク分割（境界重複除去・結合は Rust） | R2, R3, R4, R5, R10 | 疑似 AF SDK（`ArcMaxCollect` 模擬含む）で欠落・重複ゼロと定数メモリ動作を検証。境界重複除去・チャンク結合の Rust 速度を Python 版と比較 |
+| **Step 2: 定数メモリ化と `ArcMaxCollect` 回避**（実装済み） | `PIPagingConfiguration` 柔軟化（`EventCount`・`OperationTimeoutOverride`・呼び出しごとの生成と `Error` 抽出）、`PIPoint` 事前解決ハンドル（`ResolvedPoints`）、遅延ストリーミング API（`iter_recorded_values_columns` / `iter_interpolated_values_columns`）、時間窓 / `chunk_max_count` チャンク分割（境界重複除去・結合は Rust） | R2, R3, R4, R5, R10 | 疑似 AF SDK（`ArcMaxCollect` 模擬含む）で欠落・重複ゼロと定数メモリ動作を検証。境界重複除去・チャンク結合の Rust 速度を Python 版と比較 |
 | **Step 3: C# ブリッジ高度化** | `Buffer.BlockCopy` 削減（Step 1 の結果に基づく）、複数タグ CSR 一括パック、C# 側有界並列取得＋有界キューパイプライン | R6, R8, R9 | スタブ C# テスト＋疑似統合テスト＋実機計測で、単一ストリーム比のスループット向上と LOH 削減を確認 |
 | **Step 4: 点数削減 API と出力ガイド** | `PlotValues` 対応（疑似 AF SDK + adapters）、ストリーミング→Parquet 書き出し・チェックポイント再開の使い方ガイド整備 | R1, R11 | 疑似 AF SDK と `tests/docs/test_usage_guide.py` で仕様と例を検証 |
 

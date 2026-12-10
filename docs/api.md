@@ -22,31 +22,54 @@ values = client.recorded_values(["Plant.Flow", "Plant.Valve"], "*-1d", "*")
 
 ## `PIClient`
 
-`PIClient.connect(server_name=None)` で PI Data Archive に接続する（`None` は既定のサーバー）。
+`PIClient.connect(server_name=None, page_size=1000, *, page_type=PageType.TAG_COUNT, operation_timeout=None)` で PI Data Archive に接続する（`None` は既定のサーバー）。
 
 | メソッド | AF SDK の呼び出し | 戻り値 |
 | --- | --- | --- |
 | `find_points(name_filter, source_filter=None)` | `PIPoint.FindPIPoints` | `tuple[PointInfo, ...]` |
+| `resolve_points(tags)` | `PIPoint.FindPIPoints` | `ResolvedPoints` |
 | `current_value(tags)` | `PIPoint` / `PIPointList` の `CurrentValue` | 下記 |
 | `recorded_value(tags, time, mode=RetrievalMode.AUTO)` | `PIPoint` / `PIPointList` の `RecordedValue` | 下記 |
 | `recorded_values(tags, start, end, boundary=BoundaryType.INSIDE, max_count=0, *, filter_expression=None, include_filtered=False)` | `PIPoint` / `PIPointList` の `RecordedValues` | 下記 |
-| `recorded_values_columns(tags, start, end, boundary=BoundaryType.INSIDE, max_count=0, *, filter_expression=None, include_filtered=False)` | `PIPoint` / `PIPointList` の `RecordedValues` | `PointColumns` / `tuple[ColumnsResult, ...]` |
+| `recorded_values_columns(tags, start, end, boundary=BoundaryType.INSIDE, max_count=0, *, window=None, chunk_max_count=None, filter_expression=None, include_filtered=False)` | `PIPoint` / `PIPointList` の `RecordedValues` | `PointColumns` / `tuple[ColumnsResult, ...]` |
+| `iter_recorded_values_columns(tags, start, end, boundary=BoundaryType.INSIDE, *, window=None, chunk_max_count=None, filter_expression=None, include_filtered=False, page_type=None, page_size=None, operation_timeout=None)` | `PIPoint` / `PIPointList` の `RecordedValues`（遅延反復） | `Iterator[PointColumns]` / `Iterator[ColumnsResult]` |
 | `recorded_values_by_count(tags, start, count, forward=True, boundary=BoundaryType.INSIDE, *, filter_expression=None, include_filtered=False)` | `PIPoint` / `PIPointList` の `RecordedValuesByCount` | 下記 |
 | `interpolated_value(tags, time)` | `PIPoint` / `PIPointList` の `InterpolatedValue` | 下記 |
 | `interpolated_values(tags, start, end, interval, *, filter_expression=None, include_filtered=False)` | `InterpolatedValues` | 下記 |
-| `interpolated_values_columns(tags, start, end, interval, *, filter_expression=None, include_filtered=False)` | `InterpolatedValues` | `PointColumns` / `tuple[ColumnsResult, ...]` |
+| `interpolated_values_columns(tags, start, end, interval, *, window=None, filter_expression=None, include_filtered=False)` | `InterpolatedValues` | `PointColumns` / `tuple[ColumnsResult, ...]` |
+| `iter_interpolated_values_columns(tags, start, end, interval, *, window=None, filter_expression=None, include_filtered=False, page_type=None, page_size=None, operation_timeout=None)` | `InterpolatedValues`（遅延反復） | `Iterator[PointColumns]` / `Iterator[ColumnsResult]` |
 | `interpolated_values_by_count(tags, start, end, count, *, filter_expression=None, include_filtered=False)` | `InterpolatedValuesByCount` | 下記 |
 | `interpolated_values_at_times(tags, times, *, filter_expression=None, include_filtered=False)` | `InterpolatedValuesAtTimes` | 下記 |
 | `summaries(tags, start, end, duration, summary_types, basis=CalculationBasis.TIME_WEIGHTED, timestamp=TimestampCalculation.AUTO)` | `Summaries` | 下記 |
 | `summary(tags, start, end, summary_types, basis=..., timestamp=...)` | `PIPoint.Summary` | 下記 |
 
 - `tags` にタグ名を 1 つ（`str`）渡した場合は、その PI Point の結果（`PointValue` / `PointValues` / `PointColumns` / `PointSummaries`）を返し、PI Point 単位の失敗は例外にする
-- `tags` にタグ名の列を渡した場合は、`PIPointList` で一括取得し、要求した順の `tuple[ValueResult, ...]` / `tuple[ValuesResult, ...]` / `tuple[ColumnsResult, ...]` / `tuple[SummariesResult, ...]` を返す。PI Point 単位の失敗は例外にせず `PointError` として返す
+- `tags` にタグ名の列（`list[str]` / `tuple[str, ...]`）または事前解決ハンドル `ResolvedPoints` を渡した場合は、`PIPointList` で一括取得し、要求した順の `tuple[ValueResult, ...]` / `tuple[ValuesResult, ...]` / `tuple[ColumnsResult, ...]` / `tuple[SummariesResult, ...]` を返す。PI Point 単位の失敗は例外にせず `PointError` として返す
 - `summary` の一括版は、疑似 AF SDK の対象範囲に `PIPointList.Summary` がないため、PI Point ごとに `PIPoint.Summary` を呼んで同じ形に揃える（リファレンスと異なる実装）
-- 一括取得のページング設定は `PIClient.connect(..., page_size=1000)` で指定する（`PIPageType.TagCount`）。`page_size` と `count` は正の整数（0 以下は `InvalidArgumentError`）
+- 一括取得のページング設定は `PIClient.connect(..., page_size=1000, page_type=PageType.TAG_COUNT, operation_timeout=None)` で指定する（`page_size`・`page_type`・`operation_timeout` プロパティで参照可）。`page_size` と `count` は正の整数、`operation_timeout` は正の `timedelta`（範囲外は `InvalidArgumentError`）。`PIPagingConfiguration` は呼び出しごとに新しく生成し、`operation_timeout` を指定した場合は `OperationTimeoutOverride` に設定する
 - `filter_expression` は AF SDK の `filterExpression`（Performance Equation の真偽の式。例: `"'Plant.Flow' > 50"`）にそのまま渡し、偽になった値を結果から除く。`include_filtered=True` なら、除いた区間の先頭に SYSTEM デジタルステート `Filtered` の Bad 値（`PIValue(value=DigitalState("Filtered", 244), quality=BAD)`）を入れる（`includeFilteredValues`）。式の解釈はラッパーでは行わない
   - 式の構文の誤りは PI Point 単位の失敗（`PIException`）として扱う: 単一のタグ名では `PointDataError`、一括取得では `PointError(kind=DATA_ERROR)`
   - 一括取得では、同じ式が各 PI Point に適用される
+
+### 事前解決ハンドル（`ResolvedPoints`）
+
+`client.resolve_points(tags)` でタグ名の列を一度だけ `PIPoint.FindPIPoints` で解決し、内部に `PIPointList` を保持する不変ハンドル `ResolvedPoints` を返す。同じタグ群に対して複数期間・複数メソッドを繰り返し呼ぶ際に、毎回のタグ検索と `PIPointList` 構築を省ける。
+
+- プロパティ: `server_name: str`・`requested_tags: tuple[str, ...]`・`found_tags: tuple[str, ...]`（一意な解決済み正規タグ名）・`missing_tags: tuple[str, ...]`（見つからなかった一意なタグ名）
+- `tags` に `str` 単体を渡すと `InvalidArgumentError`
+- `PIClient` のすべての一括取得メソッドおよび遅延ストリーミングメソッドの `tags` にそのまま渡せる。別の PI Data Archive に接続した `PIClient` へ渡した場合は `InvalidArgumentError`
+
+### 遅延ストリーミングとチャンク分割
+
+莫大なデータ点数で OOM や PI Data Archive の `ArcMaxCollect` 上限超過を避けるため、遅延イテレータ API（`iter_recorded_values_columns` / `iter_interpolated_values_columns`）と自動チャンク分割を提供する。
+
+- **遅延評価と到着順**: `iter_recorded_values_columns` / `iter_interpolated_values_columns` は、呼び出し時に引数の検査と AF SDK への要求準備を即座に行い、結果の取得と `PointColumns` 変換はイテレータの反復時に 1 チャンク（または 1 タグ）ずつ実行する。一括取得では全件をメモリに溜めないため要求順への並べ替えは行わず、AF SDK の到着順に返す。見つからなかったタグは反復の末尾で 1 タグにつき 1 回 `PointError(kind=NOT_FOUND)` として返す
+- **ページング設定の呼び出し単位上書き**: `iter_*` では `page_type`・`page_size`・`operation_timeout` を個別に上書きできる（省略時は `PIClient` の設定を使用）
+- **時間窓分割（`window: timedelta | None`）**: 期間を `window` 幅の連続区間に分割して順次取得し、窓境界で重複した同一時刻のイベントを自動で除去する（昇順・降順どちらも対応）。`window` 指定時は空チャンクを yield しない
+  - `recorded_values_columns` / `iter_recorded_values_columns`: `window` または `chunk_max_count` 指定時は `boundary=BoundaryType.INSIDE` に限る（`OUTSIDE` / `INTERPOLATED` は `InvalidArgumentError`）。`recorded_values_columns` で `max_count > 0` と併用すると `InvalidArgumentError`
+  - `interpolated_values_columns` / `iter_interpolated_values_columns`: 内挿グリッドのずれを防ぐため、`window` 指定時は `interval` を非ゼロの `timedelta` とし、`window` は `abs(interval)` の整数倍かつ時間の向きと一致する（正の `interval` は `start <= end`、負の `interval` は `start >= end`）ことを要求する（条件外は `InvalidArgumentError`）
+- **`maxCount` カーソルページング（`chunk_max_count: int | None`）**: `iter_recorded_values_columns` / `recorded_values_columns` で指定すると、1 回の要求上限を `chunk_max_count`（正の整数）に制限し、末尾タイムスタンプから重複なく継続取得して `ArcMaxCollect` を回避する（`window` と併用可）。一括取得で一部タグのみ上限に達した場合は、バルクストリームを最後まで読み切った後に該当タグだけ事前解決済み `PIPoint` で継続取得する。同一時刻のイベントが `chunk_max_count` 件以上連続して前進できない場合は `InvalidArgumentError`
+- **`recorded_values_columns` / `interpolated_values_columns` でのチャンク結合**: `window` または `chunk_max_count` を指定すると、内部で分割取得した各チャンクを結合し、通常呼び出しと同じ `PointColumns`（単一タグ）または要求順の `tuple[ColumnsResult, ...]`（一括取得）として返す
 
 ### 時刻と間隔の指定
 
@@ -83,7 +106,7 @@ values = client.recorded_values(["Plant.Flow", "Plant.Valve"], "*-1d", "*")
 | `PointNotFoundError` | 単一のタグ名の呼び出しで PI Point が存在しない |
 | `DatabaseNotFoundError` | 指定した AF データベースがない、または既定の AF データベースがない |
 | `AssetNotFoundError` | `AFClient` で指定したパスの要素・属性がない |
-| `PointDataError` | 単一のタグ名の呼び出しで PI Data Archive がエラーを返した（`PIException`） |
-| `InvalidArgumentError` | 引数の不正（AF SDK の `ArgumentException` 系・`FormatException`、タイムゾーンのない `datetime` など） |
+| `PointDataError` | 単一のタグ名の呼び出しで PI Data Archive がエラーを返した（`PIException`）、または一括取得全体が失敗した |
+| `InvalidArgumentError` | 引数の不正（AF SDK の `ArgumentException` 系・`FormatException`、タイムゾーンのない `datetime`、チャンク分割時のカーソル進行停滞など） |
 
-- 一括取得で PI Data Archive 全体のエラー（`PIException`）が送出された場合も `PointDataError` にする
+- 一括取得で PI Data Archive 全体のエラー（`PIException`、または `OperationCanceledException` と `PIPagingConfiguration.Error` に格納された例外・`AggregateException`）が送出された場合も `PointDataError` にする（`Error` の内部例外がすべて `ArgumentException` / `FormatException` の場合は `InvalidArgumentError`）
