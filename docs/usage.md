@@ -337,6 +337,131 @@ Plant.Missing NOT_FOUND
 - 遅延イテレータは要求順への並べ替えを行わず到着順に返す。見つからなかったタグは反復の末尾で 1 回ずつ `PointError(kind=NOT_FOUND)` として返る
 - 1 本の `PointColumns` に結合して受け取りたい場合は、`recorded_values_columns(..., window=..., chunk_max_count=...)` / `interpolated_values_columns(..., window=...)` を使うか、イテレータから受け取った同一タグのチャンクを `concat_point_columns` で結合する
 
+## 描画向けに点数を絞って取得する（`plot_values`）
+
+トレンドグラフ描画のように生データ全件が不要な用途では、`plot_values` / `plot_values_columns` / `iter_plot_values_columns` を使う。期間を `intervals` 個の区間（代表的には描画ピクセル幅）に分け、各区間から最大 5 点（先頭・末尾・最大・最小・例外点最大 1 件）だけを PI Data Archive 側で抽出して返すため、転送量とメモリを大きく抑えられる。
+
+```python
+plot_flow = client.plot_values("Plant.Flow", "*-1d", "*", intervals=1)
+print([v.value for v in plot_flow.values])
+
+plot_valve = client.plot_values_columns("Plant.Valve", "*-1d", "*", intervals=1)
+print(plot_valve.point_name, len(plot_valve), list(plot_valve.values))
+```
+
+```text
+[10.0, 28.0]
+Plant.Valve 4 [0.0, 1.0, nan, 1.0]
+```
+
+## Parquet への逐次書き出しとチェックポイント再開
+
+`afsdk-wrapper` 本体は外部ライブラリ（`pyarrow` / `polars` / `numpy` 等）に依存しない。`iter_recorded_values_columns` が返す `PointColumns` の 4 列（`timestamps_us`・`values`・`qualities`・`flags`）は読み取り専用の 1D `memoryview` として公開されるため、下流の Parquet ライターへコピーせずにそのまま渡せる。
+
+### チャンク単位のチェックポイント再開
+
+長時間のバッチ抽出では、チャンクを書き出し終えるたびに `advance_chunk_cursor` で得た `CursorBoundary`（`timestamp_us` とその時刻で出力済みの件数 `count_at_timestamp`）を JSON などに保存しておくと、中断後に同一時刻イベントの重複・欠落なく再開できる。
+
+```python
+import json
+
+from afsdk_wrapper.core import CursorBoundary, advance_chunk_cursor, slice_point_columns
+
+epoch = datetime(1970, 1, 1, tzinfo=UTC)
+start_dt = day
+end_dt = day + timedelta(days=1)
+
+# 1 回目: 先頭 1 チャンクだけ処理して中断し、チェックポイントを保存する想定
+written_values: list[float] = []
+checkpoint_json = ""
+boundary: CursorBoundary | None = None
+for chunk in client.iter_recorded_values_columns("Plant.Flow", start_dt, end_dt, chunk_max_count=2):
+    step = advance_chunk_cursor(chunk.timestamps_us, boundary)
+    trimmed = slice_point_columns(chunk, step.skip_count)
+    written_values.extend(trimmed.values)
+    boundary = step.next_boundary
+    if boundary is not None:
+        checkpoint_json = json.dumps(
+            {
+                "timestamp_us": boundary.timestamp_us,
+                "count_at_timestamp": boundary.count_at_timestamp,
+            }
+        )
+    break  # 1 チャンク目で中断した想定
+
+# 2 回目: 保存したチェックポイントから境界重複を除いて残りを再開する
+saved = json.loads(checkpoint_json)
+resume_boundary: CursorBoundary | None = CursorBoundary(
+    saved["timestamp_us"], saved["count_at_timestamp"]
+)
+resume_start = epoch + timedelta(microseconds=saved["timestamp_us"])
+for chunk in client.iter_recorded_values_columns(
+    "Plant.Flow", resume_start, end_dt, chunk_max_count=2
+):
+    step = advance_chunk_cursor(chunk.timestamps_us, resume_boundary)
+    trimmed = slice_point_columns(chunk, step.skip_count)
+    resume_boundary = step.next_boundary
+    if len(trimmed) > 0:
+        written_values.extend(trimmed.values)
+
+print(written_values)
+```
+
+```text
+[10.0, 16.0, 22.0, 28.0]
+```
+
+### PyArrow `ParquetWriter` へのゼロコピー逐次書き出し
+
+`pyarrow` を別途導入した環境では、`pa.py_buffer` と `pa.Array.from_buffers` で `PointColumns` の各 `memoryview` をコピーせずに `RecordBatch` 化し、`ParquetWriter` へ逐次書き出せる（ピークメモリをチャンクサイズ一定に保てる）。
+
+```python
+# 本番環境のみ（別途 pip install pyarrow が必要）
+import pyarrow as pa
+import pyarrow.parquet as pq
+
+from afsdk_wrapper.core import PageType, PointError
+
+schema = pa.schema(
+    [
+        pa.field("point_name", pa.string()),
+        pa.field("timestamp", pa.timestamp("us", tz="UTC")),
+        pa.field("value", pa.float64()),
+        pa.field("quality", pa.uint8()),
+        pa.field("flags", pa.uint8()),
+    ]
+)
+
+resolved = client.resolve_points(["Plant.Flow", "Plant.Valve"])
+with pq.ParquetWriter("pi_export.parquet", schema, compression="zstd") as writer:
+    for item in client.iter_recorded_values_columns(
+        resolved,
+        "*-30d",
+        "*",
+        window=timedelta(days=1),
+        chunk_max_count=500_000,
+        page_type=PageType.EVENT_COUNT,
+        page_size=200_000,
+    ):
+        if isinstance(item, PointError):
+            print("error:", item.point_name, item.kind.name, item.message)
+            continue
+        n = len(item)
+        batch = pa.RecordBatch.from_arrays(
+            [
+                pa.array([item.point_name] * n, type=pa.string()),
+                pa.Array.from_buffers(
+                    pa.timestamp("us", tz="UTC"), n, [None, pa.py_buffer(item.timestamps_us)]
+                ),
+                pa.Array.from_buffers(pa.float64(), n, [None, pa.py_buffer(item.values)]),
+                pa.Array.from_buffers(pa.uint8(), n, [None, pa.py_buffer(item.qualities)]),
+                pa.Array.from_buffers(pa.uint8(), n, [None, pa.py_buffer(item.flags)]),
+            ],
+            schema=schema,
+        )
+        writer.write_batch(batch)
+```
+
 ## C# ブリッジ DLL で高速化する（任意）
 
 本物の AF SDK では、`AFValues` から値を 1 つずつ取り出すたびに Python と .NET の間の呼び出しが発生する。オプションの C# ブリッジ DLL（`AfsdkWrapper.Bridge.dll`）を使うと、列指向の取得（`recorded_values_columns` / `interpolated_values_columns`）で値の取り出しを .NET の中の 1 回の呼び出しにまとめる。DLL がなくても同じ結果を返す（Python のループで取り出す）ため、導入は任意。

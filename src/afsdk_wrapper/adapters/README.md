@@ -21,7 +21,7 @@ AF SDK を呼び出し、結果を [core](../core/README.md) のデータ型に�
 公開 API の仕様（メソッド・引数・戻り値・例外）は [docs/api.md](../../../docs/api.md)。実装では次の処理を core（Rust）に任せる。
 
 - 一括取得の結果を要求した順に並べる: `order_results`、`ResolvedPoints` の欠損タグ検出: `order_result_indices`
-- `page_size`・`count`・`chunk_max_count` の検査: `check_positive`
+- `page_size`・`count`・`intervals`・`chunk_max_count` の検査: `check_positive`
 - 時間窓分割・カーソル境界重複除去・チャンクスライス／結合: `plan_time_windows`・`advance_chunk_cursor`・`slice_point_columns`・`concat_point_columns`
 - `AFClient` のパスの検査と分割: `parse_element_path` / `parse_attribute_path` / `parse_asset_path`
 - `PIPagingConfiguration` は呼び出しごとに新しく生成し、`PageType`・`page_size`・`operation_timeout`（`OperationTimeoutOverride`）を設定する
@@ -70,7 +70,6 @@ AF SDK を呼び出し、結果を [core](../core/README.md) のデータ型に�
 
 ## 今後の要件（大規模データ取得）
 
-莫大なデータ点数を OOM・`ArcMaxCollect` 上限・タイムアウトを避けて取得するための要件と全体設計は [docs/large-data-retrieval-design.md](../../../docs/large-data-retrieval-design.md) を参照。Step 1〜2 の項目（`bridge.py` の `PyObject_GetBuffer` 直接受け渡し安全化、`PIPagingConfiguration` 柔軟化と呼び出しごとの生成・`OperationCanceledException` 時の `Error` 抽出、`ResolvedPoints` 事前解決ハンドル、遅延ストリーミング API、時間窓 / `chunk_max_count` 自動チャンク分割）は実装済み。残りの未実装項目は以下のとおり。
+莫大なデータ点数を OOM・`ArcMaxCollect` 上限・タイムアウトを避けて取得するための要件と全体設計は [docs/large-data-retrieval-design.md](../../../docs/large-data-retrieval-design.md) を参照。Step 1〜2・Step 4 の項目（`bridge.py` の `PyObject_GetBuffer` 直接受け渡し安全化、`PIPagingConfiguration` 柔軟化と呼び出しごとの生成・`OperationCanceledException` 時の `Error` 抽出、`ResolvedPoints` 事前解決ハンドル、遅延ストリーミング API、時間窓 / `chunk_max_count` 自動チャンク分割、`PlotValues` 対応）は実装済み。残りの未実装項目は以下のとおり。
 
-- **点数削減 API（Step 4）**: 可視化向けの `PlotValues`（`PIPoint` / `PIPointList`）に対応する
 - **C# ブリッジ連携の高度化（Step 3）**: C# ブリッジ側の有界並列取得・複数タグ CSR 一括パック・コピー削減と連携する
