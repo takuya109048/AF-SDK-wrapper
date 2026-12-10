@@ -9,7 +9,8 @@ use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList, PyString, PyTuple};
 
 use crate::enums::{
-    BoundaryType, CalculationBasis, PointType, RetrievalMode, SummaryType, TimestampCalculation,
+    BoundaryType, CalculationBasis, PageType, PointType, RetrievalMode, SummaryType,
+    TimestampCalculation,
 };
 use crate::values::{
     PIValue, PIValueData, PointSummaries, PointValues, aware_micros, invalid_argument,
@@ -226,6 +227,12 @@ pub fn retrieval_mode_af_value(mode: RetrievalMode) -> i64 {
     afsdk_core::RetrievalMode::from(mode).af_value()
 }
 
+/// `PageType` を AF SDK の `PIPageType` の値にする。
+#[pyfunction]
+pub fn page_type_af_value(page_type: PageType) -> i64 {
+    afsdk_core::PageType::from(page_type).af_value()
+}
+
 /// 変換の関数をモジュールに登録する。
 pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(utc_seconds, module)?)?;
@@ -242,5 +249,6 @@ pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(timestamp_calculation_af_value, module)?)?;
     module.add_function(wrap_pyfunction!(boundary_type_af_value, module)?)?;
     module.add_function(wrap_pyfunction!(retrieval_mode_af_value, module)?)?;
+    module.add_function(wrap_pyfunction!(page_type_af_value, module)?)?;
     Ok(())
 }

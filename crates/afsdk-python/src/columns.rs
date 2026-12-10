@@ -5,13 +5,13 @@
 
 use afsdk_core::{
     COLUMN_FLAG_ANNOTATED, COLUMN_FLAG_NUMERIC, COLUMN_FLAG_SUBSTITUTED, COLUMN_QUALITY_BAD,
-    COLUMN_QUALITY_GOOD, COLUMN_QUALITY_QUESTIONABLE, CoreError, pack_column_entry,
-    point_columns_from_le_bytes,
+    COLUMN_QUALITY_GOOD, COLUMN_QUALITY_QUESTIONABLE, ColumnSlices, CoreError,
+    concat_column_slices, pack_column_entry, point_columns_from_le_bytes,
 };
 use pyo3::exceptions::PyTypeError;
 use pyo3::ffi;
 use pyo3::prelude::*;
-use pyo3::types::{PyBool, PyFloat, PyInt, PyList, PyString};
+use pyo3::types::{PyBool, PyFloat, PyInt, PyList, PyString, PyTuple};
 
 use crate::records::DigitalState;
 use crate::values::invalid_argument;
@@ -416,6 +416,127 @@ pub fn point_columns_from_buffers<'py>(
     )
 }
 
+/// `PointColumns` の `[start, end)` 部分列を再検証なしの連続スライスコピーで作る。
+#[pyfunction]
+#[pyo3(signature = (columns, start, end=None))]
+pub fn slice_point_columns<'py>(
+    py: Python<'py>,
+    columns: Bound<'py, PointColumns>,
+    start: i64,
+    end: Option<i64>,
+) -> PyResult<Py<PointColumns>> {
+    let slf = columns.get();
+    let ts = slf.timestamps_us.bind(py).get().as_slice();
+    let len = ts.len();
+    let start_idx = usize::try_from(start).map_err(|_| {
+        invalid_argument(
+            py,
+            &format!("invalid slice start {start} for PointColumns of length {len}"),
+        )
+    })?;
+    let end_idx = match end {
+        None => len,
+        Some(raw_end) => usize::try_from(raw_end).map_err(|_| {
+            invalid_argument(
+                py,
+                &format!("invalid slice end {raw_end} for PointColumns of length {len}"),
+            )
+        })?,
+    };
+    if start_idx > end_idx || end_idx > len {
+        return Err(invalid_argument(
+            py,
+            &format!(
+                "invalid slice range [{start_idx}, {end_idx}) for PointColumns of length {len}"
+            ),
+        ));
+    }
+    if start_idx == 0 && end_idx == len {
+        return Ok(columns.unbind());
+    }
+    let vals = slf.values.bind(py).get().as_slice();
+    let qs = slf.qualities.bind(py).get().as_slice();
+    let fs = slf.flags.bind(py).get().as_slice();
+    let sliced = PointColumns::from_vecs(
+        py,
+        slf.point_name.bind(py).clone(),
+        ts[start_idx..end_idx].to_vec(),
+        vals[start_idx..end_idx].to_vec(),
+        qs[start_idx..end_idx].to_vec(),
+        fs[start_idx..end_idx].to_vec(),
+    )?;
+    Py::new(py, sliced)
+}
+
+/// 同一 `point_name` を持つ複数の `PointColumns` を 1 本の連続配列へ結合する。
+#[pyfunction]
+pub fn concat_point_columns<'py>(
+    py: Python<'py>,
+    chunks: &Bound<'py, PyAny>,
+) -> PyResult<Py<PointColumns>> {
+    let mut chunk_objs: Vec<Bound<'py, PointColumns>> = if let Ok(list) = chunks.cast::<PyList>() {
+        Vec::with_capacity(list.len())
+    } else if let Ok(tuple) = chunks.cast::<PyTuple>() {
+        Vec::with_capacity(tuple.len())
+    } else {
+        Vec::new()
+    };
+    for item in chunks.try_iter()? {
+        let obj = item?;
+        let col = obj.cast::<PointColumns>().map_err(|_| {
+            PyTypeError::new_err(format!(
+                "expected PointColumns, got {}",
+                obj.get_type()
+                    .name()
+                    .map_or_else(|_| "unknown".to_owned(), |n| n.to_string())
+            ))
+        })?;
+        chunk_objs.push(col.clone());
+    }
+    if chunk_objs.is_empty() {
+        return Err(invalid_argument(py, "chunks must not be empty"));
+    }
+    let first_name = chunk_objs[0].get().point_name.bind(py);
+    for col in &chunk_objs[1..] {
+        let other_name = col.get().point_name.bind(py);
+        if !first_name.as_any().eq(other_name)? {
+            return Err(invalid_argument(
+                py,
+                &format!(
+                    "point_name mismatch in concat_point_columns: expected '{}', got '{}'",
+                    first_name.to_cow()?,
+                    other_name.to_cow()?
+                ),
+            ));
+        }
+    }
+    if chunk_objs.len() == 1 {
+        return Ok(chunk_objs.remove(0).unbind());
+    }
+    let slices: Vec<ColumnSlices<'_>> = chunk_objs
+        .iter()
+        .map(|col| {
+            let slf = col.get();
+            ColumnSlices {
+                timestamps_us: slf.timestamps_us.bind(py).get().as_slice(),
+                values: slf.values.bind(py).get().as_slice(),
+                qualities: slf.qualities.bind(py).get().as_slice(),
+                flags: slf.flags.bind(py).get().as_slice(),
+            }
+        })
+        .collect();
+    let combined = concat_column_slices("", &slices).map_err(|err| core_error(py, err))?;
+    let out = PointColumns::from_vecs(
+        py,
+        first_name.clone(),
+        combined.timestamps_us,
+        combined.values,
+        combined.qualities,
+        combined.flags,
+    )?;
+    Py::new(py, out)
+}
+
 /// 列指向の型・定数・関数をモジュールに登録する。
 pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<PointColumns>()?;
@@ -427,5 +548,7 @@ pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add("COLUMN_FLAG_NUMERIC", COLUMN_FLAG_NUMERIC)?;
     module.add_function(wrap_pyfunction!(point_columns_from_parts, module)?)?;
     module.add_function(wrap_pyfunction!(point_columns_from_buffers, module)?)?;
+    module.add_function(wrap_pyfunction!(slice_point_columns, module)?)?;
+    module.add_function(wrap_pyfunction!(concat_point_columns, module)?)?;
     Ok(())
 }

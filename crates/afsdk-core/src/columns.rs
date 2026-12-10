@@ -236,6 +236,130 @@ pub fn point_columns_from_le_bytes(
     })
 }
 
+/// 結合元 1 チャンク分の検証済み列スライス参照（中間コピーを避けるためのビュー）。
+#[derive(Debug, Clone, Copy)]
+pub struct ColumnSlices<'a> {
+    pub timestamps_us: &'a [i64],
+    pub values: &'a [f64],
+    pub qualities: &'a [u8],
+    pub flags: &'a [u8],
+}
+
+impl<'a> ColumnSlices<'a> {
+    /// 格納されている値の件数。
+    #[must_use]
+    pub const fn len(&self) -> usize {
+        self.timestamps_us.len()
+    }
+
+    /// 値が 0 件かどうか。
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.timestamps_us.is_empty()
+    }
+}
+
+/// 既存の [`PointColumns`] から `[start, end)` の部分列を再検証なしで切り出す。
+///
+/// # Errors
+///
+/// `start > end` または `end > columns.len()` の場合に [`CoreError::InvalidArgument`] を返す。
+pub fn slice_point_columns(
+    columns: &PointColumns,
+    start: usize,
+    end: usize,
+) -> Result<PointColumns, CoreError> {
+    let len = columns.len();
+    if start > end || end > len {
+        return Err(CoreError::InvalidArgument(format!(
+            "invalid slice range [{start}, {end}) for PointColumns of length {len}"
+        )));
+    }
+    Ok(PointColumns {
+        point_name: columns.point_name.clone(),
+        timestamps_us: columns.timestamps_us[start..end].to_vec(),
+        values: columns.values[start..end].to_vec(),
+        qualities: columns.qualities[start..end].to_vec(),
+        flags: columns.flags[start..end].to_vec(),
+    })
+}
+
+/// 複数の検証済み列スライスを 1 本の連続した [`PointColumns`] へ結合する。
+///
+/// # Errors
+///
+/// 各チャンク内の 4 列の長さが一致しない場合、または合計件数が `usize` を超える場合に
+/// [`CoreError::InvalidArgument`] を返す。
+pub fn concat_column_slices(
+    point_name: impl Into<String>,
+    chunks: &[ColumnSlices<'_>],
+) -> Result<PointColumns, CoreError> {
+    let mut total_len: usize = 0;
+    for chunk in chunks {
+        let len = chunk.timestamps_us.len();
+        if len != chunk.values.len() || len != chunk.qualities.len() || len != chunk.flags.len() {
+            return Err(CoreError::InvalidArgument(
+                "timestamps_us, values, qualities and flags must have the same length".to_owned(),
+            ));
+        }
+        total_len = total_len
+            .checked_add(len)
+            .ok_or_else(|| CoreError::InvalidArgument("concatenated length overflow".to_owned()))?;
+    }
+
+    let mut timestamps_us = Vec::with_capacity(total_len);
+    let mut values = Vec::with_capacity(total_len);
+    let mut qualities = Vec::with_capacity(total_len);
+    let mut flags = Vec::with_capacity(total_len);
+
+    for chunk in chunks {
+        timestamps_us.extend_from_slice(chunk.timestamps_us);
+        values.extend_from_slice(chunk.values);
+        qualities.extend_from_slice(chunk.qualities);
+        flags.extend_from_slice(chunk.flags);
+    }
+
+    Ok(PointColumns {
+        point_name: point_name.into(),
+        timestamps_us,
+        values,
+        qualities,
+        flags,
+    })
+}
+
+/// 同一 `point_name` を持つ複数の [`PointColumns`] チャンクを 1 本の連続配列へ結合する。
+///
+/// # Errors
+///
+/// - `chunks` が空の場合
+/// - いずれかのチャンクの `point_name` が先頭チャンクと異なる場合
+pub fn concat_point_columns(chunks: &[PointColumns]) -> Result<PointColumns, CoreError> {
+    let Some(first) = chunks.first() else {
+        return Err(CoreError::InvalidArgument(
+            "chunks must not be empty".to_owned(),
+        ));
+    };
+    for chunk in &chunks[1..] {
+        if chunk.point_name != first.point_name {
+            return Err(CoreError::InvalidArgument(format!(
+                "point_name mismatch in concat_point_columns: expected '{}', got '{}'",
+                first.point_name, chunk.point_name
+            )));
+        }
+    }
+    let slices: Vec<ColumnSlices<'_>> = chunks
+        .iter()
+        .map(|chunk| ColumnSlices {
+            timestamps_us: &chunk.timestamps_us,
+            values: &chunk.values,
+            qualities: &chunk.qualities,
+            flags: &chunk.flags,
+        })
+        .collect();
+    concat_column_slices(first.point_name.clone(), &slices)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -276,5 +400,21 @@ mod tests {
     #[test]
     fn rejects_mismatched_lengths() {
         assert!(point_columns_from_parts("A", &[0.0], &[], &[192]).is_err());
+    }
+
+    #[test]
+    fn slices_and_concatenates_columns() {
+        let a = point_columns_from_parts("Plant.Flow", &[0.0, 1.0], &[Some(1.0), None], &[192, 0])
+            .expect("chunk a");
+        let b = point_columns_from_parts("Plant.Flow", &[2.0], &[Some(3.0)], &[192]).expect("b");
+        let combined = concat_point_columns(&[a.clone(), b]).expect("concat");
+        assert_eq!(combined.len(), 3);
+        assert_eq!(combined.timestamps_us, vec![0, 1_000_000, 2_000_000]);
+        assert_eq!(slice_point_columns(&combined, 0, 2), Ok(a));
+        assert!(slice_point_columns(&combined, 2, 1).is_err());
+        assert!(slice_point_columns(&combined, 0, 4).is_err());
+        assert!(concat_point_columns(&[]).is_err());
+        let other = point_columns_from_parts("Other", &[0.0], &[Some(1.0)], &[192]).expect("other");
+        assert!(concat_point_columns(&[combined, other]).is_err());
     }
 }

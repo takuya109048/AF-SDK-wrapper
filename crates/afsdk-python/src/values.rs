@@ -120,6 +120,24 @@ pub(crate) fn timedelta_micros(delta: &Bound<'_, PyAny>) -> PyResult<i64> {
     delta_micros(api, delta)
 }
 
+/// `timedelta` を厳密な `timedelta` オブジェクトとマイクロ秒の組にする。
+pub(crate) fn exact_timedelta_and_micros<'py>(
+    delta: &Bound<'py, PyAny>,
+) -> PyResult<(Bound<'py, PyAny>, i64)> {
+    let py = delta.py();
+    let api = datetime_api(py)?;
+    let exact = delta.get_type().is(api.timedelta.bind(py));
+    if !exact && !delta.is_instance(api.timedelta.bind(py))? {
+        return Err(PyTypeError::new_err("interval must be a timedelta"));
+    }
+    let micros = delta_micros(api, delta)?;
+    if exact {
+        Ok((delta.clone(), micros))
+    } else {
+        Ok((api.timedelta.bind(py).call1((0, 0, micros))?, micros))
+    }
+}
+
 /// タイムゾーン付きの `datetime`（オフセットは任意）を UNIX エポックからのマイクロ秒にする。
 pub(crate) fn aware_micros(timestamp: &Bound<'_, PyAny>) -> PyResult<i64> {
     let py = timestamp.py();
@@ -131,6 +149,28 @@ pub(crate) fn aware_micros(timestamp: &Bound<'_, PyAny>) -> PyResult<i64> {
         return Err(invalid_argument(py, "datetime must be timezone-aware"));
     }
     since_epoch_micros(api, timestamp)
+}
+
+/// タイムゾーン付きの `datetime` を UTC の厳密な `datetime` オブジェクトとマイクロ秒の組にする。
+pub(crate) fn aware_utc_datetime_and_micros<'py>(
+    timestamp: &Bound<'py, PyAny>,
+) -> PyResult<(Bound<'py, PyAny>, i64)> {
+    let py = timestamp.py();
+    let api = datetime_api(py)?;
+    let exact = timestamp.get_type().is(api.datetime.bind(py));
+    if !exact && !timestamp.is_instance(api.datetime.bind(py))? {
+        return Err(PyTypeError::new_err("time must be a datetime"));
+    }
+    let tzinfo = timestamp.getattr(intern!(py, "tzinfo"))?;
+    if tzinfo.is_none() {
+        return Err(invalid_argument(py, "datetime must be timezone-aware"));
+    }
+    let micros = since_epoch_micros(api, timestamp)?;
+    if exact && tzinfo.is(api.utc.bind(py)) {
+        Ok((timestamp.clone(), micros))
+    } else {
+        Ok((utc_datetime(py, micros)?, micros))
+    }
 }
 
 /// UNIX エポックからのマイクロ秒を UTC の `datetime` にする。

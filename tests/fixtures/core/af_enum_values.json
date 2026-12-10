@@ -379,6 +379,26 @@
       "expected": {
         "value": 7
       }
+    },
+    {
+      "name": "page_type.tag_count",
+      "input": {
+        "enum": "page_type",
+        "member": "tag_count"
+      },
+      "expected": {
+        "value": 0
+      }
+    },
+    {
+      "name": "page_type.event_count",
+      "input": {
+        "enum": "page_type",
+        "member": "event_count"
+      },
+      "expected": {
+        "value": 2
+      }
     }
   ],
   "summary_types_cases": [

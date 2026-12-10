@@ -11,7 +11,7 @@
 
 ## 公開するクラス（列挙型）
 
-`afsdk_core` の列挙型を PyO3 のクラスとして公開し、`afsdk_wrapper.core` から再エクスポートする（`Quality`、`PointType`、`SummaryType`、`PointErrorKind`、`CalculationBasis`、`TimestampCalculation`、`BoundaryType`、`RetrievalMode`）。`src/enums.rs` のマクロで `afsdk_core` の列挙型との相互変換と一緒に定義する。
+`afsdk_core` の列挙型を PyO3 のクラスとして公開し、`afsdk_wrapper.core` から再エクスポートする（`Quality`、`PointType`、`SummaryType`、`PointErrorKind`、`CalculationBasis`、`TimestampCalculation`、`BoundaryType`、`RetrievalMode`、`PageType`）。`src/enums.rs` のマクロで `afsdk_core` の列挙型との相互変換と一緒に定義する。
 
 Python の `enum.Enum` と同じように使える。
 
@@ -28,7 +28,7 @@ Python の `enum.Enum` と同じように使える。
 
 ## 公開するクラス（データ型）
 
-文字列・真偽値・列挙型だけを持つ core のデータ型を PyO3 のクラス（`#[pyclass(frozen, eq, hash, get_all)]`）として公開し、`afsdk_wrapper.core` から再エクスポートする（`StatusFlags`、`DigitalState`、`PointInfo`、`ElementInfo`、`AttributeInfo`、`PointError`。`src/records.rs`）。`StatusFlags` と `PointError` は `afsdk_core` の同名の型から変換できる。
+文字列・真偽値・列挙型・整数だけを持つ core のデータ型を PyO3 のクラス（`#[pyclass(frozen, eq, hash, get_all)]`）として公開し、`afsdk_wrapper.core` から再エクスポートする（`StatusFlags`、`DigitalState`、`PointInfo`、`ElementInfo`、`AttributeInfo`、`PointError`、`CursorBoundary`、`ChunkCursorStep`。`src/records.rs`・`src/chunking.rs`）。`StatusFlags`・`PointError`・`CursorBoundary`・`ChunkCursorStep` は `afsdk_core` の同名の型から変換できる。
 
 Python の `@dataclass(frozen=True)` と同じように使える。
 
@@ -72,8 +72,9 @@ Python の `@dataclass(frozen=True)` と同じように使える。
 | --- | --- |
 | `quality_from_status(status: int) -> StatusFlags` | `afsdk_core::quality_from_status` を呼び出し、`StatusFlags` を返す。`CoreError::InvalidArgument` は `ValueError` に変換する |
 | `utc_seconds` / `interval_seconds` / `datetime_from_utc_seconds` / `pi_value_from_parts` / `pi_values_from_parts` / `point_values_from_parts` / `point_columns_from_parts` / `point_columns_from_buffers` | `afsdk_wrapper.core` から公開する変換（仕様は [core の README](../../src/afsdk_wrapper/core/README.md) の「純粋関数」）。時刻の丸め・範囲検査・品質の判定は `afsdk_core` の `UtcTimestamp` / `quality_from_status` / `columns` に委譲し、`CoreError::InvalidArgument` は core の `InvalidArgumentError` にする（`src/conversions.rs`・`src/columns.rs`）。`pi_values_from_parts` / `point_values_from_parts` / `point_columns_from_parts` は `list` 入力では中間 `Vec` へのコピーを避けて直接走査し、`point_columns_from_buffers` は `PyObject_GetBuffer(PyBUF_SIMPLE)` で C 連続バッファをゼロコピー借用する |
-| `point_type_from_af_value` / `summary_type_from_af_value` / `summary_types_af_value` / `calculation_basis_af_value` / `timestamp_calculation_af_value` / `boundary_type_af_value` / `retrieval_mode_af_value` | `afsdk_wrapper.core` から公開する、列挙型と AF SDK の列挙型の値の対応（仕様は [core の README](../../src/afsdk_wrapper/core/README.md) の「純粋関数」）。`afsdk_core` の `af_codes` に委譲し、`CoreError::InvalidArgument` は core の `InvalidArgumentError` にする（`src/conversions.rs`） |
+| `point_type_from_af_value` / `summary_type_from_af_value` / `summary_types_af_value` / `calculation_basis_af_value` / `timestamp_calculation_af_value` / `boundary_type_af_value` / `retrieval_mode_af_value` / `page_type_af_value` | `afsdk_wrapper.core` から公開する、列挙型と AF SDK の列挙型の値の対応（仕様は [core の README](../../src/afsdk_wrapper/core/README.md) の「純粋関数」）。`afsdk_core` の `af_codes` に委譲し、`CoreError::InvalidArgument` は core の `InvalidArgumentError` にする（`src/conversions.rs`） |
 | `point_summaries_from_parts` | `afsdk_core::summary_types_from_af_values` でキーを変換し、`PointSummaries` を作る（`src/conversions.rs`） |
+| `plan_time_windows` / `advance_chunk_cursor` / `slice_point_columns` / `concat_point_columns` | `afsdk_core::chunking`・`afsdk_core::columns` に委譲し、時間窓分割・カーソル境界重複除去（`int64` `memoryview` はゼロコピー借用）・`PointColumns` の部分スライスと連続結合を行う（`src/chunking.rs`・`src/columns.rs`） |
 | `check_positive` / `parse_element_path` / `parse_attribute_path` / `parse_asset_path` | `afsdk_core::validation` に委譲し、`CoreError::InvalidArgument` は core の `InvalidArgumentError` にする（`src/checks.rs`） |
 | `order_results(requested: Sequence[str], results: Sequence[T \| PointError]) -> tuple[T \| PointError, ...]` | `afsdk_core::order_result_indices` で照合・並べ替えを行い、元のオブジェクトまたは `PointError`（`kind=NOT_FOUND`）のタプルを返す |
 | `order_result_indices(requested: Sequence[str], result_names: Sequence[str]) -> list[int \| PointError]` | `afsdk_core::order_result_indices` で照合・並べ替えを行い、一致した場合は `result_names` のインデックス（`int`）、存在しない場合は `PointError`（`kind=NOT_FOUND`）を返す |

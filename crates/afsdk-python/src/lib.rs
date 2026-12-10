@@ -3,6 +3,7 @@
 //! ドメインロジックは持たず、型・エラーの変換と `afsdk-core` への委譲のみを行う。
 
 mod checks;
+mod chunking;
 mod columns;
 mod conversions;
 mod enums;
@@ -166,6 +167,7 @@ fn _rust(m: &Bound<'_, PyModule>) -> PyResult<()> {
     records::register(m)?;
     values::register(m)?;
     columns::register(m)?;
+    chunking::register(m)?;
     conversions::register(m)?;
     checks::register(m)?;
     m.add_function(wrap_pyfunction!(quality_from_status, m)?)?;

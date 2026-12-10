@@ -7,7 +7,8 @@
 
 use crate::errors::CoreError;
 use crate::types::{
-    BoundaryType, CalculationBasis, PointType, RetrievalMode, SummaryType, TimestampCalculation,
+    BoundaryType, CalculationBasis, PageType, PointType, RetrievalMode, SummaryType,
+    TimestampCalculation,
 };
 
 impl PointType {
@@ -191,6 +192,17 @@ impl RetrievalMode {
             Self::Exact => 4,
             Self::Before => 6,
             Self::After => 7,
+        }
+    }
+}
+
+impl PageType {
+    /// AF SDK の `PIPageType` の値。
+    #[must_use]
+    pub const fn af_value(self) -> i64 {
+        match self {
+            Self::TagCount => 0,
+            Self::EventCount => 2,
         }
     }
 }

@@ -25,7 +25,9 @@
 | `PointErrorKind` | 失敗の種類: `NOT_FOUND`（PI Point が存在しない）/ `DATA_ERROR`（PI Data Archive からのエラー） |
 | `ValueResult` / `ValuesResult` / `ColumnsResult` / `SummariesResult` | `PointValue \| PointError` / `PointValues \| PointError` / `PointColumns \| PointError` / `PointSummaries \| PointError` |
 | `SummaryType` | `TOTAL`, `AVERAGE`, `MINIMUM`, `MAXIMUM`, `RANGE`, `STD_DEV`, `POPULATION_STD_DEV`, `COUNT`, `PERCENT_GOOD`。複数指定は `frozenset[SummaryType]` で表す（`AFSummaryTypes` のフラグの合成は使わない） |
-| `CalculationBasis` / `TimestampCalculation` / `BoundaryType` / `RetrievalMode` | `AFCalculationBasis` / `AFTimestampCalculation` / `AFBoundaryType` / `AFRetrievalMode` と同じメンバー |
+| `CalculationBasis` / `TimestampCalculation` / `BoundaryType` / `RetrievalMode` / `PageType` | `AFCalculationBasis` / `AFTimestampCalculation` / `AFBoundaryType` / `AFRetrievalMode` / `PIPageType` と同じメンバー |
+| `CursorBoundary` | チャンク・カーソル分割の境界状態: `timestamp_us`（UNIX エポックからのマイクロ秒）, `count_at_timestamp`（その時刻で出力済みの件数。1 以上） |
+| `ChunkCursorStep` | 1 チャンク分の境界重複除去・進行判定の結果: `skip_count`（先頭からスキップする件数）, `next_boundary: CursorBoundary \| None`, `has_more`（`max_count` 上限に達し後続ページがあるか） |
 
 - AF SDK の `TotalWithUOM` は単位（UOM）を扱わないため `SummaryType` に含めない
 - 品質が Bad の値も結果から除かず、`quality=BAD` の `PIValue` として返す（値は多くの場合 `DigitalState`）

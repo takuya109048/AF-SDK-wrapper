@@ -323,6 +323,13 @@ pub enum RetrievalMode {
     After,
 }
 
+/// 一括取得のページング方法（AF SDK の `PIPageType` に対応）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PageType {
+    TagCount,
+    EventCount,
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;

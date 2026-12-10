@@ -12,9 +12,12 @@ from afsdk_wrapper.core import (
     AttributeValue,
     BoundaryType,
     CalculationBasis,
+    ChunkCursorStep,
+    CursorBoundary,
     DigitalState,
     ElementInfo,
     InvalidArgumentError,
+    PageType,
     PIValue,
     PointError,
     PointErrorKind,
@@ -69,6 +72,7 @@ ENUMS = (
     TimestampCalculation,
     BoundaryType,
     RetrievalMode,
+    PageType,
 )
 
 
@@ -103,7 +107,16 @@ def test_enum_rejects_unknown_values(value: str) -> None:
         Quality(value)
 
 
-RECORDS = (StatusFlags, DigitalState, PointInfo, ElementInfo, AttributeInfo, PointError)
+RECORDS = (
+    StatusFlags,
+    DigitalState,
+    PointInfo,
+    ElementInfo,
+    AttributeInfo,
+    PointError,
+    CursorBoundary,
+    ChunkCursorStep,
+)
 
 
 @pytest.mark.parametrize("record", RECORDS)

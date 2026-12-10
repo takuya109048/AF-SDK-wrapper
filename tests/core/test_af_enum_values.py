@@ -10,6 +10,7 @@ from afsdk_wrapper.core import (
     BoundaryType,
     CalculationBasis,
     InvalidArgumentError,
+    PageType,
     PIValue,
     PointType,
     RetrievalMode,
@@ -17,6 +18,7 @@ from afsdk_wrapper.core import (
     TimestampCalculation,
     boundary_type_af_value,
     calculation_basis_af_value,
+    page_type_af_value,
     point_summaries_from_parts,
     point_type_from_af_value,
     retrieval_mode_af_value,
@@ -39,6 +41,7 @@ def _to_af(enum: str, member: str) -> int:
         ),
         "boundary_type": lambda value: boundary_type_af_value(BoundaryType(value)),
         "retrieval_mode": lambda value: retrieval_mode_af_value(RetrievalMode(value)),
+        "page_type": lambda value: page_type_af_value(PageType(value)),
     }
     return converters[enum](member)
 
