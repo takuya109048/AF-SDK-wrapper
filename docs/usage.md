@@ -58,7 +58,7 @@ client = PIClient.connect("PIDA01")  # サーバー名を省略すると既定�
 ```
 
 - AF SDK や pythonnet が見つからない場合は `AfsdkNotAvailableError`、サーバーが見つからない場合は `ServerNotFoundError` になる
-- 一括取得のページサイズは `PIClient.connect("PIDA01", page_size=1000)` で指定できる
+- 一括取得のページング設定は `PIClient.connect("PIDA01", page_size=1000, page_type=PageType.EVENT_COUNT, operation_timeout=timedelta(seconds=60))` のように指定できる
 
 ## 疑似 AF SDK で試す
 
@@ -297,6 +297,45 @@ for result in client.interpolated_values_columns(
 Plant.Flow [10.0, 22.0, 28.0]
 Plant.Missing NOT_FOUND
 ```
+
+## 事前解決・遅延ストリーミング・チャンク分割で大規模データを取得する
+
+データ点数が非常に多い場合は、`resolve_points` でタグを一度だけ解決し、`iter_recorded_values_columns` / `iter_interpolated_values_columns` でチャンク単位に逐次取得する。全件をメモリに溜め込まず、`window`（時間窓分割）や `chunk_max_count`（`maxCount` カーソルページング）で PI Data Archive の `ArcMaxCollect` 上限も回避できる（境界の重複は自動で除去される）。
+
+```python
+from afsdk_wrapper.core import PageType
+
+resolved = client.resolve_points(["Plant.Flow", "Plant.Valve", "Plant.Missing"])
+print(resolved.found_tags, resolved.missing_tags)
+
+for chunk in client.iter_recorded_values_columns(
+    resolved,
+    "*-1d",
+    "*",
+    window=timedelta(hours=12),
+    chunk_max_count=2,
+    page_type=PageType.EVENT_COUNT,
+    page_size=100_000,
+):
+    if isinstance(chunk, PointError):
+        print(chunk.point_name, chunk.kind.name)
+    else:
+        print(chunk.point_name, len(chunk), list(chunk.values))
+```
+
+```text
+('Plant.Flow', 'Plant.Valve') ('Plant.Missing',)
+Plant.Flow 2 [10.0, 16.0]
+Plant.Valve 2 [0.0, 1.0]
+Plant.Flow 1 [22.0]
+Plant.Valve 1 [nan]
+Plant.Flow 1 [28.0]
+Plant.Valve 1 [1.0]
+Plant.Missing NOT_FOUND
+```
+
+- 遅延イテレータは要求順への並べ替えを行わず到着順に返す。見つからなかったタグは反復の末尾で 1 回ずつ `PointError(kind=NOT_FOUND)` として返る
+- 1 本の `PointColumns` に結合して受け取りたい場合は、`recorded_values_columns(..., window=..., chunk_max_count=...)` / `interpolated_values_columns(..., window=...)` を使うか、イテレータから受け取った同一タグのチャンクを `concat_point_columns` で結合する
 
 ## C# ブリッジ DLL で高速化する（任意）
 

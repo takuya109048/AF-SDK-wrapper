@@ -29,7 +29,7 @@ from afsdk_wrapper.core.conversion import (
     utc_seconds,
 )
 from afsdk_wrapper.core.errors import AfsdkWrapperError, InvalidArgumentError
-from afsdk_wrapper.core.ordering import order_results
+from afsdk_wrapper.core.ordering import order_result_indices, order_results
 from afsdk_wrapper.core.status import quality_from_status
 from afsdk_wrapper.core.types import (
     COLUMN_FLAG_ANNOTATED,
@@ -118,6 +118,7 @@ __all__ = [
     "concat_point_columns",
     "datetime_from_utc_seconds",
     "interval_seconds",
+    "order_result_indices",
     "order_results",
     "page_type_af_value",
     "parse_asset_path",
