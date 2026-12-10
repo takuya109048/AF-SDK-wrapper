@@ -25,3 +25,10 @@ def order_results[T: (PointValue, PointValues, PointColumns, PointSummaries)](
     照合・並べ替え・NOT_FOUND 生成は Rust クレート `afsdk-core` に委譲する。
     """
     return _rust.order_results(requested, results)
+
+
+def order_result_indices(
+    requested: Sequence[str], result_names: Sequence[str]
+) -> list[int | PointError]:
+    """要求したタグ名の順に、一致する結果のインデックスまたは PointError(NOT_FOUND) を返す。"""
+    return _rust.order_result_indices(requested, result_names)

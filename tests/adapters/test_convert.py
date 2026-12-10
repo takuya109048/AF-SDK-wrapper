@@ -138,10 +138,26 @@ def test_core_af_values_match_fake_enums() -> None:
             assert convert.to_af_boundary_type(boundary) is getattr(
                 AFBoundaryType, pascal(boundary.value)
             )
+    from OSIsoft.AF.PI import PIPageType
+
+    from afsdk_wrapper.core import PageType
+
     for mode in RetrievalMode.__dict__.values():
         if isinstance(mode, RetrievalMode):
             expected = getattr(AFRetrievalMode, pascal(mode.value))
             assert convert.to_af_retrieval_mode(mode) is expected
+    for page_type in PageType.__dict__.values():
+        if isinstance(page_type, PageType):
+            expected_page = getattr(PIPageType, pascal(page_type.value))
+            assert convert.to_af_page_type(page_type) is expected_page
+
+
+def test_net_time_span() -> None:
+    from System import TimeSpan
+
+    span = convert.to_net_time_span(timedelta(seconds=90, milliseconds=500))
+    assert isinstance(span, TimeSpan)
+    assert span.TotalSeconds == 90.5
 
 
 def test_unknown_point_type_value_is_invalid_argument() -> None:

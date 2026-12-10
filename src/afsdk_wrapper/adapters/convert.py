@@ -15,9 +15,9 @@ from OSIsoft.AF.Data import (
     AFSummaryTypes,
     AFTimestampCalculation,
 )
-from OSIsoft.AF.PI import PIPoint, PIPointType
+from OSIsoft.AF.PI import PIPageType, PIPoint, PIPointType
 from OSIsoft.AF.Time import AFTime, AFTimeRange, AFTimeSpan
-from System import Convert, String
+from System import Convert, String, TimeSpan
 from System import Exception as NetException
 from System.Collections.Generic import List
 
@@ -31,6 +31,7 @@ from afsdk_wrapper.core import (
     DigitalState,
     ElementInfo,
     InvalidArgumentError,
+    PageType,
     PIValue,
     PIValueData,
     PointColumns,
@@ -46,6 +47,7 @@ from afsdk_wrapper.core import (
     calculation_basis_af_value,
     datetime_from_utc_seconds,
     interval_seconds,
+    page_type_af_value,
     pi_value_from_parts,
     pi_values_from_parts,
     point_columns_from_parts,
@@ -98,6 +100,16 @@ def to_af_time_span(interval: IntervalInput) -> AFTimeSpan:
     return AFTimeSpan(0, 0, 0, 0.0, 0.0, interval_seconds(interval), 0.0)
 
 
+def to_net_time_span(duration: timedelta) -> TimeSpan:
+    """timedelta を .NET の System.TimeSpan にする。"""
+    try:
+        seconds = interval_seconds(duration)
+    except OverflowError as error:
+        raise InvalidArgumentError(str(error)) from error
+    with translate_errors():
+        return TimeSpan.FromSeconds(seconds)
+
+
 def to_string_list(items: Iterable[str]) -> List[String]:
     """IEnumerable<String> / IList<String> の引数に渡す .NET の List<String>。"""
     result = List[String]()
@@ -141,6 +153,10 @@ def to_af_boundary_type(boundary: BoundaryType) -> AFBoundaryType:
 
 def to_af_retrieval_mode(mode: RetrievalMode) -> AFRetrievalMode:
     return AFRetrievalMode(retrieval_mode_af_value(mode))
+
+
+def to_af_page_type(page_type: PageType) -> PIPageType:
+    return PIPageType(page_type_af_value(page_type))
 
 
 def to_datetime(time: AFTime) -> datetime:
