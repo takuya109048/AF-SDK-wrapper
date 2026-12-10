@@ -62,3 +62,12 @@ AF SDK に依存しない、ラッパーのデータ型と純粋関数。Rust �
 - 純粋な Rust 実装を [crates/afsdk-core/](../../../crates/afsdk-core/README.md) に置き、[crates/afsdk-python/](../../../crates/afsdk-python/README.md)（内部拡張モジュール `afsdk_wrapper._rust`）経由で Python から呼び出す
 - `quality_from_status` と `order_results` は `afsdk_wrapper._rust` 経由で `afsdk-core` の実装に委譲し、公開データ型・例外のインターフェースは変えない
 - `tests/fixtures/core/` の言語非依存 JSON データで、Python 公開 API（`afsdk_wrapper.core`）と純粋 Rust クレート（`afsdk-core`）の両方が同じ仕様を満たすことを検証する
+
+## 今後の要件（大規模データ取得）
+
+大規模データ取得の全体設計と段階計画は [docs/large-data-retrieval-design.md](../../../docs/large-data-retrieval-design.md) を参照。.NET に触れない純粋処理は Rust 優先の原則に従い、以下を core（`afsdk-core` + `afsdk-python`）へ段階的に追加する（未実装）。
+
+- **`PIPageType` などの AF SDK 列挙値対応**: 既存の列挙対応関数と同様に、リファレンス記載の数値を Rust に持つ
+- **時間窓分割計画**: 指定した時間範囲とチャンク幅・向きから連続した部分時間範囲の列を計算する純粋関数
+- **カーソルページングの境界重複除去・進行判定**: `maxCount` 指定の継続取得で、前回チャンク末尾のタイムスタンプと一致するイベント件数を数えて次チャンク先頭の重複を厳密にスキップし、全件同一タイムスタンプで進行できない場合はエラーを返す純粋関数
+- **列指向チャンク結合と複数タグ一括パック（CSR）デコード**: 複数チャンクの `PointColumns` を 1 本の連続配列へ高速結合する関数、および C# ブリッジから 1 回の境界往復で渡される複数タグ結合バッファ（`offsets` + 列バッファ群）の検証・構築関数

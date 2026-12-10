@@ -3,9 +3,9 @@
 次のセッションの開始時に貼り付ける引き継ぎメッセージ。仕様・方針の正は各 README と docs/ の文書であり、本ファイルは作業の再開に必要な要点と経緯をまとめたもの（内容が食い違う場合は README・docs/ の文書に従う）。
 
 ```text
-AGENTS.md（または CLAUDE.md）、README.md、CONTRIBUTING.md、docs/usage.md、docs/api.md、docs/data-types.md、src/afsdk_wrapper/core/README.md（特に「純粋関数」と「Rust 移行」）、crates/afsdk-core/README.md、crates/afsdk-python/README.md、src/afsdk_wrapper/adapters/README.md、fakes/afsdk/README.md、tests/fixtures/README.md を読んでから作業を再開してください。
+AGENTS.md（または CLAUDE.md）、README.md、CONTRIBUTING.md、docs/usage.md、docs/api.md、docs/data-types.md、docs/large-data-retrieval-design.md、src/afsdk_wrapper/core/README.md（特に「純粋関数」と「Rust 移行」）、crates/afsdk-core/README.md、crates/afsdk-python/README.md、src/afsdk_wrapper/adapters/README.md、fakes/afsdk/README.md、tests/fixtures/README.md を読んでから作業を再開してください。
 
-## 現在の状態（main は #72 まで）
+## 現在の状態（main は #73 まで）
 - 疑似 AF SDK（fakes/afsdk）: PI Data Archive（タグ検索・記録値・内挿値・サマリー・一括取得・filterExpression）と AF の階層（要素・属性・属性の現在値）。.NET の System 名前空間の疑似を含む。範囲は #35 の時点から変わっていない
 - core（Python 公開 API。実装はすべて Rust）:
   - データ型（列挙型、StatusFlags、DigitalState、PIValue、PointValue(s)、PointColumns、PointSummaries、PointError、ElementInfo、AttributeInfo、AttributeValue など）は PyO3 のクラス（#40〜#42、#65）
@@ -21,6 +21,7 @@ AGENTS.md（または CLAUDE.md）、README.md、CONTRIBUTING.md、docs/usage.md
 - C# ブリッジ実装・統合（#66、#68、#69）: 本物 AF SDK の .NET 境界往復を O(1) に減らすオプション C# ブリッジ DLL の設計書 `docs/csharp-bridge-design.md`、C# 5 互換実装 `bridge/AfsdkWrapper.Bridge/`（`ColumnExtractor.cs`・`.csproj`・`csc.exe` 用 `build.ps1`・公式リファレンス準拠スタブでの C# 単体テスト `tests/run_tests.ps1`。10 万件の C# 抽出は 1.59 ms、DLL サイズ 6 KB）、および `adapters/bridge.py` による透過統合とフォールバックを追加。v0.5.0 でリリースした
 - 文書とリリースの同梱物（#71）: docs/usage.md に列指向の取得（recorded_values_columns / interpolated_values_columns）・C# ブリッジ DLL の導入・実機での計測の節と zip の中身の表を追加。Release ワークフローは .github/release-files.txt に書いた文書・C# ブリッジのソース（bridge/AfsdkWrapper.Bridge/）・計測スクリプトを、リポジトリと同じフォルダー構成で zip に入れる（v0.5.0 の最初の zip は wheel・README.md・usage.md・リリースノートだけで、build.ps1 などが入っていなかった）
 - 文書の構成の見直し（#72）: 利用者向けの文書を docs/ に話題ごとのファイルで置く（usage.md・api.md〔adapters の README から公開 API・例外を移した〕・data-types.md〔core の README からデータ型を移した〕・csharp-bridge-design.md）。各ディレクトリの README は開発者向け（設計・実装方針）にし、索引を CONTRIBUTING.md に置いた（トップの README からは移した）。zip には利用者向けの文書・C# ブリッジ・計測スクリプトだけを入れ、README だけのフォルダーと開発者向けの文書へのリンクをなくした
+- 大規模データ取得の要件・設計（#73）: 莫大なデータ点数（数千万〜数十億点）を効率・安全に取得するための要件・5 層アーキテクチャ・段階的実装計画（Step 1〜4）を `docs/large-data-retrieval-design.md`（開発者向け、zip 同梱外）にまとめ、`CONTRIBUTING.md`・各ディレクトリ README（`adapters`・`core`・`crates/afsdk-core`・`fakes/afsdk`）・`docs/csharp-bridge-design.md` に反映した（未実装）
 - リリース: v0.1.0（2026-12-08、#37）、v0.2.0（2026-12-09、#49。Rust 移行）、v0.3.0（2026-12-09、#54。#52 の高速化）、v0.3.1（2026-12-09、#56 の高速化）、v0.3.2（2026-12-09、#60・#61 の高速化）、v0.4.0（2026-12-10、#64・#65・#66 の列指向 API・実機計測ツール・C# ブリッジ設計）、v0.5.0（2026-12-10、#70。#68・#69 のオプション C# ブリッジ DLL 実装・adapters 透過統合・ベンチマーク拡張）をリリース済み。いずれも Release ワークフロー（#37、#38）で作成し、zip に wheel（_rust.pyd を含む）・README.md・RELEASE_NOTES.md・usage.md を入れている（#71 以降のリリースは .github/release-files.txt の文書なども入る。v0.5.0 の zip は #71 の後に添付し直した）。main のバージョンは 0.5.0
 - テスト: Python 598 件・Rust 33 件。tests/fixtures/core/ の JSON（quality_from_status、order_results、utc_timestamp、af_enum_values、validation、point_columns）を Python と Rust の両方で検証する
 
@@ -50,13 +51,16 @@ AGENTS.md（または CLAUDE.md）、README.md、CONTRIBUTING.md、docs/usage.md
 - リリースの zip に入れる文書・ファイルは .github/release-files.txt に一覧し、リポジトリと同じフォルダー構成で入れる（文書の間の相対リンクを zip の中で開けるようにするため）。同梱する文書のリンク先が zip にない場合と、README だけのフォルダーを入れた場合は tests/docs/test_release_package.py が失敗する（#71、#72）
 - 文書は集約せず分散する。トップの README は概要と利用者向けの文書へのリンク、利用者向けの文書は docs/ の話題ごとのファイル、開発者向けの設計・方針は各ディレクトリの README（索引は CONTRIBUTING.md）。zip に入る文書は開発者向けの文書や GitHub の URL にリンクしない（リリースノートはタグの絶対 URL のまま）（#72。CLAUDE.md・AGENTS.md の「開発の進め方（README 駆動）」）
 - C# ブリッジはビルド済みの DLL を配布せず、ソースを zip に入れて利用者が実機でビルドする（OSIsoft.AFSDK.dll がない CI ではビルドできないため。docs/csharp-bridge-design.md の「配布」）（#71）
+- 大規模データ取得の方針（#73。詳細は `docs/large-data-retrieval-design.md`）: 外部依存ゼロと Rust 優先を維持し、遅延ストリーミングによる定数メモリ化、`PIPagingConfiguration`（`EventCount` / `TagCount`・`OperationTimeoutOverride`・呼び出しごとの生成と `OperationCanceledException` 時の `Error` 抽出）、`PIPoint` 事前解決、`ArcMaxCollect` 回避の時間窓 / `maxCount` チャンク分割（境界重複除去・結合は Rust）、有界並列 I/O＋複数タグ CSR 一括パック（オプション C# ブリッジ側）、点数削減 API（`PlotValues`）を Step 1〜4 で段階的に導入する
 
 ## 次の作業の候補（未決定。ユーザーに確認する）
 0. v0.5.0 の Release に、#72 の構成の zip を添付し直す（Release ワークフローを attach_to_existing=true で実行。ユーザーの指示が必要）。または次のリリースで新しい zip を作る
-1. 本物の AF SDK 環境（Windows + `pythonnet`）で `bridge/AfsdkWrapper.Bridge/build.ps1` をビルドし、`AFSDK_BRIDGE_DLL` を指定して `scripts/benchmark_afsdk.py --mode real` で実測・出力等価性検証を行う（`docs/csharp-bridge-design.md` §5 の確認項目）
-2. AF の属性の時系列データ（AFAttribute.Data）や複数属性の一括取得（AFAttributeList）に対応する
-3. core に新しい計算処理（時系列の前処理・集計など）を Rust で追加する（どの計算かの要件はユーザーの指定が必要）
-4. 本物の AF SDK で動かすときの注意点（暫定仕様に依存しない使い方、確認できていない挙動の一覧）を利用者向けにまとめる
+1. 大規模データ取得 Step 1: `scripts/benchmark_afsdk.py` の拡張（複数タグ・`PIPageType.EventCount`・.NET 配列 Buffer Protocol 計測）と `adapters/bridge.py` の `_as_buffer` 安全化、および本物環境での実測（`docs/csharp-bridge-design.md` §5・`docs/large-data-retrieval-design.md` §5/§7）
+2. 大規模データ取得 Step 2: 疑似 AF SDK の拡張（`PIPagingConfiguration` / `ArcMaxCollect` 模擬）→ core（Rust の時間窓分割・カーソル境界重複除去・`PointColumns` チャンク結合・`PIPageType`）→ adapters（ストリーミング API・チャンク分割・`PIPoint` 事前解決）
+3. 大規模データ取得 Step 3〜4: C# ブリッジのコピー削減・複数タグ CSR 一括パック・有界並列取得、`PlotValues` 対応と Parquet 書き出しガイド
+4. AF の属性の時系列データ（AFAttribute.Data）や複数属性の一括取得（AFAttributeList）に対応する
+5. core に新しい計算処理（時系列の前処理・集計など）を Rust で追加する（どの計算かの要件はユーザーの指定が必要）
+6. 本物の AF SDK で動かすときの注意点（暫定仕様に依存しない使い方、確認できていない挙動の一覧）を利用者向けにまとめる
 
 ## 注意点
 - 作業の PR とリリースの準備の PR には docs/handoff.md の更新も含める（ハンドオーバーだけの PR は作らない。CLAUDE.md の「セッションの引き継ぎ」）

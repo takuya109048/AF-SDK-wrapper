@@ -138,6 +138,15 @@
 - `AFTimeIntervalDefinition` を引数に取るオーバーロード、`FilteredSummaries`
 - 複数 PI Server にまたがる一括取得
 
+## 今後の拡張予定（大規模データ取得）
+
+大規模データ取得機能（[docs/large-data-retrieval-design.md](../../docs/large-data-retrieval-design.md)）の仕様テストに向けて、以下を疑似 AF SDK へ段階的に追加する（未実装）。
+
+- `PIPagingConfiguration`: `PageType`・`PageSize`（正の整数検査）・`OperationTimeoutOverride`・`Error` の再現と、エラー時の `OperationCanceledException` 送出の模擬
+- `ArcMaxCollect` 上限の模擬: 疑似 PI Server の設定で 1 回の取得イベント上限（例: `arc_max_collect`）を注入できるようにし、超過時に `PIException`（`[-11091]` 相当。一括取得では対象タグにエラーを包んだ Bad 値）を返す
+- `PIPoint.PlotValues` / `PIPointList.PlotValues`: 区間数指定（`intervals <= 0` は `ArgumentOutOfRangeException`）で区間ごとに最大 5 点（先頭・末尾・最大・最小・例外点最大 1 件）を返す挙動の再現
+- 一括取得の遅延評価テスト補助: 消費側が全件実体化せずに先頭から順次受け取れることを検証できるイテレーター挙動の確認手段
+
 ## 時刻文字列（AFTime / AFTimeRange / AFTimeSpan）
 
 リファレンス（[AFTime.Parse](https://docs.aveva.com/bundle/af-sdk/page/html/M_OSIsoft_AF_Time_AFTime_Parse.htm)）の構文のうち、以下のサブセットに対応する。範囲外の文字列は明示的にエラーにする。

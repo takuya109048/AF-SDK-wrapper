@@ -30,6 +30,7 @@ AF-SDK-wrapper の開発に参加するための索引。概要と利用者向�
 | adapters | AF SDK との連携方針、公開 API の実装、変換関数、pythonnet の挙動の前提 | [src/afsdk_wrapper/adapters/README.md](src/afsdk_wrapper/adapters/README.md) |
 | 疑似 AF SDK | 再現範囲、リファレンスとの対応、未確定の事項 | [fakes/afsdk/README.md](fakes/afsdk/README.md) |
 | テストデータ | 言語非依存の入出力データ形式 | [tests/fixtures/README.md](tests/fixtures/README.md) |
+| 大規模データ取得設計 | 莫大なデータ点数を効率取得するための要件・5 層設計・段階的実装計画 | [docs/large-data-retrieval-design.md](docs/large-data-retrieval-design.md) |
 | 引き継ぎ | セッション間の作業引き継ぎメッセージ（現在の状態・次の作業の候補） | [docs/handoff.md](docs/handoff.md) |
 | リリースノート | 各バージョンのリリースノート | [docs/releases/](docs/releases/) |
 
