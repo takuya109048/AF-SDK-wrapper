@@ -1,15 +1,12 @@
-# Release ワークフロー（.github/workflows/release.yml）が zip に入れる文書とファイル。
+# Release ワークフロー（.github/workflows/release.yml）が zip に入れる利用者向けの文書とファイル。
 # wheel とリリースノート（RELEASE_NOTES.md）に加えて、ここに書いたパスをリポジトリと同じフォルダー構成で入れる。
-# 1 行に 1 つ、リポジトリのルートからの相対パス（フォルダーは中身ごと入れる）。tests/docs/test_release_package.py が検査する。
+# 1 行に 1 つ、リポジトリのルートからの相対パス（フォルダーは中身ごと入れる）。
+# ここに書いた文書のリンク先は、すべてここに書いたものでなければならない（tests/docs/test_release_package.py が検査する）。
 README.md
 docs/usage.md
+docs/api.md
+docs/data-types.md
 docs/csharp-bridge-design.md
-src/afsdk_wrapper/adapters/README.md
-src/afsdk_wrapper/core/README.md
-fakes/afsdk/README.md
-crates/afsdk-core/README.md
-crates/afsdk-python/README.md
-tests/fixtures/README.md
 bridge/AfsdkWrapper.Bridge
 scripts/README.md
 scripts/benchmark_afsdk.py

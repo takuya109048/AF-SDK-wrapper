@@ -1,6 +1,6 @@
 """ラッパーのデータ型（AF SDK に依存しない不変の値オブジェクト）。
 
-すべて Rust（afsdk_wrapper._rust）の PyO3 クラスを公開する（core/README.md の「データ型」）。
+すべて Rust（afsdk_wrapper._rust）の PyO3 クラスを公開する（docs/data-types.md）。
 """
 
 from afsdk_wrapper._rust import (

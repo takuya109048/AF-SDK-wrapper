@@ -1,4 +1,4 @@
-"""adapters の例外。core の AfsdkWrapperError を継承する（adapters/README.md の「例外」）。"""
+"""adapters の例外。core の AfsdkWrapperError を継承する（docs/api.md の「例外」）。"""
 
 from afsdk_wrapper.core.errors import AfsdkWrapperError, InvalidArgumentError
 

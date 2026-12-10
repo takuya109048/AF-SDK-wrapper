@@ -1,6 +1,6 @@
 """純粋なドメインロジック（I/O・外部依存禁止、Rust 移植対象）。
 
-仕様は core/README.md を参照。
+データ型の仕様は docs/data-types.md、純粋関数と実装方針は core/README.md を参照。
 """
 
 from afsdk_wrapper.core.conversion import (
