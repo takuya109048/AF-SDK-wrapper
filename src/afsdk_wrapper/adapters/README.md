@@ -30,7 +30,7 @@ AF SDK を呼び出し、結果を [core](../core/README.md) のデータ型に�
 | 変換 | 内容 |
 | --- | --- |
 | `AFValue` → `PIValue` | adapters は `Timestamp.UtcSeconds`（本物・疑似とも `float`）、`Value`（`AFEnumerationValue` は `DigitalState` に変換）、`Status` のビット値を取り出し、core の `pi_value_from_parts` / `pi_values_from_parts` / `point_values_from_parts`（Rust）で `PIValue`・`PointValues` を作る（時刻はマイクロ秒に丸める）。`DateTime` を介さないのは、pythonnet 3 では .NET の `DateTime` が Python の `datetime` に自動変換されないため。値の数だけ .NET を呼び出すため、`Timestamp` などのプロパティの参照は 1 値につき 1 回にし、連続して同じ `Status` オブジェクト（`is` で同一）が返る場合は `Convert.ToInt32` の再呼び出しを省く |
-| `AFValues` → `PointColumns` | `convert.to_point_columns` は、オプションの C# ブリッジ DLL が読み込まれていれば `ColumnExtractor.ExtractColumns` を 1 回呼んで `core.point_columns_from_buffers`（Rust）で組み立てる。未導入時は `Timestamp.UtcSeconds`・数値（非数値は `None` として `DigitalState` 生成を省く）・`Status` のビット値を取り出し、core の `point_columns_from_parts`（Rust）で列指向の `PointColumns` を作る |
+| `AFValues` → `PointColumns` | `convert.to_point_columns` は、オプションの C# ブリッジ DLL が読み込まれていれば `ColumnExtractor.ExtractColumns` を 1 回呼び、返却された 4 本の配列を直接 `core.point_columns_from_buffers`（`PyObject_GetBuffer(PyBUF_SIMPLE)`）へ渡して組み立てる（`isinstance(..., Buffer)` に依存せず、Buffer Protocol 非対応で `TypeError` が起きた場合のみ `bytes()` へ変換して再試行する）。未導入時は `Timestamp.UtcSeconds`・数値（非数値は `None` として `DigitalState` 生成を省く）・`Status` のビット値を取り出し、core の `point_columns_from_parts`（Rust）で列指向の `PointColumns` を作る |
 | エラーを包んだ `AFValue` / `AFValues` → `PointError` | 一括取得で `Status=Bad` かつ `Value` が例外の `AFValue`（またはその 1 件だけの `AFValues`）を `PointError(kind=DATA_ERROR)` にする |
 | `PIPoint` → `PointInfo` | `Name`, `PointType`, `Step`。`PointType` は `System.Convert.ToInt32` で取り出した値を core の `point_type_from_af_value`（Rust）で変換する |
 | core の列挙型 ↔ AF SDK の列挙型 | 値の対応は core（Rust）の `*_af_value` / `*_from_af_value` で求め、AF SDK の列挙型は値から列挙型のコンストラクター（`AFBoundaryType(値)` など）で作る。`SummaryType` の集合は `summary_types_af_value` で `AFSummaryTypes` のフラグの値に合成する。サマリーの結果のキー（`AFSummaryTypes`）は `summary_type_from_af_value` で `SummaryType` にする |
@@ -65,9 +65,9 @@ AF SDK を呼び出し、結果を [core](../core/README.md) のデータ型に�
 
 ## 今後の要件（大規模データ取得）
 
-莫大なデータ点数を OOM・`ArcMaxCollect` 上限・タイムアウトを避けて取得するための要件と全体設計は [docs/large-data-retrieval-design.md](../../../docs/large-data-retrieval-design.md) を参照。adapters 層では以下を段階的に追加する（未実装）。
+莫大なデータ点数を OOM・`ArcMaxCollect` 上限・タイムアウトを避けて取得するための要件と全体設計は [docs/large-data-retrieval-design.md](../../../docs/large-data-retrieval-design.md) を参照。adapters 層では以下を段階的に追加する（未実装。`bridge.py` の `PyObject_GetBuffer` 直接受け渡し安全化は実装済み）。
 
 - **ページング設定の柔軟化と安全なエラー処理**: `PIPageType.EventCount` / `TagCount`・`page_size`・`OperationTimeoutOverride` の指定に対応する。`PIPagingConfiguration` は呼び出しごとに生成し、`OperationCanceledException` 捕捉時は `config.Error` を取り出してドメイン例外へ変換する
 - **遅延ストリーミング API**: `PIPointList` が返す `IEnumerable<AFValues>` を全件メモリに溜め込まず、チャンク／タグ単位で逐次返すイテレータ API（`iter_recorded_values_columns` 等）を追加する
 - **`ArcMaxCollect` 回避のチャンク分割と `PIPoint` 再利用**: 時間窓分割および `maxCount` カーソルページングに対応する（境界の重複除去・進行判定・結合は core〔Rust〕に委譲）。繰り返し呼び出しで `PIPoint.FindPIPoints` を再実行しないよう、事前解決ハンドル（または明示キャッシュ）を提供する
-- **点数削減 API とブリッジ連携の高度化**: 可視化向けの `PlotValues` に対応する。`bridge.py` では `isinstance(..., Buffer)` に頼らず `point_columns_from_buffers` の `PyObject_GetBuffer` を直接試す形に安全化し、将来は C# ブリッジ側の有界並列取得・複数タグ CSR 一括パック・コピー削減と連携する
+- **点数削減 API とブリッジ連携の高度化**: 可視化向けの `PlotValues` に対応する。将来は C# ブリッジ側の有界並列取得・複数タグ CSR 一括パック・コピー削減と連携する
