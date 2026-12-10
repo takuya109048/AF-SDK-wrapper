@@ -32,7 +32,7 @@ AF SDK (.NET) ── C# 1パス JIT ループ（AfsdkWrapper.Bridge.dll）
 
 ## 2. バイナリ契約（メモリレイアウト）
 
-C# ブリッジが返す 4 本の連続バイト配列は、Rust の `crates/afsdk-core/src/columns.rs`（[afsdk-core の README](../crates/afsdk-core/README.md)）および `afsdk_wrapper.core.point_columns_from_buffers`（[core の README](../src/afsdk_wrapper/core/README.md)）の仕様と完全に一致させる（すべてリトルエンディアン）。
+C# ブリッジが返す 4 本の連続バイト配列は、Rust の `crates/afsdk-core/src/columns.rs` および `afsdk_wrapper.core.point_columns_from_buffers` の仕様（列の意味は [データ型](data-types.md) の `PointColumns`）と完全に一致させる（すべてリトルエンディアン）。
 
 | 列 | C# 出力プロパティ | バイト長 | 要素型 | エンコード規則 |
 | --- | --- | --- | --- | --- |

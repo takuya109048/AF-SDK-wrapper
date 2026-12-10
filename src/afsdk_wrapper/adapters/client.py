@@ -1,4 +1,4 @@
-"""公開 API: PIClient（adapters/README.md の「公開 API」）。
+"""公開 API: PIClient（docs/api.md の「PIClient」）。
 
 import 時に OSIsoft.AF を読み込むため、本番では先に load_afsdk() を呼ぶ。
 """

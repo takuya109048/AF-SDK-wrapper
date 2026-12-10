@@ -1,7 +1,7 @@
 """リリースの zip に入れるファイルの一覧（.github/release-files.txt）を検査する。
 
-zip には一覧のパスをリポジトリと同じフォルダー構成で入れるため、同梱する文書の間の相対リンクは
-展開したフォルダーの中で開ける。リンク先が zip に入っていない文書の追加・移動に気づけるようにする。
+zip には一覧のパスをリポジトリと同じフォルダー構成で入れる。zip の中で開けないリンクを残さないよう、
+同梱する文書のリンク先がすべて zip に入ることと、README だけのフォルダーを入れないことを確かめる。
 """
 
 import re
@@ -10,16 +10,6 @@ from pathlib import Path, PurePosixPath
 ROOT = Path(__file__).resolve().parents[2]
 MANIFEST = ROOT / ".github" / "release-files.txt"
 WORKFLOW = ROOT / ".github" / "workflows" / "release.yml"
-
-# zip に入れない開発者向けのファイル（トップの README などがリンクする）
-REPOSITORY_ONLY = (
-    "AGENTS.md",
-    "CLAUDE.md",
-    ".github",
-    "docs/handoff.md",
-    "docs/releases",
-    "src/afsdk_wrapper/_rust.pyi",
-)
 _LINK = re.compile(r"\]\(([^)\s]+)\)")
 
 
@@ -41,6 +31,17 @@ def packaged_files() -> set[str]:
     return files
 
 
+def packaged_directories(files: set[str]) -> set[str]:
+    parents = (parent for file in files for parent in PurePosixPath(file).parents)
+    return {str(parent) for parent in parents if str(parent) != "."}
+
+
+def children(directory: str, files: set[str]) -> set[str]:
+    """フォルダーの直下にあるファイルとフォルダー。"""
+    entries = files | packaged_directories(files)
+    return {entry for entry in entries if str(PurePosixPath(entry).parent) == directory}
+
+
 def relative_link_targets(document: str) -> list[str]:
     """文書のリンクのうち、URL・ページ内のアンカーを除いた相対パスをリポジトリのルートからのパスで返す。"""
     text = (ROOT / document).read_text(encoding="utf-8")
@@ -49,10 +50,10 @@ def relative_link_targets(document: str) -> list[str]:
         target = link.split("#", 1)[0]
         if not target or "://" in target:
             continue
-        joined = PurePosixPath(document).parent / target
         parts: list[str] = []
-        for part in joined.parts:
+        for part in (PurePosixPath(document).parent / target).parts:
             if part == "..":
+                assert parts, f"{document} -> {link}"
                 parts.pop()
             elif part != ".":
                 parts.append(part)
@@ -78,20 +79,27 @@ def test_user_documents_are_packaged() -> None:
     for required in (
         "README.md",
         "docs/usage.md",
+        "docs/api.md",
+        "docs/data-types.md",
         "docs/csharp-bridge-design.md",
         "bridge/AfsdkWrapper.Bridge/README.md",
         "bridge/AfsdkWrapper.Bridge/ColumnExtractor.cs",
         "bridge/AfsdkWrapper.Bridge/build.ps1",
+        "scripts/README.md",
         "scripts/benchmark_afsdk.py",
     ):
         assert required in files, required
 
 
+def test_no_readme_only_folders() -> None:
+    files = packaged_files()
+    for directory in packaged_directories(files):
+        assert children(directory, files) != {f"{directory}/README.md"}, directory
+
+
 def test_links_in_packaged_documents_resolve_in_package() -> None:
     files = packaged_files()
-    directories = {str(PurePosixPath(path).parent) for path in files}
+    directories = packaged_directories(files)
     for document in sorted(path for path in files if path.endswith(".md")):
         for target in relative_link_targets(document):
-            if any(target == path or target.startswith(f"{path}/") for path in REPOSITORY_ONLY):
-                continue
             assert target in files or target in directories, f"{document} -> {target}"

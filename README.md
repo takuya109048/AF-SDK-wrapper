@@ -20,39 +20,25 @@ AF SDK (.NET) ── pythonnet ── adapters/（Python：接続・データ取
 ```
 
 - `core/` は AF SDK の型に依存せず、独自のデータ型のみを扱う
-- 開発・テスト時は adapters の接続先を疑似 AF SDK に差し替える
+- 開発・テスト時は adapters の接続先を疑似 AF SDK に差し替える（リポジトリの `fakes/afsdk/`）
 
-## パッケージ構成
+## 動作環境
 
-| パス | 内容 |
-| --- | --- |
-| `src/afsdk_wrapper/core/` | データ型・純粋な処理の Python の窓口（Rust 実装を公開する） |
-| `crates/afsdk-core/` | データ型・純粋な処理の Rust 実装 |
-| `crates/afsdk-python/` | `afsdk-core` の PyO3 / maturin バインディング（`afsdk_wrapper._rust`） |
-| `src/afsdk_wrapper/adapters/` | AF SDK（.NET）との連携（.NET に触れる処理だけを置く I/O 層） |
-| `fakes/afsdk/` | 疑似 AF SDK（開発・テスト用） |
-| `tests/` | 仕様テスト、`tests/fixtures/` に言語非依存のテストデータ |
-
-- import 名: `afsdk_wrapper`（配布名: `afsdk-wrapper`）
-- Python 3.12 以上（ソースからのビルドには Rust ツールチェーンが必要）
+- Windows と AF SDK（PI AF Client）、Python 3.12 以上
+- import 名: `afsdk_wrapper`（配布名: `afsdk-wrapper`）。[GitHub Releases](https://github.com/takuya109048/AF-SDK-wrapper/releases) の zip に入っている Windows（x64）用の wheel をインストールする（ソースからのビルドには Rust ツールチェーンが必要）
 
 ## ドキュメント
 
-要件・設計方針の詳細は、関係するディレクトリの `README.md` に記載する。本 README には概要とリンクのみを記載する。
+利用者向けの文書は `docs/` に話題ごとに分けて置く。本 README には概要とリンクのみを記載する。以下の文書はリリースの zip にも同じフォルダー構成で入っている。
 
 | 対象 | 内容 | ドキュメント |
 | --- | --- | --- |
 | 使い方 | インストール（リリースの zip の中身）、接続、値・サマリーの取得、一括取得の結果とエラーの扱い、列指向の取得、C# ブリッジ DLL の導入、実機での計測（例は疑似 AF SDK で実行して検証） | [docs/usage.md](docs/usage.md) |
-| core | データ型・純粋関数の仕様、Rust 移行方針 | [src/afsdk_wrapper/core/README.md](src/afsdk_wrapper/core/README.md) |
-| core（Rust） | Rust クレート `afsdk-core` の構成・型対応・検証コマンド | [crates/afsdk-core/README.md](crates/afsdk-core/README.md) |
-| PyO3 バインディング | `afsdk-python` の構成・内部 API・ビルド方法 | [crates/afsdk-python/README.md](crates/afsdk-python/README.md) |
-| adapters | AF SDK との連携方針、公開 API（`PIClient`）、例外 | [src/afsdk_wrapper/adapters/README.md](src/afsdk_wrapper/adapters/README.md) |
-| 疑似 AF SDK | 再現範囲、リファレンスとの対応 | [fakes/afsdk/README.md](fakes/afsdk/README.md) |
-| テストデータ | 言語非依存の入出力データ形式 | [tests/fixtures/README.md](tests/fixtures/README.md) |
-| 実機計測スクリプト | 本物・疑似 AF SDK でのボトルネック内訳計測ツールと手順 | [scripts/README.md](scripts/README.md) |
+| 公開 API | AF SDK の読み込み、`PIClient`・`AFClient` のメソッド、時刻と間隔の指定、例外 | [docs/api.md](docs/api.md) |
+| データ型 | `PIValue`・`PointValues`・`PointColumns` などの戻り値のデータ型 | [docs/data-types.md](docs/data-types.md) |
 | C# ブリッジ設計 | 本物 AF SDK の .NET 境界往復を O(1) 化するオプション C# ブリッジ DLL の設計 | [docs/csharp-bridge-design.md](docs/csharp-bridge-design.md) |
-| C# ブリッジ実装 | オプション C# ブリッジ DLL（`AfsdkWrapper.Bridge`）のソース・ビルド・ローカル検証手順 | [bridge/AfsdkWrapper.Bridge/README.md](bridge/AfsdkWrapper.Bridge/README.md) |
-| 引き継ぎ | セッション間の作業引き継ぎメッセージ（現在の状態・次の作業の候補） | [docs/handoff.md](docs/handoff.md) |
+| C# ブリッジのビルド | オプション C# ブリッジ DLL（`AfsdkWrapper.Bridge`）のソース・ビルド・ローカル検証手順 | [bridge/AfsdkWrapper.Bridge/README.md](bridge/AfsdkWrapper.Bridge/README.md) |
+| 実機計測スクリプト | 本物・疑似 AF SDK でのボトルネック内訳計測ツールと手順 | [scripts/README.md](scripts/README.md) |
 
 ## リファレンス
 
@@ -60,7 +46,4 @@ AF SDK (.NET) ── pythonnet ── adapters/（Python：接続・データ取
 
 ## 開発者向け
 
-開発ルール（コマンド、コーディング規約、テスト方針、Git 運用）は [AGENTS.md](AGENTS.md) / [CLAUDE.md](CLAUDE.md) を参照。
-
-- CI: GitHub Actions（[.github/workflows/ci.yml](.github/workflows/ci.yml)）が、PR と `main` への push で Python（3.12 / 3.13: maturin ビルド・`pytest`・`ruff check`・`ruff format --check`・`mypy`）および Rust（`cargo test`・`cargo clippy`・`cargo fmt --check`）を実行する。疑似 AF SDK で検証するため、Linux のみで実行する
-- リリース: [.github/workflows/release.yml](.github/workflows/release.yml) を `main` で手動実行（Actions の「Release」→「Run workflow」）すると、Windows（x64）用の wheel をビルドし、配布に必要なもの（wheel、リリースノート、[.github/release-files.txt](.github/release-files.txt) に書いた利用者向けの文書・C# ブリッジのソース・計測スクリプト）だけを `afsdk-wrapper-vX.Y.Z-win_amd64.zip` にまとめ、`pyproject.toml` のバージョン `vX.Y.Z` のタグと GitHub Release を作成して添付する（`attach_to_existing` を有効にすると、作成済みの Release に zip を添付し直す）。本文は事前に [docs/releases/](docs/releases/) に `vX.Y.Z.md` として PR で追加しておく（同じタグがある場合・本文がない場合は失敗する）
+開発に参加する場合は、リポジトリの `CONTRIBUTING.md`（開発者向けの文書の索引、CI、リリースの手順）と `AGENTS.md` / `CLAUDE.md`（開発ルール）を参照。これらと各ディレクトリの `README.md`（設計・実装方針）はリリースの zip には入れない。

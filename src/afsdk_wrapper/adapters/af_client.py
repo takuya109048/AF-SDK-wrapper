@@ -1,4 +1,4 @@
-"""公開 API: AFClient（adapters/README.md の「公開 API: AFClient」）。
+"""公開 API: AFClient（docs/api.md の「AFClient」）。
 
 import 時に OSIsoft.AF を読み込むため、本番では先に load_afsdk() を呼ぶ。
 """

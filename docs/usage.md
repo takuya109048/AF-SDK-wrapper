@@ -1,8 +1,8 @@
 # 使い方ガイド
 
-`afsdk-wrapper` で PI Data Archive のデータを読み取る手順を、例を使って説明する。メソッドの引数・戻り値・例外の一覧（仕様）は [adapters の README](../src/afsdk_wrapper/adapters/README.md)、データ型は [core の README](../src/afsdk_wrapper/core/README.md) を参照。
+`afsdk-wrapper` で PI Data Archive のデータを読み取る手順を、例を使って説明する。メソッドの引数・戻り値・例外の一覧（仕様）は [公開 API](api.md)、データ型は [データ型](data-types.md) を参照。
 
-本ガイドの Python の例は、「本番環境のみ」と書いたものを除いて、上から順に [疑似 AF SDK](../fakes/afsdk/README.md) で実行され、直後の出力例と一致することをテスト（`tests/docs/test_usage_guide.py`）で確認している。
+本ガイドの Python の例は、「本番環境のみ」と書いたものを除いて、上から順にリポジトリの疑似 AF SDK（`fakes/afsdk/`）で実行され、直後の出力例と一致することをテスト（`tests/docs/test_usage_guide.py`）で確認している。
 
 ## 必要なもの
 
@@ -14,16 +14,14 @@
 
 PyPI には公開していない。[GitHub Releases](https://github.com/takuya109048/AF-SDK-wrapper/releases) の `afsdk-wrapper-vX.Y.Z-win_amd64.zip` を展開し、wheel を仮想環境にインストールする。`afsdk` の extras で pythonnet が入る（wheel は Python 3.12 以上で共通）。
 
-zip には次のものが入っている。文書はリポジトリと同じフォルダー構成で入れているため、文書の間のリンクは展開したフォルダーの中で開ける（開発者向けの文書へのリンクはリポジトリを参照）。
+zip には次のものが入っている。フォルダー構成はリポジトリと同じで、文書の間のリンクは展開したフォルダーの中で開ける。開発者向けの文書（設計・実装方針、疑似 AF SDK、テストデータなど）は zip に入れない（リポジトリの `CONTRIBUTING.md` から辿る）。
 
 | パス | 内容 |
 | --- | --- |
 | `afsdk_wrapper-X.Y.Z-cp312-abi3-win_amd64.whl` | ライブラリ本体（Rust の拡張モジュールを含む） |
 | `README.md`・`RELEASE_NOTES.md` | 概要とリリースノート |
 | `docs/usage.md` | 本ガイド |
-| `src/afsdk_wrapper/adapters/README.md`・`src/afsdk_wrapper/core/README.md` | 公開 API・データ型の仕様 |
-| `fakes/afsdk/README.md` | 疑似 AF SDK の再現範囲と、文書で確認できなかった挙動（未確定の事項） |
-| `crates/*/README.md`・`tests/fixtures/README.md` | Rust 実装・テストデータの仕様 |
+| `docs/api.md`・`docs/data-types.md` | 公開 API（`PIClient`・`AFClient`・例外）とデータ型の仕様 |
 | `bridge/AfsdkWrapper.Bridge/` | オプションの C# ブリッジ DLL のソースとビルドスクリプト（[C# ブリッジ DLL で高速化する](#c-ブリッジ-dll-で高速化する任意)） |
 | `docs/csharp-bridge-design.md` | C# ブリッジの設計書 |
 | `scripts/benchmark_afsdk.py`・`scripts/README.md` | 本物の AF SDK での処理時間の内訳を計測するスクリプト（[本物の AF SDK で処理時間を計測する](#本物の-af-sdk-で処理時間を計測する)） |
@@ -203,7 +201,7 @@ for value in open_only.values:
 ```
 
 - 式の構文の誤りは、1 つのタグ名の呼び出しでは `PointDataError`、一括取得では `PointError` になる
-- 疑似 AF SDK が評価できる式の範囲は [疑似 AF SDK の README の「フィルター式」](../fakes/afsdk/README.md#フィルター式filterexpression) を参照（本物の AF SDK は Performance Equation のすべての構文を受け付ける）
+- 疑似 AF SDK が評価できる式の範囲は、リポジトリの `fakes/afsdk/README.md` の「フィルター式」を参照（本物の AF SDK は Performance Equation のすべての構文を受け付ける）
 
 ## サマリー
 
@@ -282,7 +280,7 @@ q d B
 ```
 
 - `timestamps_us` は UTC の 1970-01-01 からのマイクロ秒（`int64`）、`values` は数値（`float64`）。デジタルステートや文字列などの数値でない値は `NaN` になり、その値自体は持たない（必要な場合は `recorded_values` を使う）
-- `qualities` は `COLUMN_QUALITY_BAD`（0）/ `COLUMN_QUALITY_QUESTIONABLE`（1）/ `COLUMN_QUALITY_GOOD`（2）、`flags` は `COLUMN_FLAG_SUBSTITUTED`（1）/ `COLUMN_FLAG_ANNOTATED`（2）/ `COLUMN_FLAG_NUMERIC`（4、数値を持つ）のビット和。詳細は [core の README](../src/afsdk_wrapper/core/README.md) を参照
+- `qualities` は `COLUMN_QUALITY_BAD`（0）/ `COLUMN_QUALITY_QUESTIONABLE`（1）/ `COLUMN_QUALITY_GOOD`（2）、`flags` は `COLUMN_FLAG_SUBSTITUTED`（1）/ `COLUMN_FLAG_ANNOTATED`（2）/ `COLUMN_FLAG_NUMERIC`（4、数値を持つ）のビット和。詳細は [データ型](data-types.md) の `PointColumns` を参照
 - タグ名の列を渡した場合は、ほかの一括取得と同じく要求した順の結果を返し、PI Point 単位の失敗は `PointError` になる
 
 ```python
@@ -431,4 +429,4 @@ PointNotFoundError: Plant.Missing
 PointDataError: archive is offline
 ```
 
-例外の一覧と送出される条件は [adapters の README の「例外」](../src/afsdk_wrapper/adapters/README.md#例外) を参照。
+例外の一覧と送出される条件は [公開 API の「例外」](api.md#例外) を参照。
