@@ -14,25 +14,27 @@ AF SDK を呼び出し、結果を [core](../core/README.md) のデータ型に�
 利用者向けの仕様（`load_afsdk()`、`AFSDK_ASSEMBLY_DIR`、C# ブリッジ DLL の `AFSDK_BRIDGE_DLL` / `load_bridge` / `is_bridge_loaded`、import の順序）は [docs/api.md](../../../docs/api.md) の「AF SDK の読み込み」。
 
 - 開発・テスト: `load_afsdk()` は呼ばず、疑似 AF SDK を import パスに追加する（pytest は `pyproject.toml` の設定で追加済み）
-- C# ブリッジ DLL の読み込みと抽出関数の保持は `bridge.py`。疑似 AF SDK には C# ブリッジを要求しない（テストでは `set_column_extractor` で抽出関数を差し替える）
+- C# ブリッジ DLL の読み込みと抽出・バッチ・並列関数の保持は `bridge.py`。疑似 AF SDK には C# ブリッジを要求しない（テストでは `set_column_extractor`・`set_batch_stream_opener`・`set_parallel_fetcher` で差し替える）
 
 ## 公開 API の実装
 
 公開 API の仕様（メソッド・引数・戻り値・例外）は [docs/api.md](../../../docs/api.md)。実装では次の処理を core（Rust）に任せる。
 
 - 一括取得の結果を要求した順に並べる: `order_results`、`ResolvedPoints` の欠損タグ検出: `order_result_indices`
-- `page_size`・`count`・`intervals`・`chunk_max_count` の検査: `check_positive`
+- `page_size`・`count`・`intervals`・`chunk_max_count`・`max_concurrency` の検査: `check_positive`（`max_concurrency` はさらに上限 `64` を検査）
 - 時間窓分割・カーソル境界重複除去・チャンクスライス／結合: `plan_time_windows`・`advance_chunk_cursor`・`slice_point_columns`・`concat_point_columns`
+- 複数タグ CSR 結合バッファの検証・デコード: `point_columns_batch_from_buffers`
 - `AFClient` のパスの検査と分割: `parse_element_path` / `parse_attribute_path` / `parse_asset_path`
 - `PIPagingConfiguration` は呼び出しごとに新しく生成し、`PageType`・`page_size`・`operation_timeout`（`OperationTimeoutOverride`）を設定する
-- .NET の例外は本物・疑似とも `System` 名前空間から import して捕捉する。AF SDK・.NET の例外は境界（`net_errors.translate_errors`）で `AfsdkWrapperError` の派生（`errors.py`）に変換する。一括取得で `OperationCanceledException` を捕捉したときは `paging_config.Error`（`AggregateException` の場合は `InnerExceptions` を平坦化）を取り出して `PointDataError` / `InvalidArgumentError` に変換する
+- .NET の例外は本物・疑似とも `System` 名前空間から import して捕捉する。AF SDK・.NET の例外は境界（`net_errors.translate_errors`）で `AfsdkWrapperError` の派生（`errors.py`）に変換する。一括取得で `OperationCanceledException` を捕捉したときは `paging_config.Error` を取り出し、また直接送出された `AggregateException` も `InnerExceptions` を平坦化して `PointDataError` / `InvalidArgumentError` に変換する
 
 ## 変換関数
 
 | 変換 | 内容 |
 | --- | --- |
 | `AFValue` → `PIValue` | adapters は `Timestamp.UtcSeconds`（本物・疑似とも `float`）、`Value`（`AFEnumerationValue` は `DigitalState` に変換）、`Status` のビット値を取り出し、core の `pi_value_from_parts` / `pi_values_from_parts` / `point_values_from_parts`（Rust）で `PIValue`・`PointValues` を作る（時刻はマイクロ秒に丸める）。`DateTime` を介さないのは、pythonnet 3 では .NET の `DateTime` が Python の `datetime` に自動変換されないため。値の数だけ .NET を呼び出すため、`Timestamp` などのプロパティの参照は 1 値につき 1 回にし、連続して同じ `Status` オブジェクト（`is` で同一）が返る場合は `Convert.ToInt32` の再呼び出しを省く |
-| `AFValues` → `PointColumns` | `convert.to_point_columns` は、オプションの C# ブリッジ DLL が読み込まれていれば `ColumnExtractor.ExtractColumns` を 1 回呼び、返却された 4 本の配列を直接 `core.point_columns_from_buffers`（`PyObject_GetBuffer(PyBUF_SIMPLE)`）へ渡して組み立てる（`isinstance(..., Buffer)` に依存せず、Buffer Protocol 非対応で `TypeError` が起きた場合のみ `bytes()` へ変換して再試行する）。未導入時は `Timestamp.UtcSeconds`・数値（非数値は `None` として `DigitalState` 生成を省く）・`Status` のビット値を取り出し、core の `point_columns_from_parts`（Rust）で列指向の `PointColumns` を作る |
+| `AFValues` → `PointColumns` | `convert.to_point_columns` は、オプションの C# ブリッジ DLL が読み込まれていれば `ColumnExtractor.ExtractColumns` を 1 回呼び、返却された 4 本の配列を直接 `core.point_columns_from_buffers`（`PyObject_GetBuffer(PyBUF_SIMPLE)`）へ渡して組み立てる。Buffer Protocol 非対応で `TypeError` が起きた場合は、結果オブジェクトに `CopyTo` があれば `ctypes` 経由で Python `bytearray` へ `Marshal.Copy` 一括転送し、なければ `bytes()` へ変換して再試行する。未導入時は Python ループから `core.point_columns_from_parts`（Rust）で組み立てる |
+| 複数タグストリーム → `PointColumns` / `PointError`（CSR 一括・有界並列） | 一括列指向取得では、`ColumnExtractor.OpenBatchStream` が有効なら `BatchColumnReader` 経由で CSR 結合バッチを受け取り `core.point_columns_batch_from_buffers`（Rust）で一括デコードする（Buffer Protocol → `CopyTo` → `bytes()` の 3 段経路）。さらに `max_concurrency > 1` かつ `ParallelBatchFetcher` が有効なら `List[AFTimeRange]` を渡して .NET 側有界並列＋有界キューパイプラインで時間窓順に取得する（未導入時は直列経路へ透過フォールバック） |
 | エラーを包んだ `AFValue` / `AFValues` → `PointError` | 一括取得で `Status=Bad` かつ `Value` が例外の `AFValue`（またはその 1 件だけの `AFValues`）を `PointError(kind=DATA_ERROR)` にする |
 | `PIPoint` → `PointInfo` | `Name`, `PointType`, `Step`。`PointType` は `System.Convert.ToInt32` で取り出した値を core の `point_type_from_af_value`（Rust）で変換する |
 | core の列挙型 ↔ AF SDK の列挙型 | 値の対応は core（Rust）の `*_af_value` / `*_from_af_value` で求め、AF SDK の列挙型は値から列挙型のコンストラクター（`AFBoundaryType(値)`・`PIPageType(値)` など）で作る。`SummaryType` の集合は `summary_types_af_value` で `AFSummaryTypes` のフラグの値に合成する。サマリーの結果のキー（`AFSummaryTypes`）は `summary_type_from_af_value` で `SummaryType` にする |
@@ -53,11 +55,11 @@ AF SDK を呼び出し、結果を [core](../core/README.md) のデータ型に�
 | 列挙型を値から `AFSummaryTypes(ビット値)`・`AFBoundaryType(値)`・`PIPageType(値)` のようにコンストラクターで作る | CHANGELOG 3.0.0（use enum members or enum constructor） |
 | 静的メソッド（`System.Convert.ToInt32`・`System.TimeSpan.FromSeconds`）を呼ぶ | python.rst（Static methods may be called ... through the class） |
 | インデクサー（`PIServers()[name]`、`AFElements[path]` など）を `[]` で呼ぶ | python.rst（Using Indexers: one can call the indexer using standard Python indexing syntax） |
-| .NET の例外（`PIException`・`OperationCanceledException` 等）を `except` で捕捉する | python.rst（Managed exceptions can be raised and caught in the same way as ordinary Python exceptions） |
+| .NET の例外（`PIException`・`OperationCanceledException`・`AggregateException` 等）を `except` で捕捉する | python.rst（Managed exceptions can be raised and caught in the same way as ordinary Python exceptions） |
 
 | 使わない挙動（文書で確認できない） | 代わりの方法 |
 | --- | --- |
-| Python の `list` を `IList<T>` / `IEnumerable<T>` の引数に渡す | `convert.to_string_list` / `convert.to_af_time_list` で `List[String]` / `List[AFTime]` を作る。`PIPointList` は空で作って `Add` で 1 件ずつ追加する |
+| Python の `list` を `IList<T>` / `IEnumerable<T>` の引数に渡す | `convert.to_string_list` / `convert.to_af_time_list` / `convert.to_af_time_range_list` で `List[String]` / `List[AFTime]` / `List[AFTimeRange]` を作る。`PIPointList` は空で作って `Add` で 1 件ずつ追加する |
 | Python の `timedelta` を `System.TimeSpan` の引数・プロパティへ直接渡す | `convert.to_net_time_span`（`System.TimeSpan.FromSeconds`）で `System.TimeSpan` を明示的に作り、`PIPagingConfiguration` の 2 引数コンストラクター後にプロパティへ設定する |
 | `int()` で列挙型の値を取り出す（3.0.0 で暗黙の変換は廃止） | `convert.enum_value`（`System.Convert.ToInt32(Object)`） |
 | 列挙型のフラグを `\|` で合成する | `int` のビット和を求め、`AFSummaryTypes(ビット値)` で作る |
@@ -68,8 +70,6 @@ AF SDK を呼び出し、結果を [core](../core/README.md) のデータ型に�
 
 - 一括取得でエラーを包んだ値の判定および `AggregateException` の判定は、`isinstance(..., System.Exception)` / `isinstance(..., System.AggregateException)` で調べる。.NET のオブジェクトに対する `isinstance` は文書に明記されていないが、例外を `except`（Python の例外の型の判定）で捕捉できることからの推論として採用する
 
-## 今後の要件（大規模データ取得）
+## 大規模データ取得への対応状況
 
-莫大なデータ点数を OOM・`ArcMaxCollect` 上限・タイムアウトを避けて取得するための要件と全体設計は [docs/large-data-retrieval-design.md](../../../docs/large-data-retrieval-design.md) を参照。Step 1〜2・Step 4 の項目（`bridge.py` の `PyObject_GetBuffer` 直接受け渡し安全化、`PIPagingConfiguration` 柔軟化と呼び出しごとの生成・`OperationCanceledException` 時の `Error` 抽出、`ResolvedPoints` 事前解決ハンドル、遅延ストリーミング API、時間窓 / `chunk_max_count` 自動チャンク分割、`PlotValues` 対応）は実装済み。残りの未実装項目は以下のとおり。
-
-- **C# ブリッジ連携の高度化（Step 3）**: C# ブリッジ側の有界並列取得・複数タグ CSR 一括パック・コピー削減と連携する
+莫大なデータ点数を OOM・`ArcMaxCollect` 上限・タイムアウトを避けて取得するための要件と全体設計は [docs/large-data-retrieval-design.md](../../../docs/large-data-retrieval-design.md) を参照。Step 1〜4 の項目（`bridge.py` の `PyObject_GetBuffer` / `CopyTo` 安全化、`PIPagingConfiguration` 柔軟化と呼び出しごとの生成・`OperationCanceledException` / `AggregateException` の `Error` 抽出、`ResolvedPoints` 事前解決ハンドル、遅延ストリーミング API、時間窓 / `chunk_max_count` 自動チャンク分割、`PlotValues` 対応、および C# ブリッジの CSR 複数タグ一括抽出・`max_concurrency` 有界並列取得パイプライン連携）はすべて実装済み。

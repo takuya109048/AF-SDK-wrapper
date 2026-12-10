@@ -24,6 +24,7 @@ from typing import Literal, cast
 
 _UNSET = object()
 _MIN_PROBE_SAMPLES = 1024
+_MAX_CONCURRENCY = 64
 
 
 @dataclass(frozen=True)
@@ -44,6 +45,7 @@ class BulkBenchmarkReport:
     page_type: Literal["tag", "event"]
     page_size: int
     timings: dict[str, TimingStats]
+    max_concurrency: int = 1
 
 
 @dataclass(frozen=True)
@@ -74,6 +76,7 @@ class BufferProbeReport:
     typed_arrays_direct_from_buffers_ok: bool
     typed_arrays_direct_from_buffers_ms: TimingStats | None
     typed_arrays_error: str | None = None
+    copy_to_from_buffers_ms: TimingStats | None = None
 
 
 @dataclass(frozen=True)
@@ -93,6 +96,7 @@ class BenchmarkConfig:
     page_type: Literal["tag", "event"] = "tag"
     page_size: int = 1000
     probe_buffers: bool = False
+    max_concurrency: int = 1
 
 
 @dataclass(frozen=True)
@@ -362,6 +366,25 @@ def _run_buffer_probe(
     except (TypeError, BufferError, ValueError) as exc:
         typed_error = f"{type(exc).__name__}: {exc}"
 
+    copy_to_ms: TimingStats | None = None
+    if bridge_packed is not None:
+        copy_to_fn = getattr(bridge_packed, "CopyTo", None)
+        if callable(copy_to_fn):
+            from afsdk_wrapper.adapters import bridge
+
+            packed_proto = cast(bridge.ColumnPackResultProtocol, bridge_packed)
+            typed_copy_to = cast(Callable[[int, int, int, int], object], copy_to_fn)
+            try:
+                bridge._copy_single_via_copy_to(point_name, packed_proto, typed_copy_to)  # noqa: SLF001
+                copy_to_ms = _measure(
+                    lambda: bridge._copy_single_via_copy_to(  # noqa: SLF001
+                        point_name, packed_proto, typed_copy_to
+                    ),
+                    repeat,
+                )
+            except (TypeError, BufferError, ValueError, OSError):
+                copy_to_ms = None
+
     return BufferProbeReport(
         source=source,
         sample_count=sample_count,
@@ -371,6 +394,7 @@ def _run_buffer_probe(
         typed_arrays_direct_from_buffers_ok=typed_ok,
         typed_arrays_direct_from_buffers_ms=typed_ms,
         typed_arrays_error=typed_error,
+        copy_to_from_buffers_ms=copy_to_ms,
     )
 
 
@@ -382,6 +406,8 @@ def run_benchmark(config: BenchmarkConfig) -> BenchmarkReport:
         raise ValueError("max_count must not be negative")
     if config.page_size <= 0:
         raise ValueError("page_size must be positive")
+    if config.max_concurrency <= 0 or config.max_concurrency > _MAX_CONCURRENCY:
+        raise ValueError(f"max_concurrency must be between 1 and {_MAX_CONCURRENCY}")
     if config.mode == "fake" and config.fake_count <= 0:
         raise ValueError("fake_count must be positive")
     if config.mode == "fake" and config.fake_tags <= 0:
@@ -408,9 +434,10 @@ def run_benchmark(config: BenchmarkConfig) -> BenchmarkReport:
 
     from afsdk_wrapper.adapters import bridge, convert
     from afsdk_wrapper.adapters.client import PIClient
-    from afsdk_wrapper.core import PIValueData, point_values_from_parts
+    from afsdk_wrapper.core import PageType, PIValueData, point_values_from_parts
 
-    client = PIClient.connect(server_arg, page_size=config.page_size)
+    client_page_type = PageType.EVENT_COUNT if config.page_type == "event" else PageType.TAG_COUNT
+    client = PIClient.connect(server_arg, page_size=config.page_size, page_type=client_page_type)
     time_range = convert.to_af_time_range(start, end)
     found = list(
         PIPoint.FindPIPoints(client._server, convert.to_string_list([config.tag]), None)  # noqa: SLF001
@@ -602,7 +629,11 @@ def run_benchmark(config: BenchmarkConfig) -> BenchmarkReport:
             ),
             "client_bulk_recorded_values_columns_ms": _measure(
                 lambda: client.recorded_values_columns(
-                    bulk_tag_list, start, end, max_count=config.max_count
+                    bulk_tag_list,
+                    start,
+                    end,
+                    max_count=config.max_count,
+                    max_concurrency=config.max_concurrency,
                 ),
                 config.repeat,
             ),
@@ -612,6 +643,15 @@ def run_benchmark(config: BenchmarkConfig) -> BenchmarkReport:
                 lambda: [bridge_extractor(vals) for _, vals in bulk_samples],
                 config.repeat,
             )
+        if bridge.is_batch_bridge_loaded():
+            bulk_values_only = [vals for _, vals in bulk_samples]
+
+            def bulk_csr_batch() -> int:
+                stream = bridge.iter_batch_stream_results(bulk_values_only)
+                assert stream is not None
+                return len(list(stream))
+
+            bulk_timings["bulk_bridge_csr_batch_ms"] = _measure(bulk_csr_batch, config.repeat)
 
         bulk_report = BulkBenchmarkReport(
             requested_tag_count=len(bulk_tags),
@@ -620,6 +660,7 @@ def run_benchmark(config: BenchmarkConfig) -> BenchmarkReport:
             page_type=config.page_type,
             page_size=config.page_size,
             timings=bulk_timings,
+            max_concurrency=config.max_concurrency,
         )
 
     buffer_probe: BufferProbeReport | None = None
@@ -704,7 +745,8 @@ def format_report(report: BenchmarkReport) -> str:
                 (
                     f"Bulk ({bulk.resolved_tag_count}/{bulk.requested_tag_count} tags, "
                     f"Events: {bulk.total_event_count:,}, "
-                    f"PageType: {bulk.page_type}, PageSize: {bulk.page_size:,}):"
+                    f"PageType: {bulk.page_type}, PageSize: {bulk.page_size:,}, "
+                    f"Concurrency: {bulk.max_concurrency}):"
                 ),
                 f"{'Phase':<40} {'min (ms)':>10} {'median (ms)':>12}",
                 "-" * 64,
@@ -744,9 +786,12 @@ def format_report(report: BenchmarkReport) -> str:
             if probe.typed_arrays_direct_from_buffers_ms
             else "n/a"
         )
-        lines.append(
+        buf_line = (
             f"  point_columns_from_buffers: direct={direct_str} | via bytes()={bytes_buf_str}"
         )
+        if probe.copy_to_from_buffers_ms is not None:
+            buf_line += f" | via CopyTo={probe.copy_to_from_buffers_ms.min_ms:.3f} ms"
+        lines.append(buf_line)
         lines.append(
             f"  typed Int64[]/Double[] direct: ok={probe.typed_arrays_direct_from_buffers_ok} "
             f"({typed_str})"
@@ -810,6 +855,12 @@ def _parse_args(argv: Sequence[str] | None) -> tuple[BenchmarkConfig, Path | Non
         help="複数タグ一括計測のページサイズ（既定: 1000）",
     )
     parser.add_argument(
+        "--max-concurrency",
+        type=int,
+        default=1,
+        help="複数タグ一括計測の並列度上限（C# 並列ブリッジ有効時に反映。既定: 1）",
+    )
+    parser.add_argument(
         "--probe-buffers",
         action="store_true",
         help="fake モードでも Buffer Protocol 転送診断を実行する（real モードでは常に実行）",
@@ -835,6 +886,7 @@ def _parse_args(argv: Sequence[str] | None) -> tuple[BenchmarkConfig, Path | Non
         page_type=args.page_type,
         page_size=args.page_size,
         probe_buffers=args.probe_buffers,
+        max_concurrency=args.max_concurrency,
     )
     return config, args.json_out
 

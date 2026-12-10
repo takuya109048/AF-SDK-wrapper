@@ -31,7 +31,7 @@
 
 #### 複数タグ一括取得（`--tags` / `--fake-tags`）の内訳
 
-`--tags`（複数タグをカンマ区切り、または複数回指定）または `--fake-tags 2` 以上を指定すると、単一タグ計測に加えて `PIPointList.RecordedValues` による複数タグ一括取得も計測する（`bulk` セクション）。`--page-type`（`tag` = `PIPageType.TagCount` / `event` = `PIPageType.EventCount`）と `--page-size` を切り替えて比較できる。
+`--tags`（複数タグをカンマ区切り、または複数回指定）または `--fake-tags 2` 以上を指定すると、単一タグ計測に加えて `PIPointList.RecordedValues` による複数タグ一括取得も計測する（`bulk` セクション）。`--page-type`（`tag` = `PIPageType.TagCount` / `event` = `PIPageType.EventCount`）・`--page-size`・`--max-concurrency`（C# ブリッジの有界並列度、既定 `1`）を切り替えて比較できる。
 
 | 項目 | 計測対象 | 分かること |
 | --- | --- | --- |
@@ -39,7 +39,8 @@
 | `bulk_to_point_columns_python_ms` | 全タグの Python ループ列指向変換 | ブリッジなしでの全タグ変換時間 |
 | `bulk_to_point_columns_ms` | 全タグの `convert.to_point_columns(...)` | 現在の設定（ブリッジ有効時はブリッジ経路）での全タグ変換時間 |
 | `bulk_bridge_extract_columns_ms` | 全タグの `ColumnExtractor.ExtractColumns(...)` | C# ブリッジ有効時のみ出力。全タグ分の C# 抽出合計時間 |
-| `client_bulk_recorded_values_columns_ms` | `PIClient.recorded_values_columns(tags, ...)` | タグ解決・I/O・変換・並べ替えを含むエンドツーエンド時間 |
+| `bulk_bridge_csr_batch_ms` | `BatchColumnReader` + Rust `point_columns_batch_from_buffers` | C# バッチブリッジ有効時のみ出力。CSR 一括パック＋デコード合計時間 |
+| `client_bulk_recorded_values_columns_ms` | `PIClient.recorded_values_columns(tags, ..., max_concurrency=...)` | タグ解決・I/O・変換・並べ替えを含むエンドツーエンド時間 |
 
 #### Buffer Protocol / `.NET` 配列転送診断（`--mode real` または `--probe-buffers`）
 
@@ -47,7 +48,7 @@
 
 - 各配列の `isinstance(arr, collections.abc.Buffer)` の真偽と、`memoryview(arr)`（C レベル `PyObject_GetBuffer`）の成否・フォーマット・バイト長
 - `memoryview(arr)` 取得時間と `bytes(arr)` 変換時間の比較
-- `point_columns_from_buffers` へ直接渡した場合と `bytes(...)` 変換経由の比較
+- `point_columns_from_buffers` へ直接渡した場合・`CopyTo`（`Marshal.Copy`、対応ブリッジ時）・`bytes(...)` 変換経由の比較
 - `Int64[]` / `Double[]` / `Byte[]` / `Byte[]` を `Buffer.BlockCopy` なしで直接 `point_columns_from_buffers` へ渡せるか（`typed_arrays_direct_from_buffers_ok` と処理時間）
 
 ### 実行方法
@@ -60,8 +61,8 @@
 # 単一タグのボトルネック内訳＋Buffer Protocol 診断
 python scripts/benchmark_afsdk.py --mode real --server PIDA01 --tag Plant.Flow --start "*-7d" --end "*" --repeat 5 --json-out bench_real.json
 
-# 複数タグ一括取得と PIPageType.EventCount の計測
-python scripts/benchmark_afsdk.py --mode real --server PIDA01 --tags "Plant.Flow,Plant.Temp,Plant.Press" --page-type event --page-size 100000 --start "*-7d" --end "*" --repeat 5 --json-out bench_bulk_event.json
+# 複数タグ一括取得と PIPageType.EventCount・有界並列（--max-concurrency）の計測
+python scripts/benchmark_afsdk.py --mode real --server PIDA01 --tags "Plant.Flow,Plant.Temp,Plant.Press" --page-type event --page-size 100000 --max-concurrency 4 --start "*-7d" --end "*" --repeat 5 --json-out bench_bulk_event.json
 ```
 
 - `--server` を省略すると既定の PI Data Archive へ接続する

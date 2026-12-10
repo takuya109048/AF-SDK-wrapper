@@ -31,18 +31,18 @@ values = client.recorded_values(["Plant.Flow", "Plant.Valve"], "*-1d", "*")
 | `current_value(tags)` | `PIPoint` / `PIPointList` の `CurrentValue` | 下記 |
 | `recorded_value(tags, time, mode=RetrievalMode.AUTO)` | `PIPoint` / `PIPointList` の `RecordedValue` | 下記 |
 | `recorded_values(tags, start, end, boundary=BoundaryType.INSIDE, max_count=0, *, filter_expression=None, include_filtered=False)` | `PIPoint` / `PIPointList` の `RecordedValues` | 下記 |
-| `recorded_values_columns(tags, start, end, boundary=BoundaryType.INSIDE, max_count=0, *, window=None, chunk_max_count=None, filter_expression=None, include_filtered=False)` | `PIPoint` / `PIPointList` の `RecordedValues` | `PointColumns` / `tuple[ColumnsResult, ...]` |
-| `iter_recorded_values_columns(tags, start, end, boundary=BoundaryType.INSIDE, *, window=None, chunk_max_count=None, filter_expression=None, include_filtered=False, page_type=None, page_size=None, operation_timeout=None)` | `PIPoint` / `PIPointList` の `RecordedValues`（遅延反復） | `Iterator[PointColumns]` / `Iterator[ColumnsResult]` |
+| `recorded_values_columns(tags, start, end, boundary=BoundaryType.INSIDE, max_count=0, *, window=None, chunk_max_count=None, filter_expression=None, include_filtered=False, max_concurrency=1)` | `PIPoint` / `PIPointList` の `RecordedValues` | `PointColumns` / `tuple[ColumnsResult, ...]` |
+| `iter_recorded_values_columns(tags, start, end, boundary=BoundaryType.INSIDE, *, window=None, chunk_max_count=None, filter_expression=None, include_filtered=False, page_type=None, page_size=None, operation_timeout=None, max_concurrency=1)` | `PIPoint` / `PIPointList` の `RecordedValues`（遅延反復） | `Iterator[PointColumns]` / `Iterator[ColumnsResult]` |
 | `recorded_values_by_count(tags, start, count, forward=True, boundary=BoundaryType.INSIDE, *, filter_expression=None, include_filtered=False)` | `PIPoint` / `PIPointList` の `RecordedValuesByCount` | 下記 |
 | `interpolated_value(tags, time)` | `PIPoint` / `PIPointList` の `InterpolatedValue` | 下記 |
 | `interpolated_values(tags, start, end, interval, *, filter_expression=None, include_filtered=False)` | `InterpolatedValues` | 下記 |
-| `interpolated_values_columns(tags, start, end, interval, *, window=None, filter_expression=None, include_filtered=False)` | `InterpolatedValues` | `PointColumns` / `tuple[ColumnsResult, ...]` |
-| `iter_interpolated_values_columns(tags, start, end, interval, *, window=None, filter_expression=None, include_filtered=False, page_type=None, page_size=None, operation_timeout=None)` | `InterpolatedValues`（遅延反復） | `Iterator[PointColumns]` / `Iterator[ColumnsResult]` |
+| `interpolated_values_columns(tags, start, end, interval, *, window=None, filter_expression=None, include_filtered=False, max_concurrency=1)` | `InterpolatedValues` | `PointColumns` / `tuple[ColumnsResult, ...]` |
+| `iter_interpolated_values_columns(tags, start, end, interval, *, window=None, filter_expression=None, include_filtered=False, page_type=None, page_size=None, operation_timeout=None, max_concurrency=1)` | `InterpolatedValues`（遅延反復） | `Iterator[PointColumns]` / `Iterator[ColumnsResult]` |
 | `interpolated_values_by_count(tags, start, end, count, *, filter_expression=None, include_filtered=False)` | `InterpolatedValuesByCount` | 下記 |
 | `interpolated_values_at_times(tags, times, *, filter_expression=None, include_filtered=False)` | `InterpolatedValuesAtTimes` | 下記 |
 | `plot_values(tags, start, end, intervals)` | `PIPoint` / `PIPointList` の `PlotValues` | 下記 |
-| `plot_values_columns(tags, start, end, intervals)` | `PIPoint` / `PIPointList` の `PlotValues` | `PointColumns` / `tuple[ColumnsResult, ...]` |
-| `iter_plot_values_columns(tags, start, end, intervals, *, page_type=None, page_size=None, operation_timeout=None)` | `PIPoint` / `PIPointList` の `PlotValues`（遅延反復） | `Iterator[PointColumns]` / `Iterator[ColumnsResult]` |
+| `plot_values_columns(tags, start, end, intervals, *, max_concurrency=1)` | `PIPoint` / `PIPointList` の `PlotValues` | `PointColumns` / `tuple[ColumnsResult, ...]` |
+| `iter_plot_values_columns(tags, start, end, intervals, *, page_type=None, page_size=None, operation_timeout=None, max_concurrency=1)` | `PIPoint` / `PIPointList` の `PlotValues`（遅延反復） | `Iterator[PointColumns]` / `Iterator[ColumnsResult]` |
 | `summaries(tags, start, end, duration, summary_types, basis=CalculationBasis.TIME_WEIGHTED, timestamp=TimestampCalculation.AUTO)` | `Summaries` | 下記 |
 | `summary(tags, start, end, summary_types, basis=..., timestamp=...)` | `PIPoint.Summary` | 下記 |
 
@@ -65,15 +65,16 @@ values = client.recorded_values(["Plant.Flow", "Plant.Valve"], "*-1d", "*")
 
 ### 遅延ストリーミングとチャンク分割
 
-莫大なデータ点数で OOM や PI Data Archive の `ArcMaxCollect` 上限超過を避けるため、遅延イテレータ API（`iter_recorded_values_columns` / `iter_interpolated_values_columns`）と自動チャンク分割を提供する。
+莫大なデータ点数で OOM や PI Data Archive の `ArcMaxCollect` 上限超過を避けるため、遅延イテレータ API（`iter_recorded_values_columns` / `iter_interpolated_values_columns` / `iter_plot_values_columns`）と自動チャンク分割、およびオプション C# ブリッジ連携を提供する。
 
-- **遅延評価と到着順**: `iter_recorded_values_columns` / `iter_interpolated_values_columns` は、呼び出し時に引数の検査と AF SDK への要求準備を即座に行い、結果の取得と `PointColumns` 変換はイテレータの反復時に 1 チャンク（または 1 タグ）ずつ実行する。一括取得では全件をメモリに溜めないため要求順への並べ替えは行わず、AF SDK の到着順に返す。見つからなかったタグは反復の末尾で 1 タグにつき 1 回 `PointError(kind=NOT_FOUND)` として返す
+- **遅延評価と到着順**: `iter_recorded_values_columns` / `iter_interpolated_values_columns` / `iter_plot_values_columns` は、呼び出し時に引数の検査と AF SDK への要求準備を即座に行い、結果の取得と `PointColumns` 変換はイテレータの反復時に 1 チャンク（または 1 タグ）ずつ実行する。一括取得では全件をメモリに溜めないため要求順への並べ替えは行わず、AF SDK の到着順に返す。見つからなかったタグは反復の末尾で 1 タグにつき 1 回 `PointError(kind=NOT_FOUND)` として返す
 - **ページング設定の呼び出し単位上書き**: `iter_*` では `page_type`・`page_size`・`operation_timeout` を個別に上書きできる（省略時は `PIClient` の設定を使用）
 - **時間窓分割（`window: timedelta | None`）**: 期間を `window` 幅の連続区間に分割して順次取得し、窓境界で重複した同一時刻のイベントを自動で除去する（昇順・降順どちらも対応）。`window` 指定時は空チャンクを yield しない
   - `recorded_values_columns` / `iter_recorded_values_columns`: `window` または `chunk_max_count` 指定時は `boundary=BoundaryType.INSIDE` に限る（`OUTSIDE` / `INTERPOLATED` は `InvalidArgumentError`）。`recorded_values_columns` で `max_count > 0` と併用すると `InvalidArgumentError`
   - `interpolated_values_columns` / `iter_interpolated_values_columns`: 内挿グリッドのずれを防ぐため、`window` 指定時は `interval` を非ゼロの `timedelta` とし、`window` は `abs(interval)` の整数倍かつ時間の向きと一致する（正の `interval` は `start <= end`、負の `interval` は `start >= end`）ことを要求する（条件外は `InvalidArgumentError`）
 - **`maxCount` カーソルページング（`chunk_max_count: int | None`）**: `iter_recorded_values_columns` / `recorded_values_columns` で指定すると、1 回の要求上限を `chunk_max_count`（正の整数）に制限し、末尾タイムスタンプから重複なく継続取得して `ArcMaxCollect` を回避する（`window` と併用可）。一括取得で一部タグのみ上限に達した場合は、バルクストリームを最後まで読み切った後に該当タグだけ事前解決済み `PIPoint` で継続取得する。同一時刻のイベントが `chunk_max_count` 件以上連続して前進できない場合は `InvalidArgumentError`
 - **`recorded_values_columns` / `interpolated_values_columns` でのチャンク結合**: `window` または `chunk_max_count` を指定すると、内部で分割取得した各チャンクを結合し、通常呼び出しと同じ `PointColumns`（単一タグ）または要求順の `tuple[ColumnsResult, ...]`（一括取得）として返す
+- **有界並列取得と CSR 一括転送（`max_concurrency: int = 1`）**: 列指向 API では `max_concurrency`（`1..=64` の整数、範囲外は `InvalidArgumentError`）を指定できる。オプション C# ブリッジ DLL が読み込まれている場合、一括列指向取得では `BatchColumnReader` による CSR 複数タグ一括転送が透過的に有効になり、さらに `max_concurrency > 1` では .NET 側の有界並列ワーカーと有界キュー（`ParallelBatchFetcher`）でタグバケット・時間窓を並列取得する（時間窓順・境界重複除去・`chunk_max_count` カーソル継続は直列時と完全に一致する）。ブリッジ DLL 未導入または並列 API 非対応版では、直列経路へ透過的にフォールバックする
 
 ### 時刻と間隔の指定
 
@@ -113,4 +114,4 @@ values = client.recorded_values(["Plant.Flow", "Plant.Valve"], "*-1d", "*")
 | `PointDataError` | 単一のタグ名の呼び出しで PI Data Archive がエラーを返した（`PIException`）、または一括取得全体が失敗した |
 | `InvalidArgumentError` | 引数の不正（AF SDK の `ArgumentException` 系・`FormatException`、タイムゾーンのない `datetime`、チャンク分割時のカーソル進行停滞など） |
 
-- 一括取得で PI Data Archive 全体のエラー（`PIException`、または `OperationCanceledException` と `PIPagingConfiguration.Error` に格納された例外・`AggregateException`）が送出された場合も `PointDataError` にする（`Error` の内部例外がすべて `ArgumentException` / `FormatException` の場合は `InvalidArgumentError`）
+- 一括取得で PI Data Archive 全体のエラー（`PIException`、`AggregateException`、または `OperationCanceledException` と `PIPagingConfiguration.Error` に格納された例外・`AggregateException`）が送出された場合も `PointDataError` にする（内部例外がすべて `ArgumentException` / `FormatException` の場合は `InvalidArgumentError`）
