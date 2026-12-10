@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ctypes
 import importlib.util
 import json
 import struct
@@ -13,7 +14,7 @@ from types import ModuleType
 import pytest
 from OSIsoft.AF.Asset import AFValues
 
-from afsdk_wrapper.adapters.bridge import set_column_extractor
+from afsdk_wrapper.adapters.bridge import set_batch_stream_opener, set_column_extractor
 from afsdk_wrapper.core import COLUMN_FLAG_NUMERIC, COLUMN_QUALITY_GOOD
 
 SCRIPT_PATH = Path(__file__).resolve().parent.parent / "scripts" / "benchmark_afsdk.py"
@@ -306,3 +307,157 @@ def test_benchmark_script_rejects_invalid_arguments() -> None:
                 fake_tags=0,
             )
         )
+    for bad_conc in (0, 65):
+        with pytest.raises(ValueError, match="max_concurrency must be between 1 and 64"):
+            module.run_benchmark(
+                module.BenchmarkConfig(
+                    mode="fake",
+                    server=None,
+                    tag="Plant.Bench",
+                    start="*-1d",
+                    end="*",
+                    repeat=1,
+                    max_concurrency=bad_conc,
+                )
+            )
+
+
+def test_benchmark_script_reports_copy_to_csr_batch_and_max_concurrency(tmp_path: Path) -> None:
+    module = _load_script()
+
+    class _CopyToPack:
+        def __init__(self, values: AFValues) -> None:
+            self.Count = values.Count
+            self.TimestampsUsBytes = b"".join(
+                struct.pack("<q", round(item.Timestamp.UtcSeconds * 1_000_000.0))
+                for item in values
+                if item.Timestamp is not None
+            )
+            self.ValuesBytes = b"".join(struct.pack("<d", float(item.Value)) for item in values)
+            self.QualitiesBytes = bytes([COLUMN_QUALITY_GOOD]) * self.Count
+            self.FlagsBytes = bytes([COLUMN_FLAG_NUMERIC]) * self.Count
+
+        def CopyTo(self, ts_ptr: int, val_ptr: int, q_ptr: int, f_ptr: int) -> None:
+            if self.Count == 0:
+                return
+            ctypes.memmove(ts_ptr, self.TimestampsUsBytes, len(self.TimestampsUsBytes))
+            ctypes.memmove(val_ptr, self.ValuesBytes, len(self.ValuesBytes))
+            ctypes.memmove(q_ptr, self.QualitiesBytes, len(self.QualitiesBytes))
+            ctypes.memmove(f_ptr, self.FlagsBytes, len(self.FlagsBytes))
+
+    @dataclass(frozen=True)
+    class _BenchBatchPack:
+        WindowIndex: int
+        TagCount: int
+        TotalEventCount: int
+        PointNames: list[str]
+        OffsetsBytes: bytes
+        TimestampsUsBytes: bytes
+        ValuesBytes: bytes
+        QualitiesBytes: bytes
+        FlagsBytes: bytes
+        ErrorPointNames: tuple[str, ...] = ()
+        ErrorMessages: tuple[str, ...] = ()
+
+    class _BenchBatchReader:
+        def __init__(self, stream: object) -> None:
+            self._items = list(stream)  # type: ignore[call-overload]
+            self._done = False
+
+        def ReadNextBatch(self) -> _BenchBatchPack | None:
+            if self._done or not self._items:
+                return None
+            self._done = True
+            names: list[str] = []
+            offsets: list[int] = [0]
+            ts_parts: list[bytes] = []
+            val_parts: list[bytes] = []
+            q_parts: list[bytes] = []
+            f_parts: list[bytes] = []
+            total = 0
+            for item in self._items:
+                assert isinstance(item, AFValues)
+                pack = _CopyToPack(item)
+                assert item.PIPoint is not None
+                names.append(item.PIPoint.Name)
+                ts_parts.append(pack.TimestampsUsBytes)
+                val_parts.append(pack.ValuesBytes)
+                q_parts.append(pack.QualitiesBytes)
+                f_parts.append(pack.FlagsBytes)
+                total += pack.Count
+                offsets.append(total)
+            return _BenchBatchPack(
+                WindowIndex=0,
+                TagCount=len(names),
+                TotalEventCount=total,
+                PointNames=names,
+                OffsetsBytes=b"".join(struct.pack("<Q", o) for o in offsets),
+                TimestampsUsBytes=b"".join(ts_parts),
+                ValuesBytes=b"".join(val_parts),
+                QualitiesBytes=b"".join(q_parts),
+                FlagsBytes=b"".join(f_parts),
+            )
+
+        def Dispose(self) -> None:
+            return None
+
+    def extractor(values: object) -> _CopyToPack:
+        assert isinstance(values, AFValues)
+        return _CopyToPack(values)
+
+    def batch_opener(stream: object, max_tags: int, max_events: int) -> _BenchBatchReader:
+        del max_tags, max_events
+        return _BenchBatchReader(stream)
+
+    set_column_extractor(extractor)
+    set_batch_stream_opener(batch_opener)
+
+    out_file = tmp_path / "step3_bench.json"
+    exit_code = module.main(
+        [
+            "--mode",
+            "fake",
+            "--tag",
+            "Plant.Step3",
+            "--fake-tags",
+            "3",
+            "--fake-count",
+            "20",
+            "--page-type",
+            "event",
+            "--page-size",
+            "50",
+            "--max-concurrency",
+            "4",
+            "--probe-buffers",
+            "--repeat",
+            "2",
+            "--json-out",
+            str(out_file),
+        ]
+    )
+    assert exit_code == 0
+    payload = json.loads(out_file.read_text(encoding="utf-8"))
+    assert payload["bulk"]["max_concurrency"] == 4
+    assert "bulk_bridge_csr_batch_ms" in payload["bulk"]["timings"]
+    assert payload["buffer_probe"]["copy_to_from_buffers_ms"]["min_ms"] >= 0.0
+
+    config, _ = module._parse_args(
+        [
+            "--mode",
+            "fake",
+            "--fake-tags",
+            "2",
+            "--fake-count",
+            "10",
+            "--max-concurrency",
+            "4",
+            "--probe-buffers",
+            "--repeat",
+            "1",
+        ]
+    )
+    formatted = module.format_report(module.run_benchmark(config))
+    assert "Concurrency: 4" in formatted
+    assert "bulk_bridge_csr_batch_ms" in formatted
+    assert "via CopyTo=" in formatted

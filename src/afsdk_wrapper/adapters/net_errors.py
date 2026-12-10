@@ -45,6 +45,7 @@ def translate_errors(paging_config: PIPagingConfiguration | None = None) -> Iter
 
     - ArgumentException 系・FormatException → InvalidArgumentError
     - PIException → PointDataError
+    - AggregateException → InnerExceptions を平坦化して InvalidArgumentError / PointDataError
     - OperationCanceledException → paging_config.Error があれば内部例外（AggregateException を含む）
       を取り出して InvalidArgumentError / PointDataError、なければ PointDataError
     """
@@ -54,6 +55,8 @@ def translate_errors(paging_config: PIPagingConfiguration | None = None) -> Iter
         raise InvalidArgumentError(str(error)) from error
     except PIException as error:
         raise PointDataError(str(error)) from error
+    except AggregateException as error:
+        raise _translate_paging_error(error) from error
     except OperationCanceledException as error:
         paging_error = None if paging_config is None else paging_config.Error
         if paging_error is not None:

@@ -464,22 +464,44 @@ with pq.ParquetWriter("pi_export.parquet", schema, compression="zstd") as writer
 
 ## C# ブリッジ DLL で高速化する（任意）
 
-本物の AF SDK では、`AFValues` から値を 1 つずつ取り出すたびに Python と .NET の間の呼び出しが発生する。オプションの C# ブリッジ DLL（`AfsdkWrapper.Bridge.dll`）を使うと、列指向の取得（`recorded_values_columns` / `interpolated_values_columns`）で値の取り出しを .NET の中の 1 回の呼び出しにまとめる。DLL がなくても同じ結果を返す（Python のループで取り出す）ため、導入は任意。
+本物の AF SDK では、`AFValues` から値を 1 つずつ取り出すたびに Python と .NET の間の呼び出しが発生する。オプションの C# ブリッジ DLL（`AfsdkWrapper.Bridge.dll`）を使うと、列指向の取得（`recorded_values_columns` / `interpolated_values_columns` / `plot_values_columns` および `iter_*_columns`）で次の高速化が透過的に有効になる。DLL がなくても同じ結果を返す（Python のループと直列実行にフォールバックする）ため、導入は任意。
+
+- **単一・複数タグの CSR 一括転送**: 1 バッチ分の複数タグを .NET 側で CSR 結合配列へパックし、1 回の呼び出しで Rust へ渡す（Buffer Protocol 非対応の環境でも `CopyTo`〔`Marshal.Copy`〕で高速転送する）
+- **有界並列取得パイプライン（`max_concurrency`）**: `max_concurrency=4` のように並列度上限（`1..=64`）を指定すると、.NET 側の有界ワーカーと有界キューでタグバケットや時間窓を並列取得しつつ、時間窓順と境界重複除去を維持して逐次返す
 
 1. zip を展開したフォルダーで `bridge\AfsdkWrapper.Bridge\build.ps1` を実行して DLL をビルドする（.NET SDK は不要。Windows に標準で入っている .NET Framework 4.x の `csc.exe` を使う）。手順と `OSIsoft.AFSDK.dll` の場所の指定は [AfsdkWrapper.Bridge の README](../bridge/AfsdkWrapper.Bridge/README.md) を参照
 2. 環境変数 `AFSDK_BRIDGE_DLL` に DLL のパスを設定してから `load_afsdk()` を呼ぶと、DLL が読み込まれる。`load_bridge(パス)` で明示的に読み込むこともできる
 
 ```python
 # 本番環境のみ
+from datetime import timedelta
+
 from afsdk_wrapper.adapters import is_bridge_loaded, load_afsdk, load_bridge
 
 load_afsdk()  # AFSDK_BRIDGE_DLL が設定されていれば、ここで DLL を読み込む
 if not is_bridge_loaded():
     load_bridge(r"C:\afsdk-wrapper\bridge\AfsdkWrapper.Bridge\bin\Release\AfsdkWrapper.Bridge.dll")
 print(is_bridge_loaded())
+
+from afsdk_wrapper.adapters.client import PIClient
+from afsdk_wrapper.core import PageType
+
+client = PIClient.connect("PIDA01")
+resolved = client.resolve_points(["Plant.Flow", "Plant.Valve"])
+for chunk in client.iter_recorded_values_columns(
+    resolved,
+    "*-30d",
+    "*",
+    window=timedelta(days=1),
+    chunk_max_count=500_000,
+    page_type=PageType.EVENT_COUNT,
+    page_size=200_000,
+    max_concurrency=4,
+):
+    print(chunk)
 ```
 
-- DLL が見つからない、または読み込めない場合は例外にならず、`is_bridge_loaded()` が `False` のまま Python のループで取り出す
+- DLL が見つからない、または読み込めない場合は例外にならず、`is_bridge_loaded()` が `False` のまま Python のループ・直列実行で取り出す
 - 本物の AF SDK での動作と速度は未検証（[C# ブリッジの設計書](csharp-bridge-design.md) の「実機導入前の確認事項」）。導入する場合は、次の計測スクリプトで DLL の有無による処理時間を比べてから使う
 
 ## 本物の AF SDK で処理時間を計測する

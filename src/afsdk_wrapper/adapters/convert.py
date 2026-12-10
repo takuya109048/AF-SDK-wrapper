@@ -126,6 +126,14 @@ def to_af_time_list(times: Iterable[TimeInput]) -> List[AFTime]:
     return result
 
 
+def to_af_time_range_list(ranges: Iterable[AFTimeRange]) -> List[AFTimeRange]:
+    """IList<AFTimeRange> の引数に渡す .NET の List<AFTimeRange>。"""
+    result = List[AFTimeRange]()
+    for time_range in ranges:
+        result.Add(time_range)
+    return result
+
+
 def to_af_summary_types(summary_types: Iterable[SummaryType]) -> AFSummaryTypes:
     """SummaryType の集合を AFSummaryTypes のフラグにする。空集合は InvalidArgumentError。
 

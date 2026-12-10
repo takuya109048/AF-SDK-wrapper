@@ -3,7 +3,8 @@
 import 時に OSIsoft.AF を読み込むため、本番では先に load_afsdk() を呼ぶ。
 """
 
-from collections.abc import Callable, Iterable, Iterator, Sequence
+from collections.abc import Callable, Generator, Iterable, Iterator, Sequence
+from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from typing import overload
 
@@ -11,6 +12,7 @@ from OSIsoft.AF import AFListResults
 from OSIsoft.AF.Asset import AFValue, AFValues
 from OSIsoft.AF.Data import AFBoundaryType, AFSummaryTypes
 from OSIsoft.AF.PI import (
+    PIPageType,
     PIPagingConfiguration,
     PIPoint,
     PIPointList,
@@ -21,7 +23,7 @@ from OSIsoft.AF.Time import AFTimeSpan
 from System import TimeSpan
 from System.Collections.Generic import Dictionary
 
-from afsdk_wrapper.adapters import convert
+from afsdk_wrapper.adapters import bridge, convert
 from afsdk_wrapper.adapters.convert import IntervalInput, TimeInput
 from afsdk_wrapper.adapters.errors import (
     PointDataError,
@@ -87,6 +89,13 @@ def _datetime_from_us(timestamp_us: int) -> datetime:
 def _datetime_to_us(dt: datetime) -> int:
     """UTC の datetime を UNIX エポックからの整数マイクロ秒にする。"""
     return (dt - _UTC_EPOCH) // timedelta(microseconds=1)
+
+
+def _check_max_concurrency(max_concurrency: int) -> None:
+    """有界並列度 max_concurrency が 1..=MAX_CONCURRENCY の整数か検証する。"""
+    check_positive("max_concurrency", max_concurrency)
+    if max_concurrency > bridge.MAX_CONCURRENCY:
+        raise InvalidArgumentError(f"max_concurrency must be at most {bridge.MAX_CONCURRENCY}")
 
 
 def _trim_descending_past_end(columns: PointColumns, end_us: int) -> PointColumns:
@@ -397,6 +406,7 @@ class PIClient:
         chunk_max_count: int | None = ...,
         filter_expression: str | None = ...,
         include_filtered: bool = ...,
+        max_concurrency: int = ...,
     ) -> PointColumns: ...
     @overload
     def recorded_values_columns(
@@ -411,6 +421,7 @@ class PIClient:
         chunk_max_count: int | None = ...,
         filter_expression: str | None = ...,
         include_filtered: bool = ...,
+        max_concurrency: int = ...,
     ) -> tuple[ColumnsResult, ...]: ...
     def recorded_values_columns(
         self,
@@ -424,15 +435,44 @@ class PIClient:
         chunk_max_count: int | None = None,
         filter_expression: str | None = None,
         include_filtered: bool = False,
+        max_concurrency: int = 1,
     ) -> PointColumns | tuple[ColumnsResult, ...]:
         """期間内の記録値を列指向の連続配列（PointColumns）で返す。
 
         window または chunk_max_count を指定すると、分割取得と境界重複除去の後に
         Rust の concat_point_columns で結合して返す。
         """
+        _check_max_concurrency(max_concurrency)
         if window is None and chunk_max_count is None:
             time_range = convert.to_af_time_range(start, end)
             af_boundary = convert.to_af_boundary_type(boundary)
+            if (
+                not isinstance(tags, str)
+                and max_concurrency > 1
+                and bridge.is_parallel_bridge_loaded()
+            ):
+                resolved = self._ensure_resolved(tags)
+                results: list[ColumnsResult] = []
+                if resolved._found_points:
+                    af_page_type, eff_page_size, timeout_sec = self._resolve_parallel_paging()
+                    af_ranges = convert.to_af_time_range_list((time_range,))
+                    with translate_errors():
+                        parallel = bridge.iter_parallel_recorded(
+                            resolved._point_list,
+                            af_ranges,
+                            af_boundary,
+                            filter_expression,
+                            include_filtered,
+                            max_count,
+                            af_page_type,
+                            eff_page_size,
+                            timeout_sec,
+                            max_concurrency,
+                        )
+                        if parallel is not None:
+                            with closing(parallel):
+                                results = [item for _, item in parallel]
+                return order_results(resolved.requested_tags, results)
             return self._columns(
                 tags,
                 lambda point: point.RecordedValues(
@@ -458,6 +498,24 @@ class PIClient:
         )
         if isinstance(tags, str):
             point = self._find_one(tags)
+            if max_concurrency > 1 and len(windows) > 1 and bridge.is_parallel_bridge_loaded():
+                af_page_type, eff_page_size, timeout_sec = self._resolve_parallel_paging()
+                return _collect_single_columns(
+                    point.Name,
+                    _iter_single_recorded_parallel(
+                        point,
+                        windows,
+                        af_boundary,
+                        descending=descending,
+                        chunk_max_count=chunk_max_count,
+                        filter_expression=filter_expression,
+                        include_filtered=include_filtered,
+                        af_page_type=af_page_type,
+                        page_size=eff_page_size,
+                        timeout_seconds=timeout_sec,
+                        max_concurrency=max_concurrency,
+                    ),
+                )
             return _collect_single_columns(
                 point.Name,
                 _iter_single_recorded_chunked(
@@ -471,6 +529,24 @@ class PIClient:
                 ),
             )
         resolved = self._ensure_resolved(tags)
+        if max_concurrency > 1 and bridge.is_parallel_bridge_loaded():
+            af_page_type, eff_page_size, timeout_sec = self._resolve_parallel_paging()
+            return _collect_bulk_columns(
+                resolved,
+                _iter_bulk_recorded_parallel(
+                    resolved,
+                    windows,
+                    af_boundary,
+                    descending=descending,
+                    chunk_max_count=chunk_max_count,
+                    filter_expression=filter_expression,
+                    include_filtered=include_filtered,
+                    af_page_type=af_page_type,
+                    page_size=eff_page_size,
+                    timeout_seconds=timeout_sec,
+                    max_concurrency=max_concurrency,
+                ),
+            )
         return _collect_bulk_columns(
             resolved,
             _iter_bulk_recorded_chunked(
@@ -500,6 +576,7 @@ class PIClient:
         page_type: PageType | None = ...,
         page_size: int | None = ...,
         operation_timeout: timedelta | None = ...,
+        max_concurrency: int = ...,
     ) -> Iterator[PointColumns]: ...
     @overload
     def iter_recorded_values_columns(
@@ -516,6 +593,7 @@ class PIClient:
         page_type: PageType | None = ...,
         page_size: int | None = ...,
         operation_timeout: timedelta | None = ...,
+        max_concurrency: int = ...,
     ) -> Iterator[ColumnsResult]: ...
     def iter_recorded_values_columns(
         self,
@@ -531,9 +609,11 @@ class PIClient:
         page_type: PageType | None = None,
         page_size: int | None = None,
         operation_timeout: timedelta | None = None,
+        max_concurrency: int = 1,
     ) -> Iterator[PointColumns] | Iterator[ColumnsResult]:
         """期間内の記録値を列指向チャンク（PointColumns）として遅延ストリーミングで返す。"""
         # 引数とページング設定は呼び出し時に即座に検証する
+        _check_max_concurrency(max_concurrency)
         initial_paging = self._make_paging_config(
             page_type=page_type, page_size=page_size, operation_timeout=operation_timeout
         )
@@ -551,6 +631,28 @@ class PIClient:
             resolved = self._ensure_resolved(tags)
             if not resolved._found_points:
                 return iter(resolved._missing_errors)
+            if max_concurrency > 1 and bridge.is_parallel_bridge_loaded():
+                af_page_type, eff_page_size, timeout_sec = self._resolve_parallel_paging(
+                    page_type=page_type,
+                    page_size=page_size,
+                    operation_timeout=operation_timeout,
+                )
+                af_ranges = convert.to_af_time_range_list((time_range,))
+                return _iter_parallel_non_windowed(
+                    lambda: bridge.iter_parallel_recorded(
+                        resolved._point_list,
+                        af_ranges,
+                        af_boundary,
+                        filter_expression,
+                        include_filtered,
+                        0,
+                        af_page_type,
+                        eff_page_size,
+                        timeout_sec,
+                        max_concurrency,
+                    ),
+                    resolved._missing_errors,
+                )
             with translate_errors(initial_paging):
                 stream = resolved._point_list.RecordedValues(
                     time_range, af_boundary, filter_expression, include_filtered, initial_paging, 0
@@ -562,6 +664,25 @@ class PIClient:
         )
         if isinstance(tags, str):
             point = self._find_one(tags)
+            if max_concurrency > 1 and len(windows) > 1 and bridge.is_parallel_bridge_loaded():
+                af_page_type, eff_page_size, timeout_sec = self._resolve_parallel_paging(
+                    page_type=page_type,
+                    page_size=page_size,
+                    operation_timeout=operation_timeout,
+                )
+                return _iter_single_recorded_parallel(
+                    point,
+                    windows,
+                    af_boundary,
+                    descending=descending,
+                    chunk_max_count=chunk_max_count,
+                    filter_expression=filter_expression,
+                    include_filtered=include_filtered,
+                    af_page_type=af_page_type,
+                    page_size=eff_page_size,
+                    timeout_seconds=timeout_sec,
+                    max_concurrency=max_concurrency,
+                )
             return _iter_single_recorded_chunked(
                 point,
                 windows,
@@ -572,6 +693,25 @@ class PIClient:
                 include_filtered=include_filtered,
             )
         resolved = self._ensure_resolved(tags)
+        if max_concurrency > 1 and bridge.is_parallel_bridge_loaded():
+            af_page_type, eff_page_size, timeout_sec = self._resolve_parallel_paging(
+                page_type=page_type,
+                page_size=page_size,
+                operation_timeout=operation_timeout,
+            )
+            return _iter_bulk_recorded_parallel(
+                resolved,
+                windows,
+                af_boundary,
+                descending=descending,
+                chunk_max_count=chunk_max_count,
+                filter_expression=filter_expression,
+                include_filtered=include_filtered,
+                af_page_type=af_page_type,
+                page_size=eff_page_size,
+                timeout_seconds=timeout_sec,
+                max_concurrency=max_concurrency,
+            )
         return _iter_bulk_recorded_chunked(
             resolved,
             windows,
@@ -711,6 +851,7 @@ class PIClient:
         window: timedelta | None = ...,
         filter_expression: str | None = ...,
         include_filtered: bool = ...,
+        max_concurrency: int = ...,
     ) -> PointColumns: ...
     @overload
     def interpolated_values_columns(
@@ -723,6 +864,7 @@ class PIClient:
         window: timedelta | None = ...,
         filter_expression: str | None = ...,
         include_filtered: bool = ...,
+        max_concurrency: int = ...,
     ) -> tuple[ColumnsResult, ...]: ...
     def interpolated_values_columns(
         self,
@@ -734,15 +876,43 @@ class PIClient:
         window: timedelta | None = None,
         filter_expression: str | None = None,
         include_filtered: bool = False,
+        max_concurrency: int = 1,
     ) -> PointColumns | tuple[ColumnsResult, ...]:
         """期間内を一定間隔で内挿した値を列指向の連続配列（PointColumns）で返す。
 
         window を指定すると、分割取得と境界重複除去の後に Rust の concat_point_columns で
         結合して返す。
         """
+        _check_max_concurrency(max_concurrency)
         if window is None:
             time_range = convert.to_af_time_range(start, end)
             span = convert.to_af_time_span(interval)
+            if (
+                not isinstance(tags, str)
+                and max_concurrency > 1
+                and bridge.is_parallel_bridge_loaded()
+            ):
+                resolved = self._ensure_resolved(tags)
+                results: list[ColumnsResult] = []
+                if resolved._found_points:
+                    af_page_type, eff_page_size, timeout_sec = self._resolve_parallel_paging()
+                    af_ranges = convert.to_af_time_range_list((time_range,))
+                    with translate_errors():
+                        parallel = bridge.iter_parallel_interpolated(
+                            resolved._point_list,
+                            af_ranges,
+                            span,
+                            filter_expression,
+                            include_filtered,
+                            af_page_type,
+                            eff_page_size,
+                            timeout_sec,
+                            max_concurrency,
+                        )
+                        if parallel is not None:
+                            with closing(parallel):
+                                results = [item for _, item in parallel]
+                return order_results(resolved.requested_tags, results)
             return self._columns(
                 tags,
                 lambda point: point.InterpolatedValues(
@@ -755,6 +925,23 @@ class PIClient:
         windows, span, descending = _prepare_interpolated_chunks(start, end, interval, window)
         if isinstance(tags, str):
             point = self._find_one(tags)
+            if max_concurrency > 1 and len(windows) > 1 and bridge.is_parallel_bridge_loaded():
+                af_page_type, eff_page_size, timeout_sec = self._resolve_parallel_paging()
+                return _collect_single_columns(
+                    point.Name,
+                    _iter_single_interpolated_parallel(
+                        point,
+                        windows,
+                        span,
+                        descending=descending,
+                        filter_expression=filter_expression,
+                        include_filtered=include_filtered,
+                        af_page_type=af_page_type,
+                        page_size=eff_page_size,
+                        timeout_seconds=timeout_sec,
+                        max_concurrency=max_concurrency,
+                    ),
+                )
             return _collect_single_columns(
                 point.Name,
                 _iter_single_interpolated_chunked(
@@ -767,6 +954,23 @@ class PIClient:
                 ),
             )
         resolved = self._ensure_resolved(tags)
+        if max_concurrency > 1 and bridge.is_parallel_bridge_loaded():
+            af_page_type, eff_page_size, timeout_sec = self._resolve_parallel_paging()
+            return _collect_bulk_columns(
+                resolved,
+                _iter_bulk_interpolated_parallel(
+                    resolved,
+                    windows,
+                    span,
+                    descending=descending,
+                    filter_expression=filter_expression,
+                    include_filtered=include_filtered,
+                    af_page_type=af_page_type,
+                    page_size=eff_page_size,
+                    timeout_seconds=timeout_sec,
+                    max_concurrency=max_concurrency,
+                ),
+            )
         return _collect_bulk_columns(
             resolved,
             _iter_bulk_interpolated_chunked(
@@ -794,6 +998,7 @@ class PIClient:
         page_type: PageType | None = ...,
         page_size: int | None = ...,
         operation_timeout: timedelta | None = ...,
+        max_concurrency: int = ...,
     ) -> Iterator[PointColumns]: ...
     @overload
     def iter_interpolated_values_columns(
@@ -809,6 +1014,7 @@ class PIClient:
         page_type: PageType | None = ...,
         page_size: int | None = ...,
         operation_timeout: timedelta | None = ...,
+        max_concurrency: int = ...,
     ) -> Iterator[ColumnsResult]: ...
     def iter_interpolated_values_columns(
         self,
@@ -823,8 +1029,10 @@ class PIClient:
         page_type: PageType | None = None,
         page_size: int | None = None,
         operation_timeout: timedelta | None = None,
+        max_concurrency: int = 1,
     ) -> Iterator[PointColumns] | Iterator[ColumnsResult]:
         """期間内の内挿値を列指向チャンク（PointColumns）として遅延ストリーミングで返す。"""
+        _check_max_concurrency(max_concurrency)
         initial_paging = self._make_paging_config(
             page_type=page_type, page_size=page_size, operation_timeout=operation_timeout
         )
@@ -844,6 +1052,27 @@ class PIClient:
             resolved = self._ensure_resolved(tags)
             if not resolved._found_points:
                 return iter(resolved._missing_errors)
+            if max_concurrency > 1 and bridge.is_parallel_bridge_loaded():
+                af_page_type, eff_page_size, timeout_sec = self._resolve_parallel_paging(
+                    page_type=page_type,
+                    page_size=page_size,
+                    operation_timeout=operation_timeout,
+                )
+                af_ranges = convert.to_af_time_range_list((time_range,))
+                return _iter_parallel_non_windowed(
+                    lambda: bridge.iter_parallel_interpolated(
+                        resolved._point_list,
+                        af_ranges,
+                        span,
+                        filter_expression,
+                        include_filtered,
+                        af_page_type,
+                        eff_page_size,
+                        timeout_sec,
+                        max_concurrency,
+                    ),
+                    resolved._missing_errors,
+                )
             with translate_errors(initial_paging):
                 stream = resolved._point_list.InterpolatedValues(
                     time_range, span, filter_expression, include_filtered, initial_paging
@@ -853,6 +1082,24 @@ class PIClient:
         windows, span, descending = _prepare_interpolated_chunks(start, end, interval, window)
         if isinstance(tags, str):
             point = self._find_one(tags)
+            if max_concurrency > 1 and len(windows) > 1 and bridge.is_parallel_bridge_loaded():
+                af_page_type, eff_page_size, timeout_sec = self._resolve_parallel_paging(
+                    page_type=page_type,
+                    page_size=page_size,
+                    operation_timeout=operation_timeout,
+                )
+                return _iter_single_interpolated_parallel(
+                    point,
+                    windows,
+                    span,
+                    descending=descending,
+                    filter_expression=filter_expression,
+                    include_filtered=include_filtered,
+                    af_page_type=af_page_type,
+                    page_size=eff_page_size,
+                    timeout_seconds=timeout_sec,
+                    max_concurrency=max_concurrency,
+                )
             return _iter_single_interpolated_chunked(
                 point,
                 windows,
@@ -862,6 +1109,24 @@ class PIClient:
                 include_filtered=include_filtered,
             )
         resolved = self._ensure_resolved(tags)
+        if max_concurrency > 1 and bridge.is_parallel_bridge_loaded():
+            af_page_type, eff_page_size, timeout_sec = self._resolve_parallel_paging(
+                page_type=page_type,
+                page_size=page_size,
+                operation_timeout=operation_timeout,
+            )
+            return _iter_bulk_interpolated_parallel(
+                resolved,
+                windows,
+                span,
+                descending=descending,
+                filter_expression=filter_expression,
+                include_filtered=include_filtered,
+                af_page_type=af_page_type,
+                page_size=eff_page_size,
+                timeout_seconds=timeout_sec,
+                max_concurrency=max_concurrency,
+            )
         return _iter_bulk_interpolated_chunked(
             resolved,
             windows,
@@ -979,18 +1244,57 @@ class PIClient:
 
     @overload
     def plot_values_columns(
-        self, tags: str, start: TimeInput, end: TimeInput, intervals: int
+        self,
+        tags: str,
+        start: TimeInput,
+        end: TimeInput,
+        intervals: int,
+        *,
+        max_concurrency: int = ...,
     ) -> PointColumns: ...
     @overload
     def plot_values_columns(
-        self, tags: BulkTags, start: TimeInput, end: TimeInput, intervals: int
+        self,
+        tags: BulkTags,
+        start: TimeInput,
+        end: TimeInput,
+        intervals: int,
+        *,
+        max_concurrency: int = ...,
     ) -> tuple[ColumnsResult, ...]: ...
     def plot_values_columns(
-        self, tags: str | BulkTags, start: TimeInput, end: TimeInput, intervals: int
+        self,
+        tags: str | BulkTags,
+        start: TimeInput,
+        end: TimeInput,
+        intervals: int,
+        *,
+        max_concurrency: int = 1,
     ) -> PointColumns | tuple[ColumnsResult, ...]:
         """描画向けの代表点（各区間最大 5 点）を列指向の連続配列（PointColumns）で返す。"""
+        _check_max_concurrency(max_concurrency)
         check_positive("intervals", intervals)
         time_range = convert.to_af_time_range(start, end)
+        if not isinstance(tags, str) and max_concurrency > 1 and bridge.is_parallel_bridge_loaded():
+            resolved = self._ensure_resolved(tags)
+            results: list[ColumnsResult] = []
+            if resolved._found_points:
+                af_page_type, eff_page_size, timeout_sec = self._resolve_parallel_paging()
+                af_ranges = convert.to_af_time_range_list((time_range,))
+                with translate_errors():
+                    parallel = bridge.iter_parallel_plot(
+                        resolved._point_list,
+                        af_ranges,
+                        intervals,
+                        af_page_type,
+                        eff_page_size,
+                        timeout_sec,
+                        max_concurrency,
+                    )
+                    if parallel is not None:
+                        with closing(parallel):
+                            results = [item for _, item in parallel]
+            return order_results(resolved.requested_tags, results)
         return self._columns(
             tags,
             lambda point: point.PlotValues(time_range, intervals),
@@ -1008,6 +1312,7 @@ class PIClient:
         page_type: PageType | None = ...,
         page_size: int | None = ...,
         operation_timeout: timedelta | None = ...,
+        max_concurrency: int = ...,
     ) -> Iterator[PointColumns]: ...
     @overload
     def iter_plot_values_columns(
@@ -1020,6 +1325,7 @@ class PIClient:
         page_type: PageType | None = ...,
         page_size: int | None = ...,
         operation_timeout: timedelta | None = ...,
+        max_concurrency: int = ...,
     ) -> Iterator[ColumnsResult]: ...
     def iter_plot_values_columns(
         self,
@@ -1031,8 +1337,10 @@ class PIClient:
         page_type: PageType | None = None,
         page_size: int | None = None,
         operation_timeout: timedelta | None = None,
+        max_concurrency: int = 1,
     ) -> Iterator[PointColumns] | Iterator[ColumnsResult]:
         """描画向けの代表点（PointColumns）を遅延ストリーミングで返す。"""
+        _check_max_concurrency(max_concurrency)
         initial_paging = self._make_paging_config(
             page_type=page_type, page_size=page_size, operation_timeout=operation_timeout
         )
@@ -1044,6 +1352,25 @@ class PIClient:
         resolved = self._ensure_resolved(tags)
         if not resolved._found_points:
             return iter(resolved._missing_errors)
+        if max_concurrency > 1 and bridge.is_parallel_bridge_loaded():
+            af_page_type, eff_page_size, timeout_sec = self._resolve_parallel_paging(
+                page_type=page_type,
+                page_size=page_size,
+                operation_timeout=operation_timeout,
+            )
+            af_ranges = convert.to_af_time_range_list((time_range,))
+            return _iter_parallel_non_windowed(
+                lambda: bridge.iter_parallel_plot(
+                    resolved._point_list,
+                    af_ranges,
+                    intervals,
+                    af_page_type,
+                    eff_page_size,
+                    timeout_sec,
+                    max_concurrency,
+                ),
+                resolved._missing_errors,
+            )
         with translate_errors(initial_paging):
             stream = resolved._point_list.PlotValues(time_range, intervals, initial_paging)
         return _iter_bulk_columns(stream, initial_paging, resolved._missing_errors)
@@ -1172,6 +1499,26 @@ class PIClient:
             self._operation_timeout if operation_timeout is None else operation_timeout,
         )
 
+    def _resolve_parallel_paging(
+        self,
+        *,
+        page_type: PageType | None = None,
+        page_size: int | None = None,
+        operation_timeout: timedelta | None = None,
+    ) -> tuple[PIPageType, int, float]:
+        eff_page_size = self._page_size if page_size is None else page_size
+        eff_page_type = self._page_type if page_type is None else page_type
+        eff_timeout = self._operation_timeout if operation_timeout is None else operation_timeout
+        check_positive("page_size", eff_page_size)
+        af_page_type = convert.to_af_page_type(eff_page_type)
+        timeout_seconds = 0.0
+        if eff_timeout is not None:
+            timeout_span = convert.to_net_time_span(eff_timeout)
+            if timeout_span.TotalSeconds <= 0.0:
+                raise InvalidArgumentError("operation_timeout must be greater than zero")
+            timeout_seconds = timeout_span.TotalSeconds
+        return af_page_type, eff_page_size, timeout_seconds
+
     def _ensure_resolved(self, tags: BulkTags) -> ResolvedPoints:
         if isinstance(tags, ResolvedPoints):
             if tags._server is not self._server and tags._server_key != self._server_key:
@@ -1245,7 +1592,8 @@ class PIClient:
         if resolved._found_points:
             paging = self._make_paging_config()
             with translate_errors(paging):
-                results = [_bulk_columns(values) for values in bulk(resolved._point_list, paging)]
+                stream = bulk(resolved._point_list, paging)
+            results = list(_iter_stream_columns(stream, paging))
         return order_results(resolved.requested_tags, results)
 
 
@@ -1299,14 +1647,41 @@ def _iter_single_columns(point_name: str, fetch: Callable[[], AFValues]) -> Iter
         yield convert.to_point_columns(point_name, values)
 
 
+def _iter_stream_columns(
+    stream: Iterable[AFValues],
+    paging: PIPagingConfiguration,
+) -> Iterator[ColumnsResult]:
+    """AFValues ストリームを CSR バッチブリッジ優先で列指向結果へ変換する。"""
+    with translate_errors(paging):
+        batched = bridge.iter_batch_stream_results(stream)
+        if batched is not None:
+            with closing(batched):
+                yield from batched
+            return
+        for values in stream:
+            yield _bulk_columns(values)
+
+
 def _iter_bulk_columns(
     stream: Iterable[AFValues],
     paging: PIPagingConfiguration,
     missing_errors: tuple[PointError, ...],
 ) -> Iterator[ColumnsResult]:
-    with translate_errors(paging):
-        for values in stream:
-            yield _bulk_columns(values)
+    yield from _iter_stream_columns(stream, paging)
+    yield from missing_errors
+
+
+def _iter_parallel_non_windowed(
+    open_parallel: Callable[[], Generator[tuple[int, ColumnsResult], None, None] | None],
+    missing_errors: tuple[PointError, ...],
+) -> Iterator[ColumnsResult]:
+    """単一時間範囲の並列ストリームを遅延起動・消費し、末尾に欠損タグエラーを返す。"""
+    with translate_errors():
+        stream = open_parallel()
+        if stream is not None:
+            with closing(stream):
+                for _, item in stream:
+                    yield item
     yield from missing_errors
 
 
@@ -1448,6 +1823,184 @@ def _drain_point_cursor(
             return
 
 
+def _iter_single_recorded_parallel(
+    point: PIPoint,
+    windows: tuple[tuple[datetime, datetime], ...],
+    af_boundary: AFBoundaryType,
+    *,
+    descending: bool,
+    chunk_max_count: int | None,
+    filter_expression: str | None,
+    include_filtered: bool,
+    af_page_type: PIPageType,
+    page_size: int,
+    timeout_seconds: float,
+    max_concurrency: int,
+) -> Iterator[PointColumns]:
+    req_max_count = 0 if chunk_max_count is None else chunk_max_count
+    last_index = len(windows) - 1
+    af_ranges = convert.to_af_time_range_list(
+        convert.to_af_time_range(w_start, w_end) for w_start, w_end in windows
+    )
+    boundaries: dict[str, CursorBoundary] = {}
+    with translate_errors():
+        stream = bridge.iter_parallel_recorded(
+            _point_list((point,)),
+            af_ranges,
+            af_boundary,
+            filter_expression,
+            include_filtered,
+            req_max_count,
+            af_page_type,
+            page_size,
+            timeout_seconds,
+            max_concurrency,
+        )
+        if stream is None:
+            return
+        with closing(stream):
+            for w_index, result in stream:
+                if isinstance(result, PointError):
+                    raise PointDataError(result.message)
+                has_next_window = w_index < last_index
+                _, w_end = windows[w_index]
+                w_end_us = _datetime_to_us(w_end)
+                name = result.point_name
+                step = advance_chunk_cursor(
+                    result.timestamps_us,
+                    boundaries.get(name),
+                    descending=descending,
+                    max_count=chunk_max_count,
+                )
+                if step.next_boundary is not None:
+                    boundaries[name] = step.next_boundary
+                trimmed = slice_point_columns(result, step.skip_count)
+                if len(trimmed) > 0:
+                    yield trimmed
+                if (
+                    chunk_max_count is not None
+                    and step.has_more
+                    and not (
+                        has_next_window
+                        and step.next_boundary is not None
+                        and step.next_boundary.timestamp_us == w_end_us
+                    )
+                ):
+                    for item in _drain_point_cursor(
+                        point,
+                        name,
+                        w_end,
+                        w_end_us,
+                        has_next_window,
+                        af_boundary,
+                        boundaries,
+                        descending=descending,
+                        chunk_max_count=chunk_max_count,
+                        filter_expression=filter_expression,
+                        include_filtered=include_filtered,
+                    ):
+                        if isinstance(item, PointError):
+                            raise PointDataError(item.message)
+                        yield item
+
+
+def _iter_bulk_recorded_parallel(
+    resolved: ResolvedPoints,
+    windows: tuple[tuple[datetime, datetime], ...],
+    af_boundary: AFBoundaryType,
+    *,
+    descending: bool,
+    chunk_max_count: int | None,
+    filter_expression: str | None,
+    include_filtered: bool,
+    af_page_type: PIPageType,
+    page_size: int,
+    timeout_seconds: float,
+    max_concurrency: int,
+) -> Iterator[ColumnsResult]:
+    if resolved._found_points:
+        req_max_count = 0 if chunk_max_count is None else chunk_max_count
+        last_index = len(windows) - 1
+        af_ranges = convert.to_af_time_range_list(
+            convert.to_af_time_range(w_start, w_end) for w_start, w_end in windows
+        )
+        boundaries: dict[str, CursorBoundary] = {}
+        active_window: int | None = None
+        overflow_names: list[str] = []
+
+        def drain_window(w_idx: int) -> Iterator[ColumnsResult]:
+            if chunk_max_count is None or not overflow_names:
+                overflow_names.clear()
+                return
+            has_next = w_idx < last_index
+            _, end_dt = windows[w_idx]
+            end_us = _datetime_to_us(end_dt)
+            pending = list(overflow_names)
+            overflow_names.clear()
+            for tag_name in pending:
+                point = resolved._point_by_key[_ascii_lower(tag_name)]
+                yield from _drain_point_cursor(
+                    point,
+                    tag_name,
+                    end_dt,
+                    end_us,
+                    has_next,
+                    af_boundary,
+                    boundaries,
+                    descending=descending,
+                    chunk_max_count=chunk_max_count,
+                    filter_expression=filter_expression,
+                    include_filtered=include_filtered,
+                )
+
+        with translate_errors():
+            stream = bridge.iter_parallel_recorded(
+                resolved._point_list,
+                af_ranges,
+                af_boundary,
+                filter_expression,
+                include_filtered,
+                req_max_count,
+                af_page_type,
+                page_size,
+                timeout_seconds,
+                max_concurrency,
+            )
+            if stream is not None:
+                with closing(stream):
+                    for w_index, result in stream:
+                        if active_window is not None and w_index != active_window:
+                            yield from drain_window(active_window)
+                        active_window = w_index
+                        if isinstance(result, PointError):
+                            yield result
+                            continue
+                        has_next_window = w_index < last_index
+                        _, w_end = windows[w_index]
+                        w_end_us = _datetime_to_us(w_end)
+                        name = result.point_name
+                        step = advance_chunk_cursor(
+                            result.timestamps_us,
+                            boundaries.get(name),
+                            descending=descending,
+                            max_count=chunk_max_count,
+                        )
+                        if step.next_boundary is not None:
+                            boundaries[name] = step.next_boundary
+                        trimmed = slice_point_columns(result, step.skip_count)
+                        if len(trimmed) > 0:
+                            yield trimmed
+                        if step.has_more and not (
+                            has_next_window
+                            and step.next_boundary is not None
+                            and step.next_boundary.timestamp_us == w_end_us
+                        ):
+                            overflow_names.append(name)
+        if active_window is not None and overflow_names:
+            yield from drain_window(active_window)
+    yield from resolved._missing_errors
+
+
 def _iter_bulk_recorded_chunked(
     resolved: ResolvedPoints,
     windows: tuple[tuple[datetime, datetime], ...],
@@ -1478,29 +2031,28 @@ def _iter_bulk_recorded_chunked(
                     paging,
                     req_max_count,
                 )
-                for values in stream:
-                    result = _bulk_columns(values)
-                    if isinstance(result, PointError):
-                        yield result
-                        continue
-                    name = result.point_name
-                    step = advance_chunk_cursor(
-                        result.timestamps_us,
-                        boundaries.get(name),
-                        descending=descending,
-                        max_count=chunk_max_count,
-                    )
-                    if step.next_boundary is not None:
-                        boundaries[name] = step.next_boundary
-                    trimmed = slice_point_columns(result, step.skip_count)
-                    if len(trimmed) > 0:
-                        yield trimmed
-                    if step.has_more and not (
-                        has_next_window
-                        and step.next_boundary is not None
-                        and step.next_boundary.timestamp_us == w_end_us
-                    ):
-                        overflow_names.append(name)
+            for result in _iter_stream_columns(stream, paging):
+                if isinstance(result, PointError):
+                    yield result
+                    continue
+                name = result.point_name
+                step = advance_chunk_cursor(
+                    result.timestamps_us,
+                    boundaries.get(name),
+                    descending=descending,
+                    max_count=chunk_max_count,
+                )
+                if step.next_boundary is not None:
+                    boundaries[name] = step.next_boundary
+                trimmed = slice_point_columns(result, step.skip_count)
+                if len(trimmed) > 0:
+                    yield trimmed
+                if step.has_more and not (
+                    has_next_window
+                    and step.next_boundary is not None
+                    and step.next_boundary.timestamp_us == w_end_us
+                ):
+                    overflow_names.append(name)
             # バルクストリームを読み切ってから、上限到達タグだけ事前解決済み PIPoint で継続取得する
             if chunk_max_count is not None:
                 for name in overflow_names:
@@ -1548,6 +2100,104 @@ def _iter_single_interpolated_chunked(
             yield trimmed
 
 
+def _iter_single_interpolated_parallel(
+    point: PIPoint,
+    windows: tuple[tuple[datetime, datetime], ...],
+    span: AFTimeSpan,
+    *,
+    descending: bool,
+    filter_expression: str | None,
+    include_filtered: bool,
+    af_page_type: PIPageType,
+    page_size: int,
+    timeout_seconds: float,
+    max_concurrency: int,
+) -> Iterator[PointColumns]:
+    af_ranges = convert.to_af_time_range_list(
+        convert.to_af_time_range(w_start, w_end) for w_start, w_end in windows
+    )
+    boundary_state: CursorBoundary | None = None
+    with translate_errors():
+        stream = bridge.iter_parallel_interpolated(
+            _point_list((point,)),
+            af_ranges,
+            span,
+            filter_expression,
+            include_filtered,
+            af_page_type,
+            page_size,
+            timeout_seconds,
+            max_concurrency,
+        )
+        if stream is None:
+            return
+        with closing(stream):
+            for _, result in stream:
+                if isinstance(result, PointError):
+                    raise PointDataError(result.message)
+                step = advance_chunk_cursor(
+                    result.timestamps_us,
+                    boundary_state,
+                    descending=descending,
+                    max_count=None,
+                )
+                boundary_state = step.next_boundary
+                trimmed = slice_point_columns(result, step.skip_count)
+                if len(trimmed) > 0:
+                    yield trimmed
+
+
+def _iter_bulk_interpolated_parallel(
+    resolved: ResolvedPoints,
+    windows: tuple[tuple[datetime, datetime], ...],
+    span: AFTimeSpan,
+    *,
+    descending: bool,
+    filter_expression: str | None,
+    include_filtered: bool,
+    af_page_type: PIPageType,
+    page_size: int,
+    timeout_seconds: float,
+    max_concurrency: int,
+) -> Iterator[ColumnsResult]:
+    if resolved._found_points:
+        af_ranges = convert.to_af_time_range_list(
+            convert.to_af_time_range(w_start, w_end) for w_start, w_end in windows
+        )
+        boundaries: dict[str, CursorBoundary] = {}
+        with translate_errors():
+            stream = bridge.iter_parallel_interpolated(
+                resolved._point_list,
+                af_ranges,
+                span,
+                filter_expression,
+                include_filtered,
+                af_page_type,
+                page_size,
+                timeout_seconds,
+                max_concurrency,
+            )
+            if stream is not None:
+                with closing(stream):
+                    for _, result in stream:
+                        if isinstance(result, PointError):
+                            yield result
+                            continue
+                        name = result.point_name
+                        step = advance_chunk_cursor(
+                            result.timestamps_us,
+                            boundaries.get(name),
+                            descending=descending,
+                            max_count=None,
+                        )
+                        if step.next_boundary is not None:
+                            boundaries[name] = step.next_boundary
+                        trimmed = slice_point_columns(result, step.skip_count)
+                        if len(trimmed) > 0:
+                            yield trimmed
+    yield from resolved._missing_errors
+
+
 def _iter_bulk_interpolated_chunked(
     resolved: ResolvedPoints,
     windows: tuple[tuple[datetime, datetime], ...],
@@ -1567,23 +2217,22 @@ def _iter_bulk_interpolated_chunked(
                 stream = resolved._point_list.InterpolatedValues(
                     af_range, span, filter_expression, include_filtered, paging
                 )
-                for values in stream:
-                    result = _bulk_columns(values)
-                    if isinstance(result, PointError):
-                        yield result
-                        continue
-                    name = result.point_name
-                    step = advance_chunk_cursor(
-                        result.timestamps_us,
-                        boundaries.get(name),
-                        descending=descending,
-                        max_count=None,
-                    )
-                    if step.next_boundary is not None:
-                        boundaries[name] = step.next_boundary
-                    trimmed = slice_point_columns(result, step.skip_count)
-                    if len(trimmed) > 0:
-                        yield trimmed
+            for result in _iter_stream_columns(stream, paging):
+                if isinstance(result, PointError):
+                    yield result
+                    continue
+                name = result.point_name
+                step = advance_chunk_cursor(
+                    result.timestamps_us,
+                    boundaries.get(name),
+                    descending=descending,
+                    max_count=None,
+                )
+                if step.next_boundary is not None:
+                    boundaries[name] = step.next_boundary
+                trimmed = slice_point_columns(result, step.skip_count)
+                if len(trimmed) > 0:
+                    yield trimmed
     yield from resolved._missing_errors
 
 
