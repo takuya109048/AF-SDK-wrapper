@@ -40,13 +40,17 @@ values = client.recorded_values(["Plant.Flow", "Plant.Valve"], "*-1d", "*")
 | `iter_interpolated_values_columns(tags, start, end, interval, *, window=None, filter_expression=None, include_filtered=False, page_type=None, page_size=None, operation_timeout=None)` | `InterpolatedValues`（遅延反復） | `Iterator[PointColumns]` / `Iterator[ColumnsResult]` |
 | `interpolated_values_by_count(tags, start, end, count, *, filter_expression=None, include_filtered=False)` | `InterpolatedValuesByCount` | 下記 |
 | `interpolated_values_at_times(tags, times, *, filter_expression=None, include_filtered=False)` | `InterpolatedValuesAtTimes` | 下記 |
+| `plot_values(tags, start, end, intervals)` | `PIPoint` / `PIPointList` の `PlotValues` | 下記 |
+| `plot_values_columns(tags, start, end, intervals)` | `PIPoint` / `PIPointList` の `PlotValues` | `PointColumns` / `tuple[ColumnsResult, ...]` |
+| `iter_plot_values_columns(tags, start, end, intervals, *, page_type=None, page_size=None, operation_timeout=None)` | `PIPoint` / `PIPointList` の `PlotValues`（遅延反復） | `Iterator[PointColumns]` / `Iterator[ColumnsResult]` |
 | `summaries(tags, start, end, duration, summary_types, basis=CalculationBasis.TIME_WEIGHTED, timestamp=TimestampCalculation.AUTO)` | `Summaries` | 下記 |
 | `summary(tags, start, end, summary_types, basis=..., timestamp=...)` | `PIPoint.Summary` | 下記 |
 
 - `tags` にタグ名を 1 つ（`str`）渡した場合は、その PI Point の結果（`PointValue` / `PointValues` / `PointColumns` / `PointSummaries`）を返し、PI Point 単位の失敗は例外にする
 - `tags` にタグ名の列（`list[str]` / `tuple[str, ...]`）または事前解決ハンドル `ResolvedPoints` を渡した場合は、`PIPointList` で一括取得し、要求した順の `tuple[ValueResult, ...]` / `tuple[ValuesResult, ...]` / `tuple[ColumnsResult, ...]` / `tuple[SummariesResult, ...]` を返す。PI Point 単位の失敗は例外にせず `PointError` として返す
 - `summary` の一括版は、疑似 AF SDK の対象範囲に `PIPointList.Summary` がないため、PI Point ごとに `PIPoint.Summary` を呼んで同じ形に揃える（リファレンスと異なる実装）
-- 一括取得のページング設定は `PIClient.connect(..., page_size=1000, page_type=PageType.TAG_COUNT, operation_timeout=None)` で指定する（`page_size`・`page_type`・`operation_timeout` プロパティで参照可）。`page_size` と `count` は正の整数、`operation_timeout` は正の `timedelta`（範囲外は `InvalidArgumentError`）。`PIPagingConfiguration` は呼び出しごとに新しく生成し、`operation_timeout` を指定した場合は `OperationTimeoutOverride` に設定する
+- 一括取得のページング設定は `PIClient.connect(..., page_size=1000, page_type=PageType.TAG_COUNT, operation_timeout=None)` で指定する（`page_size`・`page_type`・`operation_timeout` プロパティで参照可）。`page_size`・`count`・`intervals` は正の整数、`operation_timeout` は正の `timedelta`（範囲外は `InvalidArgumentError`）。`PIPagingConfiguration` は呼び出しごとに新しく生成し、`operation_timeout` を指定した場合は `OperationTimeoutOverride` に設定する
+- `plot_values` / `plot_values_columns` / `iter_plot_values_columns` は、`start`〜`end` を `intervals` 個の区間（代表的には描画ピクセル幅）に分けて各区間から最大 5 点（先頭・末尾・最大・最小・例外点最大 1 件）を PI Data Archive 側で抽出して返す。`iter_plot_values_columns` は他の `iter_*` と同様に遅延評価・到着順で返し、見つからなかったタグは反復の末尾で 1 回ずつ `PointError(kind=NOT_FOUND)` として返す
 - `filter_expression` は AF SDK の `filterExpression`（Performance Equation の真偽の式。例: `"'Plant.Flow' > 50"`）にそのまま渡し、偽になった値を結果から除く。`include_filtered=True` なら、除いた区間の先頭に SYSTEM デジタルステート `Filtered` の Bad 値（`PIValue(value=DigitalState("Filtered", 244), quality=BAD)`）を入れる（`includeFilteredValues`）。式の解釈はラッパーでは行わない
   - 式の構文の誤りは PI Point 単位の失敗（`PIException`）として扱う: 単一のタグ名では `PointDataError`、一括取得では `PointError(kind=DATA_ERROR)`
   - 一括取得では、同じ式が各 PI Point に適用される

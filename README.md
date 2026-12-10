@@ -33,7 +33,7 @@ AF SDK (.NET) ── pythonnet ── adapters/（Python：接続・データ取
 
 | 対象 | 内容 | ドキュメント |
 | --- | --- | --- |
-| 使い方 | インストール（リリースの zip の中身）、接続、値・サマリーの取得、一括取得の結果とエラーの扱い、列指向の取得、C# ブリッジ DLL の導入、実機での計測（例は疑似 AF SDK で実行して検証） | [docs/usage.md](docs/usage.md) |
+| 使い方 | インストール（リリースの zip の中身）、接続、値・サマリーの取得、一括取得の結果とエラーの扱い、列指向・遅延ストリーミング・プロット値・Parquet 書き出しとチェックポイント再開、C# ブリッジ DLL の導入、実機での計測（例は疑似 AF SDK で実行して検証） | [docs/usage.md](docs/usage.md) |
 | 公開 API | AF SDK の読み込み、`PIClient`・`AFClient` のメソッド、時刻と間隔の指定、例外 | [docs/api.md](docs/api.md) |
 | データ型 | `PIValue`・`PointValues`・`PointColumns` などの戻り値のデータ型 | [docs/data-types.md](docs/data-types.md) |
 | C# ブリッジ設計 | 本物 AF SDK の .NET 境界往復を O(1) 化するオプション C# ブリッジ DLL の設計 | [docs/csharp-bridge-design.md](docs/csharp-bridge-design.md) |

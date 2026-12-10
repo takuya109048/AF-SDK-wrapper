@@ -958,6 +958,97 @@ class PIClient:
         )
 
     @overload
+    def plot_values(
+        self, tags: str, start: TimeInput, end: TimeInput, intervals: int
+    ) -> PointValues: ...
+    @overload
+    def plot_values(
+        self, tags: BulkTags, start: TimeInput, end: TimeInput, intervals: int
+    ) -> tuple[ValuesResult, ...]: ...
+    def plot_values(
+        self, tags: str | BulkTags, start: TimeInput, end: TimeInput, intervals: int
+    ) -> PointValues | tuple[ValuesResult, ...]:
+        """描画向けに区間ごとの代表点（各区間最大 5 点）を取得する。"""
+        check_positive("intervals", intervals)
+        time_range = convert.to_af_time_range(start, end)
+        return self._values(
+            tags,
+            lambda point: point.PlotValues(time_range, intervals),
+            lambda points, paging: points.PlotValues(time_range, intervals, paging),
+        )
+
+    @overload
+    def plot_values_columns(
+        self, tags: str, start: TimeInput, end: TimeInput, intervals: int
+    ) -> PointColumns: ...
+    @overload
+    def plot_values_columns(
+        self, tags: BulkTags, start: TimeInput, end: TimeInput, intervals: int
+    ) -> tuple[ColumnsResult, ...]: ...
+    def plot_values_columns(
+        self, tags: str | BulkTags, start: TimeInput, end: TimeInput, intervals: int
+    ) -> PointColumns | tuple[ColumnsResult, ...]:
+        """描画向けの代表点（各区間最大 5 点）を列指向の連続配列（PointColumns）で返す。"""
+        check_positive("intervals", intervals)
+        time_range = convert.to_af_time_range(start, end)
+        return self._columns(
+            tags,
+            lambda point: point.PlotValues(time_range, intervals),
+            lambda points, paging: points.PlotValues(time_range, intervals, paging),
+        )
+
+    @overload
+    def iter_plot_values_columns(
+        self,
+        tags: str,
+        start: TimeInput,
+        end: TimeInput,
+        intervals: int,
+        *,
+        page_type: PageType | None = ...,
+        page_size: int | None = ...,
+        operation_timeout: timedelta | None = ...,
+    ) -> Iterator[PointColumns]: ...
+    @overload
+    def iter_plot_values_columns(
+        self,
+        tags: BulkTags,
+        start: TimeInput,
+        end: TimeInput,
+        intervals: int,
+        *,
+        page_type: PageType | None = ...,
+        page_size: int | None = ...,
+        operation_timeout: timedelta | None = ...,
+    ) -> Iterator[ColumnsResult]: ...
+    def iter_plot_values_columns(
+        self,
+        tags: str | BulkTags,
+        start: TimeInput,
+        end: TimeInput,
+        intervals: int,
+        *,
+        page_type: PageType | None = None,
+        page_size: int | None = None,
+        operation_timeout: timedelta | None = None,
+    ) -> Iterator[PointColumns] | Iterator[ColumnsResult]:
+        """描画向けの代表点（PointColumns）を遅延ストリーミングで返す。"""
+        initial_paging = self._make_paging_config(
+            page_type=page_type, page_size=page_size, operation_timeout=operation_timeout
+        )
+        check_positive("intervals", intervals)
+        time_range = convert.to_af_time_range(start, end)
+        if isinstance(tags, str):
+            point = self._find_one(tags)
+            return _iter_single_columns(point.Name, lambda: point.PlotValues(time_range, intervals))
+        resolved = self._ensure_resolved(tags)
+        if not resolved._found_points:
+            return iter(resolved._missing_errors)
+        with translate_errors(initial_paging):
+            stream = resolved._point_list.PlotValues(time_range, intervals, initial_paging)
+        return _iter_bulk_columns(stream, initial_paging, resolved._missing_errors)
+
+    @overload
     def summaries(
         self,
         tags: str,
