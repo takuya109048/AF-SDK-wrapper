@@ -5,7 +5,7 @@
 ```text
 AGENTS.md（または CLAUDE.md）、README.md、CONTRIBUTING.md、docs/usage.md、docs/api.md、docs/data-types.md、docs/large-data-retrieval-design.md、src/afsdk_wrapper/core/README.md（特に「純粋関数」と「Rust 移行」）、crates/afsdk-core/README.md、crates/afsdk-python/README.md、src/afsdk_wrapper/adapters/README.md、fakes/afsdk/README.md、tests/fixtures/README.md を読んでから作業を再開してください。
 
-## 現在の状態（main は v0.6.0 リリース準備 PR まで）
+## 現在の状態（main は #84 まで）
 - 疑似 AF SDK（fakes/afsdk）: PI Data Archive（タグ検索・記録値・内挿値・プロット値・サマリー・一括取得・filterExpression）と AF の階層（要素・属性・属性の現在値）。.NET の System 名前空間の疑似（例外クラス・`TimeSpan`・`Convert`・`String`・`List`・`Dictionary`）を含む。#75 で大規模データ取得 Step 2 向け拡張（`PIPagingConfiguration` の全 3 コンストラクター・全プロパティ・読み取り専用 `Error` と `OperationCanceledException` 送出、`ArcMaxCollect` 上限 `[-11091]` 模擬、複数値一括取得の遅延評価 1 回限りイテレーター `OneShotEnumerable`、`on_point_read` 検証フック）、#79 で Step 4 向けの `PIPoint.PlotValues` / `PIPointList.PlotValues` を追加した
 - core（Python 公開 API。実装はすべて Rust）:
   - データ型（列挙型〔`PageType` 含む〕、StatusFlags、DigitalState、PIValue、PointValue(s)、PointColumns、PointSummaries、PointError、ElementInfo、AttributeInfo、AttributeValue、CursorBoundary、ChunkCursorStep など）は PyO3 のクラス（#40〜#42、#65、#76）
@@ -22,7 +22,7 @@ AGENTS.md（または CLAUDE.md）、README.md、CONTRIBUTING.md、docs/usage.md
 - 文書とリリースの同梱物（#71）: docs/usage.md に列指向の取得（recorded_values_columns / interpolated_values_columns）・C# ブリッジ DLL の導入・実機での計測の節と zip の中身の表を追加。Release ワークフローは .github/release-files.txt に書いた文書・C# ブリッジのソース（bridge/AfsdkWrapper.Bridge/）・計測スクリプトを、リポジトリと同じフォルダー構成で zip に入れる（v0.5.0 の最初の zip は wheel・README.md・usage.md・リリースノートだけで、build.ps1 などが入っていなかった）
 - 文書の構成の見直し（#72）: 利用者向けの文書を docs/ に話題ごとのファイルで置く（usage.md・api.md〔adapters の README から公開 API・例外を移した〕・data-types.md〔core の README からデータ型を移した〕・csharp-bridge-design.md）。各ディレクトリの README は開発者向け（設計・実装方針）にし、索引を CONTRIBUTING.md に置いた（トップの README からは移した）。zip には利用者向けの文書・C# ブリッジ・計測スクリプトだけを入れ、README だけのフォルダーと開発者向けの文書へのリンクをなくした
 - 大規模データ取得の要件・設計と Step 1〜4（#73〜#76、#78〜#82、#83）: 莫大なデータ点数（数千万〜数十億点）を効率・安全に取得するための要件・5 層アーキテクチャ・段階的実装計画（Step 1〜4）を `docs/large-data-retrieval-design.md`（開発者向け、zip 同梱外）と各ディレクトリ README に反映（#73）。Step 1（#74。本物環境での実測は未実施）、Step 2（#75・#76・#78）、Step 3（#81・#82・#83）、Step 4（#79・#80）のコード実装はすべて完了し、v0.6.0 でリリースした
-- リリース: v0.1.0（2026-12-08、#37）、v0.2.0（2026-12-09、#49。Rust 移行）、v0.3.0（2026-12-09、#54。#52 の高速化）、v0.3.1（2026-12-09、#56 の高速化）、v0.3.2（2026-12-09、#60・#61 の高速化）、v0.4.0（2026-12-10、#64・#65・#66 の列指向 API・実機計測ツール・C# ブリッジ設計）、v0.5.0（2026-12-10、#70。#68・#69 のオプション C# ブリッジ DLL 実装・adapters 透過統合・ベンチマーク拡張）、v0.6.0（2026-12-10、v0.6.0 リリース準備 PR。#71〜#83 の大規模データ取得 Step 1〜4・文書整備・C# ブリッジ高度化・有界並列取得）をリリース済み。いずれも Release ワークフロー（#37、#38）で作成し、zip に wheel（_rust.pyd を含む）・RELEASE_NOTES.md・.github/release-files.txt の文書・C# ブリッジソース・計測スクリプトを入れている。main のバージョンは 0.6.0
+- リリース: v0.1.0（2026-12-08、#37）、v0.2.0（2026-12-09、#49。Rust 移行）、v0.3.0（2026-12-09、#54。#52 の高速化）、v0.3.1（2026-12-09、#56 の高速化）、v0.3.2（2026-12-09、#60・#61 の高速化）、v0.4.0（2026-12-10、#64・#65・#66 の列指向 API・実機計測ツール・C# ブリッジ設計）、v0.5.0（2026-12-10、#70。#68・#69 のオプション C# ブリッジ DLL 実装・adapters 透過統合・ベンチマーク拡張）、v0.6.0（2026-12-10、#84。#71〜#83 の大規模データ取得 Step 1〜4・文書整備・C# ブリッジ高度化・有界並列取得）をリリース済み。いずれも Release ワークフロー（#37、#38）で作成し、zip に wheel（_rust.pyd を含む）・RELEASE_NOTES.md・.github/release-files.txt の文書・C# ブリッジソース・計測スクリプトを入れている。main のバージョンは 0.6.0
 - テスト: Python 741 件・Rust 40 件・C# ブリッジスタブテスト 15 件。tests/fixtures/core/ の JSON（quality_from_status、order_results、utc_timestamp、af_enum_values、validation、point_columns、point_columns_batch、chunking）を Python と Rust の両方で検証する
 
 ## 決定済みの方針
