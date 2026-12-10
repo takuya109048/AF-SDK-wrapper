@@ -47,6 +47,10 @@
 - `pack_column_entry` / `point_columns_from_parts` / `point_columns_from_le_bytes`（時刻の丸め・範囲検査・品質/フラグのバイト化と、列指向 `PointColumns` の組み立て・リトルエンディアンバイト列からの検証付きデコード。`src/columns.rs`、`tests/fixtures/core/point_columns.json` で Python 版と一致を確認）
 - `order_results<T: HasPointName + Clone, S: AsRef<str>>(requested: &[S], results: &[Result<T, PointError>]) -> Vec<Result<T, PointError>>`、`order_result_indices<S1: AsRef<str>, S2: AsRef<str>>(requested: &[S1], result_names: &[S2]) -> Vec<Result<usize, PointError>>`（照合は ASCII 大文字・小文字無視の借用キーで行い、キーの小文字化コピーを避ける）
 
+## 今後の拡張予定（大規模データ取得）
+
+大規模データ取得向けの純粋処理（`PIPageType` 対応、時間窓分割計画、カーソル境界の重複除去・進行判定、`PointColumns` チャンク結合、複数タグ CSR 結合バッファの検証・デコード）は外部依存ゼロのまま本クレートに実装し、`tests/fixtures/core/` の言語非依存 JSON で Python 版との等価性を検証する。詳細は [src/afsdk_wrapper/core/README.md](../../src/afsdk_wrapper/core/README.md) と [docs/large-data-retrieval-design.md](../../docs/large-data-retrieval-design.md) を参照。
+
 ## 検証コマンド
 
 リポジトリルートで実行する。

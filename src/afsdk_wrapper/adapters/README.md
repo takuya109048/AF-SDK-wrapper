@@ -62,3 +62,12 @@ AF SDK を呼び出し、結果を [core](../core/README.md) のデータ型に�
 | `System.DateTime` と Python の `datetime` の相互変換 | `AFTime.UtcSeconds` と `AFTime(Double)` を使う（上記「変換関数」） |
 
 - 一括取得でエラーを包んだ値の判定は、`AFValue.Value` が `System.Exception` のインスタンスかを `isinstance` で調べる。.NET のオブジェクトに対する `isinstance` は文書に明記されていないが、例外を `except`（Python の例外の型の判定）で捕捉できることからの推論として採用する
+
+## 今後の要件（大規模データ取得）
+
+莫大なデータ点数を OOM・`ArcMaxCollect` 上限・タイムアウトを避けて取得するための要件と全体設計は [docs/large-data-retrieval-design.md](../../../docs/large-data-retrieval-design.md) を参照。adapters 層では以下を段階的に追加する（未実装）。
+
+- **ページング設定の柔軟化と安全なエラー処理**: `PIPageType.EventCount` / `TagCount`・`page_size`・`OperationTimeoutOverride` の指定に対応する。`PIPagingConfiguration` は呼び出しごとに生成し、`OperationCanceledException` 捕捉時は `config.Error` を取り出してドメイン例外へ変換する
+- **遅延ストリーミング API**: `PIPointList` が返す `IEnumerable<AFValues>` を全件メモリに溜め込まず、チャンク／タグ単位で逐次返すイテレータ API（`iter_recorded_values_columns` 等）を追加する
+- **`ArcMaxCollect` 回避のチャンク分割と `PIPoint` 再利用**: 時間窓分割および `maxCount` カーソルページングに対応する（境界の重複除去・進行判定・結合は core〔Rust〕に委譲）。繰り返し呼び出しで `PIPoint.FindPIPoints` を再実行しないよう、事前解決ハンドル（または明示キャッシュ）を提供する
+- **点数削減 API とブリッジ連携の高度化**: 可視化向けの `PlotValues` に対応する。`bridge.py` では `isinstance(..., Buffer)` に頼らず `point_columns_from_buffers` の `PyObject_GetBuffer` を直接試す形に安全化し、将来は C# ブリッジ側の有界並列取得・複数タグ CSR 一括パック・コピー削減と連携する

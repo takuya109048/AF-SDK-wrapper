@@ -65,9 +65,11 @@ C# ブリッジが返す 4 本の連続バイト配列は、Rust の `crates/afs
 本物の AF SDK が動く Windows 環境が手元になく、以下は実機での検証が必要。
 
 1. `scripts/benchmark_afsdk.py --mode real` で `.NET / pythonnet extraction` が実運用上のボトルネックであることを確認する
-2. `pythonnet 3` で `byte[]` から Python `bytes` / `memoryview` への変換コスト（`bytes(net_byte_array)` 対 `System.Runtime.InteropServices.Marshal.Copy` やポインタ経由）を実測し、O(1) 転送になる変換手段を確定する
+2. `pythonnet 3` で `byte[]` から Python `bytes` / `memoryview` への変換コスト（`PyObject_GetBuffer` 対 `bytes(net_byte_array)` 対 `Marshal.Copy` やポインタ経由、および `isinstance(..., collections.abc.Buffer)` の真偽）と、`long[]` / `double[]` を直接 Buffer Protocol で渡して `Buffer.BlockCopy`（LOH 二重確保）を省けるかを実測し、最適な転送手段を確定する
 3. 実機で `Float16` / `Float32` / `Float64` / `Int16` / `Int32` / `Digital` / `String` / `Timestamp` の各タグに対し、既存 `to_point_columns` と C# ブリッジ＋`point_columns_from_buffers` の出力 `PointColumns` が完全一致（`==`）することを検証する
 4. 署名と、`OSIsoft.AFSDK.dll` のバージョン差異・リダイレクトへの影響を確認する（配布形態は下記「配布」のとおり、ソースを配って実機でビルドする）
+
+> 大規模データ取得に向けた C# ブリッジの拡張計画（有界並列フェッチ・有界キューパイプライン・複数タグ CSR 一括パック・作業配列再利用）は、リポジトリの開発者向け文書 `docs/large-data-retrieval-design.md` に記載している。
 
 ## 6. 配布
 
