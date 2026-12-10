@@ -52,7 +52,7 @@
 ### データ投入
 
 - `afsdk_fake.server.register_server(name, points=(), default=False, *, arc_max_collect=None, bulk_error=None, on_point_read=None)` で疑似 PI Server を登録する。`PIServers()` は登録済みのサーバーを返し、`DefaultPIServer` は `default=True` で登録したサーバー（なければ最初に登録したサーバー）
-- `arc_max_collect` に正の整数を指定すると、PI Data Archive の `ArcMaxCollect` 上限を模擬する。`RecordedValues` / `RecordedValuesByCount` / `InterpolatedValues` / `InterpolatedValuesByCount` / `InterpolatedValuesAtTimes` で返却件数が上限を超えた場合、`PIException("[-11091] Event collection exceeded the maximum allowed.")` を送出する（一括取得では対象 PI Point の Bad 値に包む）。`RecordedValues` で `maxCount` を `arc_max_collect` 以下に指定した場合は上限内に収まるため成功する
+- `arc_max_collect` に正の整数を指定すると、PI Data Archive の `ArcMaxCollect` 上限を模擬する。`RecordedValues` / `RecordedValuesByCount` / `InterpolatedValues` / `InterpolatedValuesByCount` / `InterpolatedValuesAtTimes` / `PlotValues` で返却件数が上限を超えた場合、`PIException("[-11091] Event collection exceeded the maximum allowed.")` を送出する（一括取得では対象 PI Point の Bad 値に包む）。`RecordedValues` で `maxCount` を `arc_max_collect` 以下に指定した場合は上限内に収まるため成功する
 - `bulk_error` にエラー文字列（`PIException` として扱う）または .NET 例外（`PIException`・`AggregateException` 等）を指定すると、空でない `PIPointList` の複数値一括取得の反復開始時に `pagingConfig.Error` へその例外を格納して `OperationCanceledException` を送出する
 - `on_point_read` にコールバック（`Callable[[str], None]`）を指定すると、PI Point のアーカイブ読み出しごとにタグ名で呼び出す（一括取得の遅延評価をテストで検証するために使う）
 - PI Point は `afsdk_fake.server.FakePoint`（名前、`PIPointType`、Step、Point Source、記録値の列）で定義する。記録値は `afsdk_fake.server.FakeEvent`（時刻、値、`AFValueStatus`）で、時刻順に並べる必要はない
@@ -99,8 +99,9 @@
 | 内挿値取得（一定間隔） | `PIPoint.InterpolatedValues(timeRange, interval, filterExpression, includeFilteredValues)` → `AFValues` | [InterpolatedValues](https://docs.aveva.com/bundle/af-sdk/page/html/M_OSIsoft_AF_PI_PIPoint_InterpolatedValues.htm) |
 | 内挿値取得（件数指定） | `PIPoint.InterpolatedValuesByCount(timeRange, numberOfValues, filterExpression, includeFilteredValues)` → `AFValues` | [InterpolatedValuesByCount](https://docs.aveva.com/bundle/af-sdk/page/html/M_OSIsoft_AF_PI_PIPoint_InterpolatedValuesByCount.htm) |
 | 内挿値取得（指定時刻） | `PIPoint.InterpolatedValuesAtTimes(times, filterExpression, includeFilteredValues)` → `AFValues` | [InterpolatedValuesAtTimes](https://docs.aveva.com/bundle/af-sdk/page/html/M_OSIsoft_AF_PI_PIPoint_InterpolatedValuesAtTimes.htm) |
+| プロット値取得 | `PIPoint.PlotValues(timeRange, intervals)` → `AFValues` | [PlotValues](https://docs.aveva.com/bundle/af-sdk/page/html/M_OSIsoft_AF_PI_PIPoint_PlotValues.htm) |
 | 一括取得（単一値） | `PIPointList` の `CurrentValue()` / `RecordedValue(requestedTime, mode=AFRetrievalMode.Auto)` / `InterpolatedValue(requestedTime)` → `AFListResults<PIPoint, AFValue>`（`PIPointList` と同じ順で結果を返し、PI Point 単位のエラーは `Errors` と `Results` の Bad 値の両方に記録する） | [AFListResults](https://docs.aveva.com/bundle/af-sdk/page/html/T_OSIsoft_AF_AFListResults_2.htm) |
-| 一括取得（複数値） | `PIPointList` の `RecordedValues` / `RecordedValuesByCount` / `Summaries` / `InterpolatedValues` / `InterpolatedValuesByCount` / `InterpolatedValuesAtTimes`。引数は単一版に `pagingConfig: PIPagingConfiguration` を加えたもので、戻り値は PI Point ごとの結果の `IEnumerable` | [PIPointList](https://docs.aveva.com/bundle/af-sdk/page/html/T_OSIsoft_AF_PI_PIPointList.htm) |
+| 一括取得（複数値） | `PIPointList` の `RecordedValues` / `RecordedValuesByCount` / `Summaries` / `InterpolatedValues` / `InterpolatedValuesByCount` / `InterpolatedValuesAtTimes` / `PlotValues`。引数は単一版に `pagingConfig: PIPagingConfiguration` を加えたもので、戻り値は PI Point ごとの結果の `IEnumerable` | [PIPointList](https://docs.aveva.com/bundle/af-sdk/page/html/T_OSIsoft_AF_PI_PIPointList.htm) |
 
 ### 列挙型（リファレンス記載の値）
 
@@ -117,21 +118,22 @@
 - **PI Point の検索**: 名前の検索は大文字・小文字を区別しない（[PI Server: Case sensitivity](https://docs.aveva.com/bundle/pi-server-s-da-admin/page/1019282.html)）。名前リストの `FindPIPoints` は名前が完全一致した PI Point だけを返し、存在しない名前とワイルドカード（`*` / `?`）を含む名前は例外にせず結果から除く（[FindPIPoints(PIServer, IEnumerable<String>, IEnumerable<String>)](https://docs.aveva.com/bundle/af-sdk/page/html/M_OSIsoft_AF_PI_PIPoint_FindPIPoints_2.htm)）。PI Point 名に使えない文字（`` * ? ; { } [ ] | \ ` ' " ``）を含む `FakePoint` は登録できない（`ValueError`）
 - **サーバー取得**: `PIServers()[name]` で存在しない名前を指定した場合は、例外ではなく `None`（.NET の `null`）を返す（[PIServers.Item(String)](https://docs.aveva.com/bundle/af-sdk/page/html/P_OSIsoft_AF_PI_PIServers_Item_2.htm)）
 - **現在値・単一記録値**: `CurrentValue` は現在時刻における PI Point の値を返す。`RecordedValue` は `AFRetrievalMode` に従って 1 件の記録値を返し、タイムスタンプは取得した記録値の時刻とする
-- **時間の向き**: `timeRange` の開始時刻が終了時刻より後の場合、結果は時刻の降順で返す（RecordedValues / InterpolatedValues / InterpolatedValuesByCount）
+- **時間の向き**: `timeRange` の開始時刻が終了時刻より後の場合、結果は時刻の降順で返す（RecordedValues / InterpolatedValues / InterpolatedValuesByCount / PlotValues）
 - **maxCount**: `0` は全件を返す。上限を超えた場合、昇順なら古い方から、降順なら新しい方から返す。負の値は `ArgumentOutOfRangeException`
-- **該当なし**: RecordedValues / RecordedValuesByCount で該当する値がない場合は、例外ではなく空の `AFValues` を返す
+- **該当なし**: RecordedValues / RecordedValuesByCount / PlotValues で該当する値がない場合は、例外ではなく空の `AFValues` を返す
 - **件数指定の生データ取得（`RecordedValuesByCount`）**: `startTime` から `forward=True` なら未来方向（昇順）、`forward=False` なら過去方向（降順）に最大 `count` 件の記録値を返す。`count <= 0` は `ArgumentException`
 - **内挿の間隔**: 正の間隔は開始側から、負の間隔は終了側から刻む。返す順序は `timeRange` の向きに従う
 - **内挿値の時刻**: `InterpolatedValue` の値のタイムスタンプは指定した時刻とする。`InterpolatedValues` は範囲の端を含み、間隔で割り切れない端は含めない（リファレンスの表: `Y`〜`T` を `5h` 間隔なら `Y`, `Y+5h`, …, `Y+20h`、`-5h` 間隔なら `T-20h`, …, `T`）
 - **件数指定の内挿値取得（`InterpolatedValuesByCount`）**: `timeRange` 全体にわたって等間隔に `numberOfValues` 件の内挿値を返す。`numberOfValues <= 0` は `ArgumentException`
 - **指定時刻の内挿**: `InterpolatedValuesAtTimes` は `times` の順に値を返す。`times` が `None` の場合は `ArgumentNullException`、単調でない（昇順・降順のどちらでもない）場合は `ArgumentException`
+- **プロット値（`PlotValues`）**: `timeRange` を `intervals` 個の区間に分け、各区間から最大 5 点（先頭・末尾・最大値・最小値・例外点〔Bad 状態またはデジタルステート〕最大 1 件。重複する点は 1 件にまとめる）を返す。`intervals <= 0` は `ArgumentOutOfRangeException`。単一呼び出しでは `ArcMaxCollect` の上限を受ける（[PIPoint.PlotValues](https://docs.aveva.com/bundle/af-sdk/page/html/M_OSIsoft_AF_PI_PIPoint_PlotValues.htm)・[PIPointList.PlotValues](https://docs.aveva.com/bundle/af-sdk/page/html/M_OSIsoft_AF_PI_PIPointList_PlotValues.htm)）
 - **サマリー**: `summaryType` が `None` の場合は `ArgumentOutOfRangeException`。計算できなかったサマリー種別は、例外ではなく、`Status=Bad` の `AFValue` をその種別の結果として返す（[Data Call Error Handling](https://docs.aveva.com/bundle/af-sdk/page/html/data-call-error-handling.htm) の Summary / Summaries の規則）
 - **サマリーの区間**: 正の間隔は早い方の端から、負の間隔は遅い方の端から刻み、範囲に収まらない端数の区間は返さない。返す順序は `timeRange` の向きに従う（Summaries のリファレンスの表: `Y`〜`T` を `5h` 間隔なら `Y`〜`Y+5h`, …, `Y+15h`〜`Y+20h`）。`h` 以下は UTC で等間隔、`d` 以上は現地時刻の暦
 - **一括取得**:
   - 単一値（`CurrentValue` / `RecordedValue` / `InterpolatedValue`）は `AFListResults<PIPoint, AFValue>` を返し、`Results` の順序は `PIPointList` と一致する。PI Point 単位のエラー（`PIException`）は `HasErrors=True` として `Errors` に記録し、`Results` の対応位置にもエラーを包んだ Bad 値の `AFValue` を入れる（Data Call Error Handling の「PIPointList」の規則）
-  - 複数値（`RecordedValues` / `RecordedValuesByCount` / `InterpolatedValues` / `InterpolatedValuesByCount` / `InterpolatedValuesAtTimes` / `Summaries`）は結果の順序が `PIPointList` と一致する保証がなく、重複した PI Point は1回分しか返さない。各結果の `PIPoint` プロパティで対応づける。`pagingConfig` が `None` の場合は `ArgumentNullException`
+  - 複数値（`RecordedValues` / `RecordedValuesByCount` / `InterpolatedValues` / `InterpolatedValuesByCount` / `InterpolatedValuesAtTimes` / `PlotValues` / `Summaries`）は結果の順序が `PIPointList` と一致する保証がなく、重複した PI Point は1回分しか返さない。各結果の `PIPoint` プロパティで対応づける。`pagingConfig` が `None` の場合は `ArgumentNullException`
   - 複数値の結果の順序は、`PIPointList` で最初に現れた順とする（リファレンスの Remarks の例では PI Data Archive ごとにまとめた順で、その中はリストで最初に現れた順。複数 PI Server にまたがる一括取得は当面の非対応のため `FakeNotSupportedError`）
-  - 引数の不正（間隔が 0、`times` が単調でない、`count <= 0`、`numberOfValues <= 0` など）は呼び出し全体の例外にする。PI Point 単位のエラー（`PIException`）だけを、その PI Point の結果として Bad 値に包む（Data Call Error Handling の「Invalid request: Affects the entire method call」）
+  - 引数の不正（間隔が 0、`times` が単調でない、`count <= 0`、`numberOfValues <= 0`、`intervals <= 0` など）は呼び出し全体の例外にする。PI Point 単位のエラー（`PIException`）だけを、その PI Point の結果として Bad 値に包む（Data Call Error Handling の「Invalid request: Affects the entire method call」）
   - 包み方は Data Call Error Handling の規則に従う: 単一値はエラーの `AFValue`、複数値はエラーの値 1 件だけの `AFValues`、`Summaries` は要求した各サマリー種別にエラーの値 1 件だけの `AFValues`
   - 複数値の一括取得が返す `IEnumerable` は遅延評価で **1 回限りしか反復できない**（[List / Bulk Data Methods Overview](https://docs.aveva.com/bundle/af-sdk/page/html/bulk-data-methods-overview.htm)）。引数の不正は呼び出し時に即座に送出し、各 PI Point のデータ取得は反復時に 1 件ずつ行う。2 回目の反復を試みると `InvalidOperationException` を送出する
   - `PIPagingConfiguration` はリファレンスの 3 つのコンストラクターとプロパティ（`PageType`・`PageSize`・`MaximumRetries`〔既定 5、非負整数〕・`OperationTimeoutOverride`・`KeepAliveTimeout`・`BulkPayloadPercentThreshold`・読み取り専用の `Error`）を再現する（[PIPagingConfiguration](https://docs.aveva.com/bundle/af-sdk/page/html/T_OSIsoft_AF_PI_PIPagingConfiguration.htm)）。ページング設定自体は性能のための指定であり、疑似では返すデータの順序・内容には影響しない。バルク操作全体が失敗した場合（`bulk_error` 設定時）は `Error` に真の例外を格納し、`OperationCanceledException` を送出する
@@ -143,11 +145,9 @@
 - `AFTimeIntervalDefinition` を引数に取るオーバーロード、`FilteredSummaries`
 - 複数 PI Server にまたがる一括取得
 
-## 今後の拡張予定（大規模データ取得）
+## 大規模データ取得向けの拡張
 
-大規模データ取得機能（[docs/large-data-retrieval-design.md](../../docs/large-data-retrieval-design.md)）の仕様テストに向けて、`PIPagingConfiguration`（全コンストラクター・プロパティ・`OperationCanceledException` と `Error`）・`ArcMaxCollect` 上限模擬・一括取得の遅延評価 1 回限りイテレーターは実装済み。残りの未実装項目は以下のとおり。
-
-- `PIPoint.PlotValues` / `PIPointList.PlotValues`: 区間数指定（`intervals <= 0` は `ArgumentOutOfRangeException`）で区間ごとに最大 5 点（先頭・末尾・最大・最小・例外点最大 1 件）を返す挙動の再現
+大規模データ取得機能（[docs/large-data-retrieval-design.md](../../docs/large-data-retrieval-design.md)）の仕様テストに向けた疑似 AF SDK 側の拡張（`PIPagingConfiguration` の全コンストラクター・プロパティ・`OperationCanceledException` と `Error`、`ArcMaxCollect` 上限模擬、一括取得の遅延評価 1 回限りイテレーター、`PIPoint.PlotValues` / `PIPointList.PlotValues`）はすべて実装済み。
 
 ## 時刻文字列（AFTime / AFTimeRange / AFTimeSpan）
 
@@ -252,7 +252,8 @@
 - フィルター式と `maxCount` / `count` の関係（暫定: フィルターを適用した後の件数で数える）
 - `PIPagingConfiguration` の不正な値の例外型（`PageSize <= 0`、`MaximumRetries < 0`、`OperationTimeoutOverride` / `KeepAliveTimeout` が 0 以下、`BulkPayloadPercentThreshold` が 1〜100 の範囲外。公式文書は `MaximumRetries` が非負であることのみ明記し例外型の記載がないため、暫定ですべて `ArgumentOutOfRangeException` とする）
 - 一括取得の戻り値の `IEnumerable` を 2 回反復したときの具体的な例外型（リファレンスは「exception」とだけ記載するため、暫定で `InvalidOperationException` とする）と、引数の不正による例外の送出時点（暫定: 引数不正は呼び出し時に即座に送出し、各 PI Point の取得と `OperationCanceledException` は反復時に遅延評価する）
-- `ArcMaxCollect` の適用対象とフィルター式との関係（暫定: `RecordedValues` / `RecordedValuesByCount` / `InterpolatedValues` / `InterpolatedValuesByCount` / `InterpolatedValuesAtTimes` でフィルター・`maxCount` / `count` 適用後の返却件数が上限を超えたときに `PIException("[-11091] Event collection exceeded the maximum allowed.")` を送出する）
+- `ArcMaxCollect` の適用対象とフィルター式との関係（暫定: `RecordedValues` / `RecordedValuesByCount` / `InterpolatedValues` / `InterpolatedValuesByCount` / `InterpolatedValuesAtTimes` / `PlotValues` でフィルター・`maxCount` / `count`・区間抽出適用後の返却件数が上限を超えたときに `PIException("[-11091] Event collection exceeded the maximum allowed.")` を送出する）
+- `PlotValues` の区間分割と境界・例外点の細部（いずれも暫定）: `low = min(start, end)`〜`high = max(start, end)` を `intervals` 等分し、前半区間は半開区間 `[t_i, t_{i+1})`、最終区間は閉区間 `[t_{n-1}, high]` に属する記録値だけから抽出する（記録値がない区間や両端に記録値がない場合の内挿値補完は行わない）。ゼロ幅範囲（`start == end`）は単一区間とみなす。最大・最小は Good かつ有限数値のイベントから最も早いものを、例外点は Bad 状態の先頭（なければデジタルステートの先頭）を選び、区間内は時系列順に並べて `start > end` なら全体を逆順にする
 - `RecordedValuesByCount` の `Outside` / `Interpolated` 境界値を含めたときの件数上限（暫定: 境界値を含めて最大 `count` 件とする。`startTime` に記録値がなく `Outside` の場合は、`forward=True` なら直前、`forward=False` なら直後の記録値を先頭に加える）
 - `InterpolatedValuesByCount` で `numberOfValues=1` のときの時刻（暫定: `timeRange.StartTime` の 1 点を返す。`numberOfValues >= 2` は両端を含めて `timeRange` を `numberOfValues - 1` 等分し、`timeRange` の向きに従う）
 - `CurrentValue` の取得対象（暫定: 実行環境の現在時刻 `now` 以前の最新記録値を返し、記録値がない場合は `now` の `No Data` の Bad 値を返す）

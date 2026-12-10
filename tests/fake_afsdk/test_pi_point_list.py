@@ -295,6 +295,14 @@ class TestBulkValues:
             [10.0, 10.0, 10.0],
         ]
 
+    def test_plot_values(self) -> None:
+        results = list(points("B", "A", "B").PlotValues(RANGE, 2, make_paging()))
+        assert names(results) == ["B", "A"]
+        assert [[value.Value for value in values] for values in results] == [
+            [10.0],
+            [1.0, 2.0],
+        ]
+
     def test_point_error_is_wrapped(self) -> None:
         point_list = points("Broken", "A")
         calls = [
@@ -305,6 +313,7 @@ class TestBulkValues:
             point_list.InterpolatedValues(RANGE, ONE_HOUR, None, False, make_paging()),
             point_list.InterpolatedValuesByCount(RANGE, 2, None, False, make_paging()),
             point_list.InterpolatedValuesAtTimes(List([AFTime(t(1))]), None, False, make_paging()),
+            point_list.PlotValues(RANGE, 2, make_paging()),
         ]
         for stream in calls:
             results = list(stream)
@@ -334,6 +343,8 @@ class TestBulkValues:
             point_list.InterpolatedValuesAtTimes(times, None, False, make_paging())
         with pytest.raises(ArgumentNullException):
             point_list.InterpolatedValuesAtTimes(None, None, False, make_paging())
+        with pytest.raises(ArgumentOutOfRangeException):
+            point_list.PlotValues(RANGE, 0, make_paging())
 
     def test_paging_config_is_required(self) -> None:
         with pytest.raises(ArgumentNullException):
@@ -344,6 +355,8 @@ class TestBulkValues:
             )
         with pytest.raises(ArgumentNullException):
             points("A").InterpolatedValuesByCount(RANGE, 1, None, False, None)
+        with pytest.raises(ArgumentNullException):
+            points("A").PlotValues(RANGE, 2, None)
 
     def test_empty_list(self) -> None:
         assert (
@@ -362,6 +375,7 @@ class TestBulkValues:
             list(PIPointList().InterpolatedValuesByCount(RANGE, 2, None, False, make_paging()))
             == []
         )
+        assert list(PIPointList().PlotValues(RANGE, 2, make_paging())) == []
         with pytest.raises(ArgumentOutOfRangeException):
             PIPointList().RecordedValues(
                 RANGE, AFBoundaryType.Inside, None, False, make_paging(), -1
@@ -374,6 +388,8 @@ class TestBulkValues:
             PIPointList().InterpolatedValuesByCount(RANGE, 0, None, False, make_paging())
         with pytest.raises(ArgumentNullException):
             PIPointList().InterpolatedValuesAtTimes(None, None, False, make_paging())
+        with pytest.raises(ArgumentOutOfRangeException):
+            PIPointList().PlotValues(RANGE, 0, make_paging())
 
     def test_multiple_servers_are_not_supported(self) -> None:
         point_list = points("A")
@@ -421,6 +437,7 @@ class TestBulkLazyAndErrors:
             plist.InterpolatedValues(RANGE, ONE_HOUR, None, False, make_paging()),
             plist.InterpolatedValuesByCount(RANGE, 2, None, False, make_paging()),
             plist.InterpolatedValuesAtTimes(List([AFTime(t(1))]), None, False, make_paging()),
+            plist.PlotValues(RANGE, 2, make_paging()),
             plist.Summaries(
                 RANGE,
                 ONE_HOUR,
