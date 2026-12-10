@@ -340,3 +340,120 @@ def test_bridge_net_exception_is_translated_to_invalid_argument() -> None:
     af_values = AFValues()
     with pytest.raises(ArgumentOutOfRangeException):
         convert.to_point_columns("Plant.Flow", af_values)
+
+
+class _StrictBuffer:
+    """Buffer Protocol（__buffer__）のみを提供し、__iter__ が呼ばれたら失敗するテスト用バッファ。"""
+
+    def __init__(self, payload: bytes) -> None:
+        self._payload = payload
+
+    def __buffer__(self, flags: int) -> memoryview:
+        del flags
+        return memoryview(self._payload)
+
+    def __iter__(self) -> object:
+        raise AssertionError("__iter__ must not be called for Buffer Protocol objects")
+
+
+def test_bridge_uses_buffer_protocol_directly_without_iterating() -> None:
+    day = datetime(2025, 12, 31, tzinfo=UTC)
+    flow = FakePoint(
+        "Plant.Flow",
+        PIPointType.Float64,
+        events=(FakeEvent(day, 12.5), FakeEvent(day + timedelta(seconds=1), 25.0)),
+    )
+    register_server("PIDA01", (flow,), default=True)
+    client = PIClient.connect("PIDA01")
+    expected = client.recorded_values_columns("Plant.Flow", day, day + timedelta(minutes=1))
+
+    def strict_buffer_extractor(values: object) -> _FakePackResult:
+        packed = _pack_af_values(values)
+        assert isinstance(packed.TimestampsUsBytes, bytes)
+        assert isinstance(packed.ValuesBytes, bytes)
+        assert isinstance(packed.QualitiesBytes, bytes)
+        assert isinstance(packed.FlagsBytes, bytes)
+        return _FakePackResult(
+            Count=packed.Count,
+            TimestampsUsBytes=_StrictBuffer(packed.TimestampsUsBytes),
+            ValuesBytes=_StrictBuffer(packed.ValuesBytes),
+            QualitiesBytes=_StrictBuffer(packed.QualitiesBytes),
+            FlagsBytes=_StrictBuffer(packed.FlagsBytes),
+        )
+
+    set_column_extractor(strict_buffer_extractor)
+    actual = client.recorded_values_columns("Plant.Flow", day, day + timedelta(minutes=1))
+    assert actual == expected
+
+
+def test_bridge_accepts_typed_arrays_and_mixed_buffer_iterable_fallback() -> None:
+    import array
+
+    day = datetime(2025, 12, 31, tzinfo=UTC)
+    flow = FakePoint(
+        "Plant.Flow",
+        PIPointType.Float64,
+        events=(FakeEvent(day, 3.5), FakeEvent(day + timedelta(seconds=2), 7.25)),
+    )
+    register_server("PIDA01", (flow,), default=True)
+    client = PIClient.connect("PIDA01")
+    expected = client.recorded_values_columns("Plant.Flow", day, day + timedelta(minutes=1))
+
+    def typed_and_mixed_extractor(values: object) -> _FakePackResult:
+        packed = _pack_af_values(values)
+        assert isinstance(packed.TimestampsUsBytes, bytes)
+        assert isinstance(packed.ValuesBytes, bytes)
+        assert isinstance(packed.QualitiesBytes, bytes)
+        assert isinstance(packed.FlagsBytes, bytes)
+        ts_arr = array.array("q")
+        ts_arr.frombytes(packed.TimestampsUsBytes)
+        val_arr = array.array("d")
+        val_arr.frombytes(packed.ValuesBytes)
+        return _FakePackResult(
+            Count=packed.Count,
+            TimestampsUsBytes=ts_arr,
+            ValuesBytes=val_arr,
+            QualitiesBytes=list(packed.QualitiesBytes),
+            FlagsBytes=_StrictBuffer(packed.FlagsBytes),
+        )
+
+    set_column_extractor(typed_and_mixed_extractor)
+    actual = client.recorded_values_columns("Plant.Flow", day, day + timedelta(minutes=1))
+    assert actual == expected
+
+
+def test_bridge_rejects_non_iterable_and_non_contiguous_buffers() -> None:
+    day = datetime(2025, 12, 31, tzinfo=UTC)
+    flow = FakePoint("Plant.Flow", PIPointType.Float64, events=(FakeEvent(day, 1.0),))
+    register_server("PIDA01", (flow,), default=True)
+    client = PIClient.connect("PIDA01")
+
+    # int は bytes(123) でゼロバイト列に変換されてはならない
+    def int_returning_extractor(values: object) -> _FakePackResult:
+        del values
+        return _FakePackResult(
+            Count=1,
+            TimestampsUsBytes=8,  # type: ignore[arg-type]
+            ValuesBytes=b"\x00" * 8,
+            QualitiesBytes=b"\x02",
+            FlagsBytes=b"\x04",
+        )
+
+    set_column_extractor(int_returning_extractor)
+    with pytest.raises(TypeError):
+        client.recorded_values_columns("Plant.Flow", day, day + timedelta(minutes=1))
+
+    # 非 C 連続 memoryview は bytes() にフォールバックせず BufferError のまま伝播する
+    def non_contiguous_extractor(values: object) -> _FakePackResult:
+        del values
+        return _FakePackResult(
+            Count=1,
+            TimestampsUsBytes=memoryview(b"\x00" * 16)[::2],
+            ValuesBytes=b"\x00" * 8,
+            QualitiesBytes=b"\x02",
+            FlagsBytes=b"\x04",
+        )
+
+    set_column_extractor(non_contiguous_extractor)
+    with pytest.raises(BufferError):
+        client.recorded_values_columns("Plant.Flow", day, day + timedelta(minutes=1))

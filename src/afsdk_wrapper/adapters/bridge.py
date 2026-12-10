@@ -11,7 +11,7 @@ import os
 import sys
 from collections.abc import Buffer, Callable, Iterable
 from pathlib import Path
-from typing import Protocol
+from typing import Protocol, cast
 
 from afsdk_wrapper.core import PointColumns, point_columns_from_buffers
 
@@ -58,11 +58,20 @@ def set_column_extractor(extractor: ColumnExtractorFn | None) -> None:
     _extractor = extractor
 
 
-def _as_buffer(raw: Buffer | Iterable[int]) -> Buffer:
-    """pythonnet の byte[] や Buffer 対応オブジェクトを Buffer として返す。"""
-    if isinstance(raw, Buffer):
-        return raw
-    return bytes(raw)
+def _materialize_buffer(raw: Buffer | Iterable[int]) -> Buffer:
+    """Buffer Protocol 非対応の Iterable[int] のみを bytes へ変換する（フォールバック用）。
+
+    C レベルの Buffer Protocol（PyObject_GetBuffer）に対応するオブジェクトは
+    コピーせずにそのまま返す。int 等の非反復オブジェクトを bytes(n) で誤変換しないよう
+    Iterable でない場合は TypeError をそのまま送出する。
+    """
+    try:
+        with memoryview(cast(Buffer, raw)):
+            return cast(Buffer, raw)
+    except TypeError:
+        if not isinstance(raw, Iterable):
+            raise
+        return bytes(raw)
 
 
 def load_bridge(dll_path: Path | str | None = None) -> bool:
@@ -111,15 +120,34 @@ def load_bridge(dll_path: Path | str | None = None) -> bool:
 
 
 def extract_point_columns(point_name: str, values: object) -> PointColumns | None:
-    """ブリッジが有効なら 1 回の呼び出しで列抽出し PointColumns を返す。未有効なら None。"""
+    """ブリッジが有効なら 1 回の呼び出しで列抽出し PointColumns を返す。未有効なら None。
+
+    まず 4 本の配列を直接 point_columns_from_buffers（PyObject_GetBuffer / PyBUF_SIMPLE）へ渡し、
+    isinstance(..., Buffer) に依存せず pythonnet の .NET 配列等をゼロコピー借用する。
+    Buffer Protocol 非対応の Iterable[int] で TypeError が起きた場合のみ
+    bytes へ変換して再試行する。
+    """
     extractor = _extractor
     if extractor is None:
         return None
     packed = extractor(values)
-    return point_columns_from_buffers(
-        point_name,
-        _as_buffer(packed.TimestampsUsBytes),
-        _as_buffer(packed.ValuesBytes),
-        _as_buffer(packed.QualitiesBytes),
-        _as_buffer(packed.FlagsBytes),
-    )
+    ts_raw = packed.TimestampsUsBytes
+    val_raw = packed.ValuesBytes
+    q_raw = packed.QualitiesBytes
+    flag_raw = packed.FlagsBytes
+    try:
+        return point_columns_from_buffers(
+            point_name,
+            cast(Buffer, ts_raw),
+            cast(Buffer, val_raw),
+            cast(Buffer, q_raw),
+            cast(Buffer, flag_raw),
+        )
+    except TypeError:
+        return point_columns_from_buffers(
+            point_name,
+            _materialize_buffer(ts_raw),
+            _materialize_buffer(val_raw),
+            _materialize_buffer(q_raw),
+            _materialize_buffer(flag_raw),
+        )
