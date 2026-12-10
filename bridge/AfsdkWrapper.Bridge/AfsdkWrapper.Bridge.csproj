@@ -10,6 +10,7 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="ColumnExtractor.cs" />
+    <Compile Include="ParallelBatchFetcher.cs" />
   </ItemGroup>
   <ItemGroup>
     <Reference Include="OSIsoft.AFSDK">

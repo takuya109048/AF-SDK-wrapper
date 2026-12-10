@@ -1,4 +1,4 @@
-﻿param(
+param(
     [string]$AfsdkDll = "",
     [string]$OutDir = ""
 )
@@ -50,13 +50,16 @@ if (-not (Test-Path $csc)) {
 $afsdkPath = Resolve-AfsdkDll $AfsdkDll
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 $outDll = Join-Path $OutDir "AfsdkWrapper.Bridge.dll"
-$src = Join-Path $bridgeDir "ColumnExtractor.cs"
+$srcs = @(
+    (Join-Path $bridgeDir "ColumnExtractor.cs"),
+    (Join-Path $bridgeDir "ParallelBatchFetcher.cs")
+)
 
 Write-Host "Building $outDll"
 Write-Host "  csc.exe : $csc"
 Write-Host "  AFSDK   : $afsdkPath"
 
-& $csc /nologo /target:library /optimize+ /warnaserror+ "/reference:$afsdkPath" "/out:$outDll" $src
+& $csc /nologo /target:library /optimize+ /warnaserror+ "/reference:$afsdkPath" "/out:$outDll" @srcs
 if ($LASTEXITCODE -ne 0) {
     exit $LASTEXITCODE
 }
