@@ -84,6 +84,7 @@ def test_user_documents_are_packaged() -> None:
         "docs/csharp-bridge-design.md",
         "bridge/AfsdkWrapper.Bridge/README.md",
         "bridge/AfsdkWrapper.Bridge/ColumnExtractor.cs",
+        "bridge/AfsdkWrapper.Bridge/ParallelBatchFetcher.cs",
         "bridge/AfsdkWrapper.Bridge/build.ps1",
         "scripts/README.md",
         "scripts/benchmark_afsdk.py",
