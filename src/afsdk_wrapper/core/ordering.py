@@ -7,12 +7,13 @@ from afsdk_wrapper.core.types import (
     PointColumns,
     PointError,
     PointSummaries,
+    PointSummaryColumns,
     PointValue,
     PointValues,
 )
 
 
-def order_results[T: (PointValue, PointValues, PointColumns, PointSummaries)](
+def order_results[T: (PointValue, PointValues, PointColumns, PointSummaries, PointSummaryColumns)](
     requested: Sequence[str], results: Sequence[T | PointError]
 ) -> tuple[T | PointError, ...]:
     """一括取得の結果を、要求したタグ名の順に並べる。

@@ -12,12 +12,12 @@ import pytest
 from fixture_data import load_fixture
 
 from afsdk_wrapper.core import (
+    CalculationBasis,
     ChunkCursorStep,
     CursorBoundary,
     DigitalState,
     InvalidArgumentError,
     PointColumns,
-    CalculationBasis,
     advance_chunk_cursor,
     check_summary_window,
     concat_point_columns,

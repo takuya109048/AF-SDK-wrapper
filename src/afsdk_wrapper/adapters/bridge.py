@@ -12,6 +12,7 @@ import importlib
 import os
 import sys
 from collections.abc import Buffer, Callable, Generator, Iterable
+from contextlib import closing
 from pathlib import Path
 from typing import Protocol, cast
 
@@ -20,8 +21,11 @@ from afsdk_wrapper.core import (
     PointColumns,
     PointError,
     PointErrorKind,
+    PointSummaryColumns,
+    SummaryColumnsResult,
     point_columns_batch_from_buffers,
     point_columns_from_buffers,
+    point_summary_columns_batch_from_buffers,
 )
 
 BRIDGE_DLL_ENV = "AFSDK_BRIDGE_DLL"
@@ -143,10 +147,20 @@ ColumnExtractorFn = Callable[[object], ColumnPackResultProtocol]
 """AFValues を受け取り 4 本の連続バイト列パックを返す C# 静的メソッドの型。"""
 
 BatchStreamOpenerFn = Callable[[object, int, int], BatchReaderProtocol]
-"""IEnumerable<AFValues> から CSR バッチリーダーを開く C# 静的メソッドの型。"""
+"""IEnumerable<AFValues>（サマリーは IEnumerable<IDictionary<...>>）から CSR バッチリーダーを開く
+C# 静的メソッドの型。"""
+
+PARALLEL_SUMMARIES = "OpenSummariesParallel"
+PARALLEL_SUMMARY = "OpenSummaryParallel"
+PARALLEL_RECORDED_BY_COUNT = "OpenRecordedByCountParallel"
+PARALLEL_INTERPOLATED_BY_COUNT = "OpenInterpolatedByCountParallel"
+PARALLEL_INTERPOLATED_AT_TIMES = "OpenInterpolatedAtTimesParallel"
+"""Step 5 で ParallelBatchFetcher に加えたメソッドの名前（旧版の DLL にはない）。"""
 
 _extractor: ColumnExtractorFn | None = None
 _batch_stream_opener: BatchStreamOpenerFn | None = None
+_summaries_stream_opener: BatchStreamOpenerFn | None = None
+_summary_stream_opener: BatchStreamOpenerFn | None = None
 _parallel_fetcher: ParallelFetcherProtocol | None = None
 
 
@@ -163,6 +177,16 @@ def is_batch_bridge_loaded() -> bool:
 def is_parallel_bridge_loaded() -> bool:
     """C# 側有界並列取得パイプライン（ParallelBatchFetcher）が利用可能かどうかを返す。"""
     return _parallel_fetcher is not None
+
+
+def supports_parallel(method_name: str) -> bool:
+    """ParallelBatchFetcher が指定したメソッド（PARALLEL_* の名前）を持つかどうかを返す。
+
+    Step 5 で加えたメソッドは旧版の DLL にないため、メソッドごとに確かめて
+    ないものだけ直列の経路へフォールバックする。
+    """
+    fetcher = _parallel_fetcher
+    return fetcher is not None and callable(getattr(fetcher, method_name, None))
 
 
 def get_column_extractor() -> ColumnExtractorFn | None:
@@ -187,6 +211,28 @@ def set_batch_stream_opener(opener: BatchStreamOpenerFn | None) -> None:
     _batch_stream_opener = opener
 
 
+def get_summaries_stream_opener() -> BatchStreamOpenerFn | None:
+    """読み込み済みの ColumnExtractor.OpenSummariesBatchStream 関数（未読み込み時は None）。"""
+    return _summaries_stream_opener
+
+
+def set_summaries_stream_opener(opener: BatchStreamOpenerFn | None) -> None:
+    """Summaries の CSR バッチリーダー生成関数を差し替える（主にテスト・初期化解除用）。"""
+    global _summaries_stream_opener
+    _summaries_stream_opener = opener
+
+
+def get_summary_stream_opener() -> BatchStreamOpenerFn | None:
+    """読み込み済みの ColumnExtractor.OpenSummaryBatchStream 関数（未読み込み時は None）。"""
+    return _summary_stream_opener
+
+
+def set_summary_stream_opener(opener: BatchStreamOpenerFn | None) -> None:
+    """Summary の CSR バッチリーダー生成関数を差し替える（主にテスト・初期化解除用）。"""
+    global _summary_stream_opener
+    _summary_stream_opener = opener
+
+
 def get_parallel_fetcher() -> ParallelFetcherProtocol | None:
     """読み込み済みの ParallelBatchFetcher クラス／オブジェクト（未読み込み時は None）。"""
     return _parallel_fetcher
@@ -201,8 +247,11 @@ def set_parallel_fetcher(fetcher: ParallelFetcherProtocol | None) -> None:
 def reset_bridge() -> None:
     """ブリッジの全フックを未読み込み状態へ戻す（主にテスト用）。"""
     global _extractor, _batch_stream_opener, _parallel_fetcher
+    global _summaries_stream_opener, _summary_stream_opener
     _extractor = None
     _batch_stream_opener = None
+    _summaries_stream_opener = None
+    _summary_stream_opener = None
     _parallel_fetcher = None
 
 
@@ -251,21 +300,69 @@ def _copy_single_via_copy_to(
     return point_columns_from_buffers(point_name, ts_buf, val_buf, q_buf, f_buf)
 
 
-def _copy_batch_via_copy_to(
-    point_names: list[str],
+BatchBuffers = tuple[Buffer, Buffer, Buffer, Buffer, Buffer]
+"""CSR バッチの 5 本のバッファ（offsets・timestamps_us・values・qualities・flags）。"""
+
+
+def _batch_buffers(batch: BatchColumnPackResultProtocol) -> BatchBuffers:
+    return (
+        cast(Buffer, batch.OffsetsBytes),
+        cast(Buffer, batch.TimestampsUsBytes),
+        cast(Buffer, batch.ValuesBytes),
+        cast(Buffer, batch.QualitiesBytes),
+        cast(Buffer, batch.FlagsBytes),
+    )
+
+
+def _decode_batch_buffers[T](
+    batch: BatchColumnPackResultProtocol,
+    point_count: int,
+    decode: Callable[[BatchBuffers], T],
+) -> T:
+    """CSR バッチのバッファを 3 段の経路（Buffer Protocol → CopyTo → bytes()）で decode に渡す。"""
+    try:
+        return decode(_batch_buffers(batch))
+    except TypeError:
+        copy_to = getattr(batch, "CopyTo", None)
+        if callable(copy_to):
+            return decode(
+                _copy_batch_buffers(
+                    point_count, batch, cast(Callable[[int, int, int, int, int], object], copy_to)
+                )
+            )
+        offsets, ts, values, qualities, flags = (
+            batch.OffsetsBytes,
+            batch.TimestampsUsBytes,
+            batch.ValuesBytes,
+            batch.QualitiesBytes,
+            batch.FlagsBytes,
+        )
+        return decode(
+            (
+                _materialize_buffer(offsets),
+                _materialize_buffer(ts),
+                _materialize_buffer(values),
+                _materialize_buffer(qualities),
+                _materialize_buffer(flags),
+            )
+        )
+
+
+def _copy_batch_buffers(
+    point_count: int,
     batch: BatchColumnPackResultProtocol,
     copy_to: Callable[[int, int, int, int, int], object],
-) -> tuple[PointColumns, ...]:
-    """BatchColumnPackResult.CopyTo（Marshal.Copy）で 5 本の bytearray へ一括転送して構築する。"""
+) -> BatchBuffers:
+    """BatchColumnPackResult.CopyTo（Marshal.Copy）で 5 本の bytearray へ一括転送する。"""
     total_events = batch.TotalEventCount
-    offsets_buf = bytearray((len(point_names) + 1) * 8)
+    offsets_buf = bytearray((point_count + 1) * 8)
     c_offsets = (ctypes.c_char * len(offsets_buf)).from_buffer(offsets_buf)
     if total_events == 0:
         try:
             copy_to(ctypes.addressof(c_offsets), 0, 0, 0, 0)
         finally:
             del c_offsets
-        return point_columns_batch_from_buffers(point_names, offsets_buf, b"", b"", b"", b"")
+        return offsets_buf, b"", b"", b"", b""
 
     ts_buf = bytearray(total_events * 8)
     val_buf = bytearray(total_events * 8)
@@ -285,7 +382,7 @@ def _copy_batch_via_copy_to(
         )
     finally:
         del c_offsets, c_ts, c_val, c_q, c_f
-    return point_columns_batch_from_buffers(point_names, offsets_buf, ts_buf, val_buf, q_buf, f_buf)
+    return offsets_buf, ts_buf, val_buf, q_buf, f_buf
 
 
 def _has_parallel_methods(obj: object) -> bool:
@@ -303,6 +400,7 @@ def load_bridge(dll_path: Path | str | None = None) -> bool:
     アセンブリ読み込み失敗時は既存状態を壊さず False を返し、Python ループへフォールバックする。
     """
     global _extractor, _batch_stream_opener, _parallel_fetcher
+    global _summaries_stream_opener, _summary_stream_opener
     raw_path = str(dll_path) if dll_path is not None else os.environ.get(BRIDGE_DLL_ENV, "")
     if not raw_path:
         return False
@@ -348,8 +446,16 @@ def load_bridge(dll_path: Path | str | None = None) -> bool:
 
     _extractor = extract_fn
     _batch_stream_opener = batch_opener
+    _summaries_stream_opener = _optional_opener(extractor_cls, "OpenSummariesBatchStream")
+    _summary_stream_opener = _optional_opener(extractor_cls, "OpenSummaryBatchStream")
     _parallel_fetcher = parallel_fetcher
     return True
+
+
+def _optional_opener(extractor_cls: object, name: str) -> BatchStreamOpenerFn | None:
+    """旧版の DLL にないメソッドは None にする（その取得だけ直列の経路を使う）。"""
+    raw = getattr(extractor_cls, name, None)
+    return cast(BatchStreamOpenerFn, raw) if callable(raw) else None
 
 
 def extract_point_columns(point_name: str, values: object) -> PointColumns | None:
@@ -395,42 +501,39 @@ def decode_batch_pack(
 ) -> tuple[tuple[PointColumns, ...], tuple[PointError, ...]]:
     """BatchColumnPackResult を Rust CSR デコーダーで PointColumns と PointError の組へ変換する。"""
     point_names = list(batch.PointNames)
-    offsets_raw = batch.OffsetsBytes
-    ts_raw = batch.TimestampsUsBytes
-    val_raw = batch.ValuesBytes
-    q_raw = batch.QualitiesBytes
-    flag_raw = batch.FlagsBytes
+    columns = _decode_batch_buffers(
+        batch,
+        len(point_names),
+        lambda buffers: point_columns_batch_from_buffers(point_names, *buffers),
+    )
+    return columns, _batch_errors(batch)
 
-    try:
-        columns = point_columns_batch_from_buffers(
-            point_names,
-            cast(Buffer, offsets_raw),
-            cast(Buffer, ts_raw),
-            cast(Buffer, val_raw),
-            cast(Buffer, q_raw),
-            cast(Buffer, flag_raw),
-        )
-    except TypeError:
-        copy_to = getattr(batch, "CopyTo", None)
-        if callable(copy_to):
-            columns = _copy_batch_via_copy_to(
-                point_names, batch, cast(Callable[[int, int, int, int, int], object], copy_to)
-            )
-        else:
-            columns = point_columns_batch_from_buffers(
-                point_names,
-                _materialize_buffer(offsets_raw),
-                _materialize_buffer(ts_raw),
-                _materialize_buffer(val_raw),
-                _materialize_buffer(q_raw),
-                _materialize_buffer(flag_raw),
-            )
 
-    errors = tuple(
+def decode_summary_batch_pack(
+    batch: BatchColumnPackResultProtocol,
+) -> tuple[tuple[PointSummaryColumns, ...], tuple[PointError, ...]]:
+    """サマリーの BatchColumnPackResult を PointSummaryColumns と PointError にする。
+
+    エントリーごとのサマリー種別は EntryKeys から読む（旧版の DLL にはないため TypeError）。
+    """
+    point_names = list(batch.PointNames)
+    raw_keys = getattr(batch, "EntryKeys", None)
+    if raw_keys is None:
+        raise TypeError("summary batch has no EntryKeys (outdated bridge DLL)")
+    keys = [int(key) for key in cast(Iterable[int], raw_keys)]
+    summaries = _decode_batch_buffers(
+        batch,
+        len(point_names),
+        lambda buffers: point_summary_columns_batch_from_buffers(point_names, keys, *buffers),
+    )
+    return summaries, _batch_errors(batch)
+
+
+def _batch_errors(batch: BatchColumnPackResultProtocol) -> tuple[PointError, ...]:
+    return tuple(
         PointError(name, PointErrorKind.DATA_ERROR, message)
         for name, message in zip(batch.ErrorPointNames, batch.ErrorMessages, strict=True)
     )
-    return columns, errors
 
 
 def _drain_batch_reader(
@@ -446,6 +549,25 @@ def _drain_batch_reader(
             columns, errors = decode_batch_pack(batch)
             for col in columns:
                 yield window_index, col
+            for err in errors:
+                yield window_index, err
+    finally:
+        reader.Dispose()
+
+
+def _drain_summary_batch_reader(
+    reader: BatchReaderProtocol,
+) -> Generator[tuple[int, SummaryColumnsResult], None, None]:
+    """サマリーの BatchReaderProtocol を終端まで遅延読み出しし、必ず Dispose() を呼ぶ。"""
+    try:
+        while True:
+            batch = reader.ReadNextBatch()
+            if batch is None:
+                return
+            window_index = batch.WindowIndex
+            summaries, errors = decode_summary_batch_pack(batch)
+            for item in summaries:
+                yield window_index, item
             for err in errors:
                 yield window_index, err
     finally:
@@ -478,6 +600,223 @@ def iter_batch_stream_results(
         return None
     reader = opener(stream, max_tags, max_events)
     return _iter_batch_reader_items(reader)
+
+
+def iter_summaries_batch_stream_results(
+    stream: object,
+    *,
+    max_tags: int = DEFAULT_BATCH_MAX_TAGS,
+    max_events: int = DEFAULT_BATCH_MAX_EVENTS,
+) -> Generator[SummaryColumnsResult, None, None] | None:
+    """OpenSummariesBatchStream が有効なら PIPointList.Summaries の結果の遅延イテレータを返す。"""
+    opener = _summaries_stream_opener
+    if opener is None:
+        return None
+    return _drop_window_index(_drain_summary_batch_reader(opener(stream, max_tags, max_events)))
+
+
+def iter_summary_batch_stream_results(
+    stream: object,
+    *,
+    max_tags: int = DEFAULT_BATCH_MAX_TAGS,
+    max_events: int = DEFAULT_BATCH_MAX_EVENTS,
+) -> Generator[SummaryColumnsResult, None, None] | None:
+    """OpenSummaryBatchStream が有効なら PIPointList.Summary の結果の遅延イテレータを返す。"""
+    opener = _summary_stream_opener
+    if opener is None:
+        return None
+    return _drop_window_index(_drain_summary_batch_reader(opener(stream, max_tags, max_events)))
+
+
+def _drop_window_index[T](
+    items: Generator[tuple[int, T], None, None],
+) -> Generator[T, None, None]:
+    """(window_index, 結果) の列から結果だけを返す。閉じると元の列も閉じる（Dispose を呼ぶ）。"""
+    with closing(items):
+        for _, item in items:
+            yield item
+
+
+def _open_parallel(method_name: str, *args: object) -> BatchReaderProtocol | None:
+    """ParallelBatchFetcher の指定したメソッドでリーダーを開く。メソッドがなければ None。"""
+    fetcher = _parallel_fetcher
+    if fetcher is None:
+        return None
+    method = getattr(fetcher, method_name, None)
+    if not callable(method):
+        return None
+    return cast(BatchReaderProtocol, method(*args))
+
+
+def _parallel_tail(
+    max_concurrency: int,
+    queue_capacity: int | None,
+    batch_max_tags: int,
+    batch_max_events: int,
+) -> tuple[int, int, int, int]:
+    q_cap = max_concurrency * 2 if queue_capacity is None else queue_capacity
+    return max_concurrency, q_cap, batch_max_tags, batch_max_events
+
+
+def iter_parallel_summaries(
+    point_list: object,
+    time_ranges: object,
+    summary_duration: object,
+    summary_types: object,
+    calculation_basis: object,
+    time_type: object,
+    page_type: object,
+    page_size: int,
+    operation_timeout_seconds: float,
+    max_concurrency: int,
+    *,
+    queue_capacity: int | None = None,
+    batch_max_tags: int = DEFAULT_BATCH_MAX_TAGS,
+    batch_max_events: int = DEFAULT_BATCH_MAX_EVENTS,
+) -> Generator[tuple[int, SummaryColumnsResult], None, None] | None:
+    """OpenSummariesParallel が有効なら (window_index, SummaryColumnsResult) 列を返す。"""
+    reader = _open_parallel(
+        PARALLEL_SUMMARIES,
+        point_list,
+        time_ranges,
+        summary_duration,
+        summary_types,
+        calculation_basis,
+        time_type,
+        page_type,
+        page_size,
+        operation_timeout_seconds,
+        *_parallel_tail(max_concurrency, queue_capacity, batch_max_tags, batch_max_events),
+    )
+    return None if reader is None else _drain_summary_batch_reader(reader)
+
+
+def iter_parallel_summary(
+    point_list: object,
+    time_range: object,
+    summary_types: object,
+    calculation_basis: object,
+    time_type: object,
+    page_type: object,
+    page_size: int,
+    operation_timeout_seconds: float,
+    max_concurrency: int,
+    *,
+    queue_capacity: int | None = None,
+    batch_max_tags: int = DEFAULT_BATCH_MAX_TAGS,
+    batch_max_events: int = DEFAULT_BATCH_MAX_EVENTS,
+) -> Generator[tuple[int, SummaryColumnsResult], None, None] | None:
+    """OpenSummaryParallel が有効なら (0, SummaryColumnsResult) 列を返す。"""
+    reader = _open_parallel(
+        PARALLEL_SUMMARY,
+        point_list,
+        time_range,
+        summary_types,
+        calculation_basis,
+        time_type,
+        page_type,
+        page_size,
+        operation_timeout_seconds,
+        *_parallel_tail(max_concurrency, queue_capacity, batch_max_tags, batch_max_events),
+    )
+    return None if reader is None else _drain_summary_batch_reader(reader)
+
+
+def iter_parallel_recorded_by_count(
+    point_list: object,
+    start_time: object,
+    count: int,
+    forward: bool,
+    boundary_type: object,
+    filter_expression: str | None,
+    include_filtered_values: bool,
+    page_type: object,
+    page_size: int,
+    operation_timeout_seconds: float,
+    max_concurrency: int,
+    *,
+    queue_capacity: int | None = None,
+    batch_max_tags: int = DEFAULT_BATCH_MAX_TAGS,
+    batch_max_events: int = DEFAULT_BATCH_MAX_EVENTS,
+) -> Generator[tuple[int, ColumnsResult], None, None] | None:
+    """OpenRecordedByCountParallel が有効なら (0, ColumnsResult) 列を返す。"""
+    reader = _open_parallel(
+        PARALLEL_RECORDED_BY_COUNT,
+        point_list,
+        start_time,
+        count,
+        forward,
+        boundary_type,
+        filter_expression,
+        include_filtered_values,
+        page_type,
+        page_size,
+        operation_timeout_seconds,
+        *_parallel_tail(max_concurrency, queue_capacity, batch_max_tags, batch_max_events),
+    )
+    return None if reader is None else _drain_batch_reader(reader)
+
+
+def iter_parallel_interpolated_by_count(
+    point_list: object,
+    time_range: object,
+    number_of_values: int,
+    filter_expression: str | None,
+    include_filtered_values: bool,
+    page_type: object,
+    page_size: int,
+    operation_timeout_seconds: float,
+    max_concurrency: int,
+    *,
+    queue_capacity: int | None = None,
+    batch_max_tags: int = DEFAULT_BATCH_MAX_TAGS,
+    batch_max_events: int = DEFAULT_BATCH_MAX_EVENTS,
+) -> Generator[tuple[int, ColumnsResult], None, None] | None:
+    """OpenInterpolatedByCountParallel が有効なら (0, ColumnsResult) 列を返す。"""
+    reader = _open_parallel(
+        PARALLEL_INTERPOLATED_BY_COUNT,
+        point_list,
+        time_range,
+        number_of_values,
+        filter_expression,
+        include_filtered_values,
+        page_type,
+        page_size,
+        operation_timeout_seconds,
+        *_parallel_tail(max_concurrency, queue_capacity, batch_max_tags, batch_max_events),
+    )
+    return None if reader is None else _drain_batch_reader(reader)
+
+
+def iter_parallel_interpolated_at_times(
+    point_list: object,
+    times: object,
+    times_per_chunk: int,
+    filter_expression: str | None,
+    include_filtered_values: bool,
+    page_type: object,
+    page_size: int,
+    operation_timeout_seconds: float,
+    max_concurrency: int,
+    *,
+    queue_capacity: int | None = None,
+    batch_max_tags: int = DEFAULT_BATCH_MAX_TAGS,
+    batch_max_events: int = DEFAULT_BATCH_MAX_EVENTS,
+) -> Generator[tuple[int, ColumnsResult], None, None] | None:
+    """OpenInterpolatedAtTimesParallel が有効なら (chunk_index, ColumnsResult) 列を返す。"""
+    reader = _open_parallel(
+        PARALLEL_INTERPOLATED_AT_TIMES,
+        point_list,
+        times,
+        times_per_chunk,
+        filter_expression,
+        include_filtered_values,
+        page_type,
+        page_size,
+        operation_timeout_seconds,
+        *_parallel_tail(max_concurrency, queue_capacity, batch_max_tags, batch_max_events),
+    )
+    return None if reader is None else _drain_batch_reader(reader)
 
 
 def iter_parallel_recorded(

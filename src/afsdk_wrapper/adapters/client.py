@@ -5,6 +5,7 @@ import 時に OSIsoft.AF を読み込むため、本番では先に load_afsdk()
 
 from collections.abc import Callable, Generator, Iterable, Iterator, Sequence
 from contextlib import closing
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import overload
 
@@ -19,9 +20,9 @@ from OSIsoft.AF.PI import (
     PIServer,
     PIServers,
 )
-from OSIsoft.AF.Time import AFTimeSpan
+from OSIsoft.AF.Time import AFTime, AFTimeRange, AFTimeSpan
 from System import TimeSpan
-from System.Collections.Generic import Dictionary
+from System.Collections.Generic import Dictionary, List
 
 from afsdk_wrapper.adapters import bridge, convert
 from afsdk_wrapper.adapters.convert import IntervalInput, TimeInput
@@ -44,17 +45,22 @@ from afsdk_wrapper.core import (
     PointErrorKind,
     PointInfo,
     PointSummaries,
+    PointSummaryColumns,
     PointValue,
     PointValues,
     RetrievalMode,
     SummariesResult,
+    SummaryColumnsResult,
     SummaryType,
     TimestampCalculation,
     ValueResult,
     ValuesResult,
     advance_chunk_cursor,
+    check_monotonic_times,
     check_positive,
+    check_summary_window,
     concat_point_columns,
+    concat_point_summary_columns,
     order_result_indices,
     order_results,
     plan_time_windows,
@@ -205,6 +211,32 @@ def _resolve_time_bounds(start: TimeInput, end: TimeInput) -> tuple[datetime, da
         return start.astimezone(UTC), end.astimezone(UTC)
     time_range = convert.to_af_time_range(start, end)
     return convert.to_datetime(time_range.StartTime), convert.to_datetime(time_range.EndTime)
+
+
+@dataclass(frozen=True, slots=True)
+class _BulkPaging:
+    """検証済みの一括取得のページング方法。
+
+    make_config は一括呼び出しごとに新しい PIPagingConfiguration を作る（Error を呼び出しごとに
+    分けるため）。parallel は C# ブリッジの有界並列取得に渡すページの種類・大きさ・
+    タイムアウト秒で、並列取得を使わない場合は None。
+    """
+
+    make_config: Callable[[], PIPagingConfiguration]
+    parallel: tuple[PIPageType, int, float] | None
+    max_concurrency: int
+
+
+@dataclass(frozen=True, slots=True)
+class _Retrieval[T]:
+    """検証済みの取得要求。単一タグ・一括の取得を遅延イテレータで返す関数の組。
+
+    公開メソッドは呼び出し時に引数とページング設定を検証して作る。iter_* はイテレータをそのまま
+    返し、iter_ の付かないメソッドはイテレータを読み切って結合する。
+    """
+
+    single: Callable[[PIPoint], Iterator[T]]
+    bulk: Callable[[ResolvedPoints], Iterator[T | PointError]]
 
 
 class PIClient:
@@ -781,6 +813,135 @@ class PIClient:
         )
 
     @overload
+    def recorded_values_by_count_columns(
+        self,
+        tags: str,
+        start: TimeInput,
+        count: int,
+        forward: bool = ...,
+        boundary: BoundaryType = ...,
+        *,
+        chunk_max_count: int | None = ...,
+        filter_expression: str | None = ...,
+        include_filtered: bool = ...,
+        max_concurrency: int = ...,
+    ) -> PointColumns: ...
+    @overload
+    def recorded_values_by_count_columns(
+        self,
+        tags: BulkTags,
+        start: TimeInput,
+        count: int,
+        forward: bool = ...,
+        boundary: BoundaryType = ...,
+        *,
+        chunk_max_count: int | None = ...,
+        filter_expression: str | None = ...,
+        include_filtered: bool = ...,
+        max_concurrency: int = ...,
+    ) -> tuple[ColumnsResult, ...]: ...
+    def recorded_values_by_count_columns(
+        self,
+        tags: str | BulkTags,
+        start: TimeInput,
+        count: int,
+        forward: bool = True,
+        boundary: BoundaryType = BoundaryType.INSIDE,
+        *,
+        chunk_max_count: int | None = None,
+        filter_expression: str | None = None,
+        include_filtered: bool = False,
+        max_concurrency: int = 1,
+    ) -> PointColumns | tuple[ColumnsResult, ...]:
+        """開始時刻から指定件数の記録値を列指向の連続配列（PointColumns）で返す。
+
+        chunk_max_count を指定すると 1 回の要求を chunk_max_count 件以下に分け、境界の重複を
+        除いてから Rust の concat_point_columns で結合する。
+        """
+        retrieval = self._recorded_by_count_retrieval(
+            start,
+            count,
+            forward,
+            boundary,
+            chunk_max_count=chunk_max_count,
+            filter_expression=filter_expression,
+            include_filtered=include_filtered,
+            paging=self._bulk_paging(
+                max_concurrency=max_concurrency, parallel_method=bridge.PARALLEL_RECORDED_BY_COUNT
+            ),
+        )
+        return self._collect_columns(tags, retrieval)
+
+    @overload
+    def iter_recorded_values_by_count_columns(
+        self,
+        tags: str,
+        start: TimeInput,
+        count: int,
+        forward: bool = ...,
+        boundary: BoundaryType = ...,
+        *,
+        chunk_max_count: int | None = ...,
+        filter_expression: str | None = ...,
+        include_filtered: bool = ...,
+        page_type: PageType | None = ...,
+        page_size: int | None = ...,
+        operation_timeout: timedelta | None = ...,
+        max_concurrency: int = ...,
+    ) -> Iterator[PointColumns]: ...
+    @overload
+    def iter_recorded_values_by_count_columns(
+        self,
+        tags: BulkTags,
+        start: TimeInput,
+        count: int,
+        forward: bool = ...,
+        boundary: BoundaryType = ...,
+        *,
+        chunk_max_count: int | None = ...,
+        filter_expression: str | None = ...,
+        include_filtered: bool = ...,
+        page_type: PageType | None = ...,
+        page_size: int | None = ...,
+        operation_timeout: timedelta | None = ...,
+        max_concurrency: int = ...,
+    ) -> Iterator[ColumnsResult]: ...
+    def iter_recorded_values_by_count_columns(
+        self,
+        tags: str | BulkTags,
+        start: TimeInput,
+        count: int,
+        forward: bool = True,
+        boundary: BoundaryType = BoundaryType.INSIDE,
+        *,
+        chunk_max_count: int | None = None,
+        filter_expression: str | None = None,
+        include_filtered: bool = False,
+        page_type: PageType | None = None,
+        page_size: int | None = None,
+        operation_timeout: timedelta | None = None,
+        max_concurrency: int = 1,
+    ) -> Iterator[PointColumns] | Iterator[ColumnsResult]:
+        """開始時刻から指定件数の記録値を列指向チャンク（PointColumns）として遅延ストリーミングで返す。"""
+        retrieval = self._recorded_by_count_retrieval(
+            start,
+            count,
+            forward,
+            boundary,
+            chunk_max_count=chunk_max_count,
+            filter_expression=filter_expression,
+            include_filtered=include_filtered,
+            paging=self._bulk_paging(
+                page_type=page_type,
+                page_size=page_size,
+                operation_timeout=operation_timeout,
+                max_concurrency=max_concurrency,
+                parallel_method=bridge.PARALLEL_RECORDED_BY_COUNT,
+            ),
+        )
+        return self._iterate(tags, retrieval)
+
+    @overload
     def interpolated_value(self, tags: str, time: TimeInput) -> PointValue: ...
     @overload
     def interpolated_value(self, tags: BulkTags, time: TimeInput) -> tuple[ValueResult, ...]: ...
@@ -1185,6 +1346,119 @@ class PIClient:
         )
 
     @overload
+    def interpolated_values_by_count_columns(
+        self,
+        tags: str,
+        start: TimeInput,
+        end: TimeInput,
+        count: int,
+        *,
+        filter_expression: str | None = ...,
+        include_filtered: bool = ...,
+        max_concurrency: int = ...,
+    ) -> PointColumns: ...
+    @overload
+    def interpolated_values_by_count_columns(
+        self,
+        tags: BulkTags,
+        start: TimeInput,
+        end: TimeInput,
+        count: int,
+        *,
+        filter_expression: str | None = ...,
+        include_filtered: bool = ...,
+        max_concurrency: int = ...,
+    ) -> tuple[ColumnsResult, ...]: ...
+    def interpolated_values_by_count_columns(
+        self,
+        tags: str | BulkTags,
+        start: TimeInput,
+        end: TimeInput,
+        count: int,
+        *,
+        filter_expression: str | None = None,
+        include_filtered: bool = False,
+        max_concurrency: int = 1,
+    ) -> PointColumns | tuple[ColumnsResult, ...]:
+        """期間内を等間隔に指定件数で内挿した値を列指向の連続配列（PointColumns）で返す。
+
+        時間の分割は提供しない（docs/large-data-retrieval-design.md の R15）。
+        """
+        retrieval = self._interpolated_by_count_retrieval(
+            start,
+            end,
+            count,
+            filter_expression=filter_expression,
+            include_filtered=include_filtered,
+            paging=self._bulk_paging(
+                max_concurrency=max_concurrency,
+                parallel_method=bridge.PARALLEL_INTERPOLATED_BY_COUNT,
+            ),
+        )
+        return self._collect_columns(tags, retrieval)
+
+    @overload
+    def iter_interpolated_values_by_count_columns(
+        self,
+        tags: str,
+        start: TimeInput,
+        end: TimeInput,
+        count: int,
+        *,
+        filter_expression: str | None = ...,
+        include_filtered: bool = ...,
+        page_type: PageType | None = ...,
+        page_size: int | None = ...,
+        operation_timeout: timedelta | None = ...,
+        max_concurrency: int = ...,
+    ) -> Iterator[PointColumns]: ...
+    @overload
+    def iter_interpolated_values_by_count_columns(
+        self,
+        tags: BulkTags,
+        start: TimeInput,
+        end: TimeInput,
+        count: int,
+        *,
+        filter_expression: str | None = ...,
+        include_filtered: bool = ...,
+        page_type: PageType | None = ...,
+        page_size: int | None = ...,
+        operation_timeout: timedelta | None = ...,
+        max_concurrency: int = ...,
+    ) -> Iterator[ColumnsResult]: ...
+    def iter_interpolated_values_by_count_columns(
+        self,
+        tags: str | BulkTags,
+        start: TimeInput,
+        end: TimeInput,
+        count: int,
+        *,
+        filter_expression: str | None = None,
+        include_filtered: bool = False,
+        page_type: PageType | None = None,
+        page_size: int | None = None,
+        operation_timeout: timedelta | None = None,
+        max_concurrency: int = 1,
+    ) -> Iterator[PointColumns] | Iterator[ColumnsResult]:
+        """件数指定の内挿値を列指向チャンク（PointColumns）として遅延ストリーミングで返す。"""
+        retrieval = self._interpolated_by_count_retrieval(
+            start,
+            end,
+            count,
+            filter_expression=filter_expression,
+            include_filtered=include_filtered,
+            paging=self._bulk_paging(
+                page_type=page_type,
+                page_size=page_size,
+                operation_timeout=operation_timeout,
+                max_concurrency=max_concurrency,
+                parallel_method=bridge.PARALLEL_INTERPOLATED_BY_COUNT,
+            ),
+        )
+        return self._iterate(tags, retrieval)
+
+    @overload
     def interpolated_values_at_times(
         self,
         tags: str,
@@ -1221,6 +1495,112 @@ class PIClient:
                 af_times, filter_expression, include_filtered, paging
             ),
         )
+
+    @overload
+    def interpolated_values_at_times_columns(
+        self,
+        tags: str,
+        times: Sequence[TimeInput],
+        *,
+        chunk_size: int | None = ...,
+        filter_expression: str | None = ...,
+        include_filtered: bool = ...,
+        max_concurrency: int = ...,
+    ) -> PointColumns: ...
+    @overload
+    def interpolated_values_at_times_columns(
+        self,
+        tags: BulkTags,
+        times: Sequence[TimeInput],
+        *,
+        chunk_size: int | None = ...,
+        filter_expression: str | None = ...,
+        include_filtered: bool = ...,
+        max_concurrency: int = ...,
+    ) -> tuple[ColumnsResult, ...]: ...
+    def interpolated_values_at_times_columns(
+        self,
+        tags: str | BulkTags,
+        times: Sequence[TimeInput],
+        *,
+        chunk_size: int | None = None,
+        filter_expression: str | None = None,
+        include_filtered: bool = False,
+        max_concurrency: int = 1,
+    ) -> PointColumns | tuple[ColumnsResult, ...]:
+        """指定した各時刻の内挿値を列指向の連続配列（PointColumns）で返す。
+
+        chunk_size を指定すると時刻の列を chunk_size 件ずつに分けて要求し、Rust の
+        concat_point_columns で結合する。
+        """
+        retrieval = self._at_times_retrieval(
+            times,
+            chunk_size=chunk_size,
+            filter_expression=filter_expression,
+            include_filtered=include_filtered,
+            paging=self._bulk_paging(
+                max_concurrency=max_concurrency,
+                parallel_method=bridge.PARALLEL_INTERPOLATED_AT_TIMES,
+            ),
+        )
+        return self._collect_columns(tags, retrieval)
+
+    @overload
+    def iter_interpolated_values_at_times_columns(
+        self,
+        tags: str,
+        times: Sequence[TimeInput],
+        *,
+        chunk_size: int | None = ...,
+        filter_expression: str | None = ...,
+        include_filtered: bool = ...,
+        page_type: PageType | None = ...,
+        page_size: int | None = ...,
+        operation_timeout: timedelta | None = ...,
+        max_concurrency: int = ...,
+    ) -> Iterator[PointColumns]: ...
+    @overload
+    def iter_interpolated_values_at_times_columns(
+        self,
+        tags: BulkTags,
+        times: Sequence[TimeInput],
+        *,
+        chunk_size: int | None = ...,
+        filter_expression: str | None = ...,
+        include_filtered: bool = ...,
+        page_type: PageType | None = ...,
+        page_size: int | None = ...,
+        operation_timeout: timedelta | None = ...,
+        max_concurrency: int = ...,
+    ) -> Iterator[ColumnsResult]: ...
+    def iter_interpolated_values_at_times_columns(
+        self,
+        tags: str | BulkTags,
+        times: Sequence[TimeInput],
+        *,
+        chunk_size: int | None = None,
+        filter_expression: str | None = None,
+        include_filtered: bool = False,
+        page_type: PageType | None = None,
+        page_size: int | None = None,
+        operation_timeout: timedelta | None = None,
+        max_concurrency: int = 1,
+    ) -> Iterator[PointColumns] | Iterator[ColumnsResult]:
+        """指定時刻の内挿値を列指向チャンク（PointColumns）として遅延ストリーミングで返す。"""
+        retrieval = self._at_times_retrieval(
+            times,
+            chunk_size=chunk_size,
+            filter_expression=filter_expression,
+            include_filtered=include_filtered,
+            paging=self._bulk_paging(
+                page_type=page_type,
+                page_size=page_size,
+                operation_timeout=operation_timeout,
+                max_concurrency=max_concurrency,
+                parallel_method=bridge.PARALLEL_INTERPOLATED_AT_TIMES,
+            ),
+        )
+        return self._iterate(tags, retrieval)
 
     @overload
     def plot_values(
@@ -1430,6 +1810,135 @@ class PIClient:
         return order_results(resolved.requested_tags, results)
 
     @overload
+    def summaries_columns(
+        self,
+        tags: str,
+        start: TimeInput,
+        end: TimeInput,
+        duration: IntervalInput,
+        summary_types: Iterable[SummaryType],
+        basis: CalculationBasis = ...,
+        timestamp: TimestampCalculation = ...,
+        *,
+        window: timedelta | None = ...,
+        max_concurrency: int = ...,
+    ) -> PointSummaryColumns: ...
+    @overload
+    def summaries_columns(
+        self,
+        tags: BulkTags,
+        start: TimeInput,
+        end: TimeInput,
+        duration: IntervalInput,
+        summary_types: Iterable[SummaryType],
+        basis: CalculationBasis = ...,
+        timestamp: TimestampCalculation = ...,
+        *,
+        window: timedelta | None = ...,
+        max_concurrency: int = ...,
+    ) -> tuple[SummaryColumnsResult, ...]: ...
+    def summaries_columns(
+        self,
+        tags: str | BulkTags,
+        start: TimeInput,
+        end: TimeInput,
+        duration: IntervalInput,
+        summary_types: Iterable[SummaryType],
+        basis: CalculationBasis = CalculationBasis.TIME_WEIGHTED,
+        timestamp: TimestampCalculation = TimestampCalculation.AUTO,
+        *,
+        window: timedelta | None = None,
+        max_concurrency: int = 1,
+    ) -> PointSummaryColumns | tuple[SummaryColumnsResult, ...]:
+        """一定間隔の区間ごとのサマリーを列指向（PointSummaryColumns）で返す。
+
+        window を指定すると時間窓ごとに取得し、Rust の concat_point_summary_columns で結合する
+        （区間は重ならないため、重複除去はしない）。
+        """
+        retrieval = self._summaries_retrieval(
+            start,
+            end,
+            duration,
+            summary_types,
+            basis,
+            timestamp,
+            window=window,
+            paging=self._bulk_paging(
+                max_concurrency=max_concurrency, parallel_method=bridge.PARALLEL_SUMMARIES
+            ),
+        )
+        return self._collect_summaries(tags, retrieval)
+
+    @overload
+    def iter_summaries_columns(
+        self,
+        tags: str,
+        start: TimeInput,
+        end: TimeInput,
+        duration: IntervalInput,
+        summary_types: Iterable[SummaryType],
+        basis: CalculationBasis = ...,
+        timestamp: TimestampCalculation = ...,
+        *,
+        window: timedelta | None = ...,
+        page_type: PageType | None = ...,
+        page_size: int | None = ...,
+        operation_timeout: timedelta | None = ...,
+        max_concurrency: int = ...,
+    ) -> Iterator[PointSummaryColumns]: ...
+    @overload
+    def iter_summaries_columns(
+        self,
+        tags: BulkTags,
+        start: TimeInput,
+        end: TimeInput,
+        duration: IntervalInput,
+        summary_types: Iterable[SummaryType],
+        basis: CalculationBasis = ...,
+        timestamp: TimestampCalculation = ...,
+        *,
+        window: timedelta | None = ...,
+        page_type: PageType | None = ...,
+        page_size: int | None = ...,
+        operation_timeout: timedelta | None = ...,
+        max_concurrency: int = ...,
+    ) -> Iterator[SummaryColumnsResult]: ...
+    def iter_summaries_columns(
+        self,
+        tags: str | BulkTags,
+        start: TimeInput,
+        end: TimeInput,
+        duration: IntervalInput,
+        summary_types: Iterable[SummaryType],
+        basis: CalculationBasis = CalculationBasis.TIME_WEIGHTED,
+        timestamp: TimestampCalculation = TimestampCalculation.AUTO,
+        *,
+        window: timedelta | None = None,
+        page_type: PageType | None = None,
+        page_size: int | None = None,
+        operation_timeout: timedelta | None = None,
+        max_concurrency: int = 1,
+    ) -> Iterator[PointSummaryColumns] | Iterator[SummaryColumnsResult]:
+        """区間ごとのサマリーを列指向チャンク（PointSummaryColumns）として遅延ストリーミングで返す。"""
+        retrieval = self._summaries_retrieval(
+            start,
+            end,
+            duration,
+            summary_types,
+            basis,
+            timestamp,
+            window=window,
+            paging=self._bulk_paging(
+                page_type=page_type,
+                page_size=page_size,
+                operation_timeout=operation_timeout,
+                max_concurrency=max_concurrency,
+                parallel_method=bridge.PARALLEL_SUMMARIES,
+            ),
+        )
+        return self._iterate(tags, retrieval)
+
+    @overload
     def summary(
         self,
         tags: str,
@@ -1458,33 +1967,135 @@ class PIClient:
         basis: CalculationBasis = CalculationBasis.TIME_WEIGHTED,
         timestamp: TimestampCalculation = TimestampCalculation.AUTO,
     ) -> PointSummaries | tuple[SummariesResult, ...]:
-        """期間全体のサマリー。各種別の値は 1 件の列。
-
-        一括版は疑似 AF SDK の対象範囲に PIPointList.Summary がないため、
-        PI Point ごとに PIPoint.Summary を呼んで同じ形に揃える（リファレンスと異なる実装）。
-        """
+        """期間全体のサマリー。各種別の値は 1 件の列。"""
         time_range = convert.to_af_time_range(start, end)
         af_types = convert.to_af_summary_types(summary_types)
         af_basis = convert.to_af_calculation_basis(basis)
         af_timestamp = convert.to_af_timestamp_calculation(timestamp)
-
-        def call(point: PIPoint) -> PointSummaries:
-            result = point.Summary(time_range, af_types, af_basis, af_timestamp)
-            return _to_summary(point.Name, result)
-
         if isinstance(tags, str):
             point = self._find_one(tags)
             with translate_errors():
-                return call(point)
+                result = point.Summary(time_range, af_types, af_basis, af_timestamp)
+                return _to_summary(point.Name, result)
         resolved = self._ensure_resolved(tags)
         results: list[SummariesResult] = []
-        for point in resolved._found_points:
-            try:
-                with translate_errors():
-                    results.append(call(point))
-            except PointDataError as error:
-                results.append(PointError(point.Name, PointErrorKind.DATA_ERROR, str(error)))
+        if resolved._found_points:
+            paging = self._make_paging_config()
+            with translate_errors(paging):
+                bulk = resolved._point_list.Summary(
+                    time_range, af_types, af_basis, af_timestamp, paging
+                )
+                results = [_bulk_summary(result) for result in bulk]
         return order_results(resolved.requested_tags, results)
+
+    @overload
+    def summary_columns(
+        self,
+        tags: str,
+        start: TimeInput,
+        end: TimeInput,
+        summary_types: Iterable[SummaryType],
+        basis: CalculationBasis = ...,
+        timestamp: TimestampCalculation = ...,
+        *,
+        max_concurrency: int = ...,
+    ) -> PointSummaryColumns: ...
+    @overload
+    def summary_columns(
+        self,
+        tags: BulkTags,
+        start: TimeInput,
+        end: TimeInput,
+        summary_types: Iterable[SummaryType],
+        basis: CalculationBasis = ...,
+        timestamp: TimestampCalculation = ...,
+        *,
+        max_concurrency: int = ...,
+    ) -> tuple[SummaryColumnsResult, ...]: ...
+    def summary_columns(
+        self,
+        tags: str | BulkTags,
+        start: TimeInput,
+        end: TimeInput,
+        summary_types: Iterable[SummaryType],
+        basis: CalculationBasis = CalculationBasis.TIME_WEIGHTED,
+        timestamp: TimestampCalculation = TimestampCalculation.AUTO,
+        *,
+        max_concurrency: int = 1,
+    ) -> PointSummaryColumns | tuple[SummaryColumnsResult, ...]:
+        """期間全体のサマリーを列指向（PointSummaryColumns。各種別の列は 1 件）で返す。"""
+        retrieval = self._summary_retrieval(
+            start,
+            end,
+            summary_types,
+            basis,
+            timestamp,
+            paging=self._bulk_paging(
+                max_concurrency=max_concurrency, parallel_method=bridge.PARALLEL_SUMMARY
+            ),
+        )
+        return self._collect_summaries(tags, retrieval)
+
+    @overload
+    def iter_summary_columns(
+        self,
+        tags: str,
+        start: TimeInput,
+        end: TimeInput,
+        summary_types: Iterable[SummaryType],
+        basis: CalculationBasis = ...,
+        timestamp: TimestampCalculation = ...,
+        *,
+        page_type: PageType | None = ...,
+        page_size: int | None = ...,
+        operation_timeout: timedelta | None = ...,
+        max_concurrency: int = ...,
+    ) -> Iterator[PointSummaryColumns]: ...
+    @overload
+    def iter_summary_columns(
+        self,
+        tags: BulkTags,
+        start: TimeInput,
+        end: TimeInput,
+        summary_types: Iterable[SummaryType],
+        basis: CalculationBasis = ...,
+        timestamp: TimestampCalculation = ...,
+        *,
+        page_type: PageType | None = ...,
+        page_size: int | None = ...,
+        operation_timeout: timedelta | None = ...,
+        max_concurrency: int = ...,
+    ) -> Iterator[SummaryColumnsResult]: ...
+    def iter_summary_columns(
+        self,
+        tags: str | BulkTags,
+        start: TimeInput,
+        end: TimeInput,
+        summary_types: Iterable[SummaryType],
+        basis: CalculationBasis = CalculationBasis.TIME_WEIGHTED,
+        timestamp: TimestampCalculation = TimestampCalculation.AUTO,
+        *,
+        page_type: PageType | None = None,
+        page_size: int | None = None,
+        operation_timeout: timedelta | None = None,
+        max_concurrency: int = 1,
+    ) -> Iterator[PointSummaryColumns] | Iterator[SummaryColumnsResult]:
+        """期間全体のサマリー（PointSummaryColumns）を遅延ストリーミングで返す。"""
+        retrieval = self._summary_retrieval(
+            start,
+            end,
+            summary_types,
+            basis,
+            timestamp,
+            paging=self._bulk_paging(
+                page_type=page_type,
+                page_size=page_size,
+                operation_timeout=operation_timeout,
+                max_concurrency=max_concurrency,
+                parallel_method=bridge.PARALLEL_SUMMARY,
+            ),
+        )
+        return self._iterate(tags, retrieval)
 
     def _make_paging_config(
         self,
@@ -1596,6 +2207,421 @@ class PIClient:
             results = list(_iter_stream_columns(stream, paging))
         return order_results(resolved.requested_tags, results)
 
+    def _bulk_paging(
+        self,
+        *,
+        page_type: PageType | None = None,
+        page_size: int | None = None,
+        operation_timeout: timedelta | None = None,
+        max_concurrency: int,
+        parallel_method: str,
+    ) -> _BulkPaging:
+        """並列度とページング設定を呼び出し時に検証し、一括取得のページング方法を決める。
+
+        max_concurrency が 2 以上で、C# ブリッジに parallel_method の並列取得があれば並列取得を使う
+        （旧版の DLL でメソッドがなければ直列の経路にフォールバックする）。
+        """
+        _check_max_concurrency(max_concurrency)
+        self._make_paging_config(
+            page_type=page_type, page_size=page_size, operation_timeout=operation_timeout
+        )
+        parallel: tuple[PIPageType, int, float] | None = None
+        if max_concurrency > 1 and bridge.supports_parallel(parallel_method):
+            parallel = self._resolve_parallel_paging(
+                page_type=page_type, page_size=page_size, operation_timeout=operation_timeout
+            )
+        return _BulkPaging(
+            make_config=lambda: self._make_paging_config(
+                page_type=page_type, page_size=page_size, operation_timeout=operation_timeout
+            ),
+            parallel=parallel,
+            max_concurrency=max_concurrency,
+        )
+
+    def _iterate[T](
+        self, tags: str | BulkTags, retrieval: _Retrieval[T]
+    ) -> Iterator[T] | Iterator[T | PointError]:
+        if isinstance(tags, str):
+            return retrieval.single(self._find_one(tags))
+        return _run_bulk(retrieval, self._ensure_resolved(tags))
+
+    def _collect_columns(
+        self, tags: str | BulkTags, retrieval: _Retrieval[PointColumns]
+    ) -> PointColumns | tuple[ColumnsResult, ...]:
+        if isinstance(tags, str):
+            point = self._find_one(tags)
+            return _collect_single_columns(point.Name, retrieval.single(point))
+        resolved = self._ensure_resolved(tags)
+        return _collect_bulk_columns(resolved, _run_bulk(retrieval, resolved))
+
+    def _collect_summaries(
+        self, tags: str | BulkTags, retrieval: _Retrieval[PointSummaryColumns]
+    ) -> PointSummaryColumns | tuple[SummaryColumnsResult, ...]:
+        if isinstance(tags, str):
+            point = self._find_one(tags)
+            return _collect_single_summaries(point.Name, retrieval.single(point))
+        resolved = self._ensure_resolved(tags)
+        return _collect_bulk(
+            resolved,
+            _run_bulk(retrieval, resolved),
+            concat_point_summary_columns,
+            lambda name: PointSummaryColumns(name, {}),
+        )
+
+    def _summaries_retrieval(
+        self,
+        start: TimeInput,
+        end: TimeInput,
+        duration: IntervalInput,
+        summary_types: Iterable[SummaryType],
+        basis: CalculationBasis,
+        timestamp: TimestampCalculation,
+        *,
+        window: timedelta | None,
+        paging: _BulkPaging,
+    ) -> _Retrieval[PointSummaryColumns]:
+        af_types = convert.to_af_summary_types(summary_types)
+        af_basis = convert.to_af_calculation_basis(basis)
+        af_timestamp = convert.to_af_timestamp_calculation(timestamp)
+        span = convert.to_af_time_span(duration)
+        if window is None:
+            ranges: tuple[AFTimeRange, ...] = (convert.to_af_time_range(start, end),)
+        else:
+            ranges = tuple(
+                convert.to_af_time_range(w_start, w_end)
+                for w_start, w_end in _plan_summary_windows(start, end, duration, window, basis)
+            )
+        parallel = paging.parallel
+
+        def open_parallel(
+            point_list: PIPointList,
+        ) -> Generator[tuple[int, SummaryColumnsResult], None, None] | None:
+            assert parallel is not None
+            return bridge.iter_parallel_summaries(
+                point_list,
+                convert.to_af_time_range_list(ranges),
+                span,
+                af_types,
+                af_basis,
+                af_timestamp,
+                *parallel,
+                paging.max_concurrency,
+            )
+
+        def single(point: PIPoint) -> Iterator[PointSummaryColumns]:
+            if parallel is not None and len(ranges) > 1:
+                return _iter_single_parallel(lambda: open_parallel(_point_list((point,))))
+            name = point.Name
+            return _iter_single_requests(
+                ranges,
+                lambda af_range: convert.to_point_summary_columns(
+                    name, point.Summaries(af_range, span, af_types, af_basis, af_timestamp)
+                ),
+            )
+
+        def bulk(resolved: ResolvedPoints) -> Iterator[SummaryColumnsResult]:
+            if parallel is not None:
+                return _iter_parallel_non_windowed(
+                    lambda: open_parallel(resolved._point_list), resolved._missing_errors
+                )
+            return _chain_missing(
+                _iter_bulk_requests(
+                    resolved._point_list,
+                    ranges,
+                    lambda point_list, af_range, config: point_list.Summaries(
+                        af_range, span, af_types, af_basis, af_timestamp, config
+                    ),
+                    _iter_summaries_stream,
+                    paging.make_config,
+                ),
+                resolved._missing_errors,
+            )
+
+        return _Retrieval(single, bulk)
+
+    def _summary_retrieval(
+        self,
+        start: TimeInput,
+        end: TimeInput,
+        summary_types: Iterable[SummaryType],
+        basis: CalculationBasis,
+        timestamp: TimestampCalculation,
+        *,
+        paging: _BulkPaging,
+    ) -> _Retrieval[PointSummaryColumns]:
+        time_range = convert.to_af_time_range(start, end)
+        af_types = convert.to_af_summary_types(summary_types)
+        af_basis = convert.to_af_calculation_basis(basis)
+        af_timestamp = convert.to_af_timestamp_calculation(timestamp)
+        parallel = paging.parallel
+
+        def single(point: PIPoint) -> Iterator[PointSummaryColumns]:
+            name = point.Name
+            return _iter_single_requests(
+                (time_range,),
+                lambda af_range: convert.summary_to_point_summary_columns(
+                    name, point.Summary(af_range, af_types, af_basis, af_timestamp)
+                ),
+            )
+
+        def bulk(resolved: ResolvedPoints) -> Iterator[SummaryColumnsResult]:
+            if parallel is not None:
+                return _iter_parallel_non_windowed(
+                    lambda: bridge.iter_parallel_summary(
+                        resolved._point_list,
+                        time_range,
+                        af_types,
+                        af_basis,
+                        af_timestamp,
+                        *parallel,
+                        paging.max_concurrency,
+                    ),
+                    resolved._missing_errors,
+                )
+            return _chain_missing(
+                _iter_bulk_requests(
+                    resolved._point_list,
+                    (time_range,),
+                    lambda point_list, af_range, config: point_list.Summary(
+                        af_range, af_types, af_basis, af_timestamp, config
+                    ),
+                    _iter_summary_stream,
+                    paging.make_config,
+                ),
+                resolved._missing_errors,
+            )
+
+        return _Retrieval(single, bulk)
+
+    def _recorded_by_count_retrieval(
+        self,
+        start: TimeInput,
+        count: int,
+        forward: bool,
+        boundary: BoundaryType,
+        *,
+        chunk_max_count: int | None,
+        filter_expression: str | None,
+        include_filtered: bool,
+        paging: _BulkPaging,
+    ) -> _Retrieval[PointColumns]:
+        check_positive("count", count)
+        af_start = convert.to_af_time(start)
+        af_boundary = convert.to_af_boundary_type(boundary)
+        if chunk_max_count is not None:
+            check_positive("chunk_max_count", chunk_max_count)
+            if boundary is not BoundaryType.INSIDE:
+                raise InvalidArgumentError("chunk_max_count requires BoundaryType.INSIDE")
+            if include_filtered:
+                raise InvalidArgumentError(
+                    "chunk_max_count cannot be combined with include_filtered=True"
+                )
+        first_count = count if chunk_max_count is None else min(count, chunk_max_count)
+        parallel = paging.parallel
+
+        def single(point: PIPoint) -> Iterator[PointColumns]:
+            name = point.Name
+            if chunk_max_count is None:
+                return _iter_single_requests(
+                    (af_start,),
+                    lambda time: convert.to_point_columns(
+                        name,
+                        point.RecordedValuesByCount(
+                            time, count, forward, af_boundary, filter_expression, include_filtered
+                        ),
+                    ),
+                )
+            return _iter_by_count_pages(
+                point,
+                name,
+                af_start,
+                None,
+                count,
+                forward=forward,
+                af_boundary=af_boundary,
+                chunk_max_count=chunk_max_count,
+                filter_expression=filter_expression,
+            )
+
+        def bulk(resolved: ResolvedPoints) -> Iterator[ColumnsResult]:
+            first_pages: Iterator[ColumnsResult]
+            if parallel is not None:
+                first_pages = _iter_parallel_non_windowed(
+                    lambda: bridge.iter_parallel_recorded_by_count(
+                        resolved._point_list,
+                        af_start,
+                        first_count,
+                        forward,
+                        af_boundary,
+                        filter_expression,
+                        include_filtered,
+                        *parallel,
+                        paging.max_concurrency,
+                    ),
+                    (),
+                )
+            else:
+                first_pages = _iter_bulk_requests(
+                    resolved._point_list,
+                    (af_start,),
+                    lambda point_list, time, config: point_list.RecordedValuesByCount(
+                        time,
+                        first_count,
+                        forward,
+                        af_boundary,
+                        filter_expression,
+                        include_filtered,
+                        config,
+                    ),
+                    _iter_stream_columns,
+                    paging.make_config,
+                )
+            if chunk_max_count is None:
+                return _chain_missing(first_pages, resolved._missing_errors)
+            return _iter_bulk_by_count_chunked(
+                resolved,
+                first_pages,
+                count=count,
+                first_count=first_count,
+                forward=forward,
+                af_boundary=af_boundary,
+                chunk_max_count=chunk_max_count,
+                filter_expression=filter_expression,
+            )
+
+        return _Retrieval(single, bulk)
+
+    def _interpolated_by_count_retrieval(
+        self,
+        start: TimeInput,
+        end: TimeInput,
+        count: int,
+        *,
+        filter_expression: str | None,
+        include_filtered: bool,
+        paging: _BulkPaging,
+    ) -> _Retrieval[PointColumns]:
+        check_positive("count", count)
+        time_range = convert.to_af_time_range(start, end)
+        parallel = paging.parallel
+
+        def single(point: PIPoint) -> Iterator[PointColumns]:
+            name = point.Name
+            return _iter_single_requests(
+                (time_range,),
+                lambda af_range: convert.to_point_columns(
+                    name,
+                    point.InterpolatedValuesByCount(
+                        af_range, count, filter_expression, include_filtered
+                    ),
+                ),
+            )
+
+        def bulk(resolved: ResolvedPoints) -> Iterator[ColumnsResult]:
+            if parallel is not None:
+                return _iter_parallel_non_windowed(
+                    lambda: bridge.iter_parallel_interpolated_by_count(
+                        resolved._point_list,
+                        time_range,
+                        count,
+                        filter_expression,
+                        include_filtered,
+                        *parallel,
+                        paging.max_concurrency,
+                    ),
+                    resolved._missing_errors,
+                )
+            return _chain_missing(
+                _iter_bulk_requests(
+                    resolved._point_list,
+                    (time_range,),
+                    lambda point_list, af_range, config: point_list.InterpolatedValuesByCount(
+                        af_range, count, filter_expression, include_filtered, config
+                    ),
+                    _iter_stream_columns,
+                    paging.make_config,
+                ),
+                resolved._missing_errors,
+            )
+
+        return _Retrieval(single, bulk)
+
+    def _at_times_retrieval(
+        self,
+        times: Sequence[TimeInput],
+        *,
+        chunk_size: int | None,
+        filter_expression: str | None,
+        include_filtered: bool,
+        paging: _BulkPaging,
+    ) -> _Retrieval[PointColumns]:
+        af_times = [convert.to_af_time(time) for time in times]
+        chunks: tuple[List[AFTime], ...]
+        if chunk_size is None:
+            chunks = (convert.af_time_list(af_times),)
+            times_per_chunk = len(af_times)
+        else:
+            check_positive("chunk_size", chunk_size)
+            if include_filtered:
+                raise InvalidArgumentError(
+                    "chunk_size cannot be combined with include_filtered=True"
+                )
+            # InterpolatedValuesAtTimes は単調でない時刻の列を拒むため、分割する前に列全体を検査する
+            check_monotonic_times([time.UtcSeconds for time in af_times])
+            chunks = tuple(
+                convert.af_time_list(af_times[index : index + chunk_size])
+                for index in range(0, len(af_times), chunk_size)
+            ) or (convert.af_time_list(()),)
+            times_per_chunk = chunk_size
+        # C# ブリッジの並列取得は空の時刻の列を受け付けないため、空なら直列で 1 回だけ呼ぶ
+        parallel = paging.parallel if af_times else None
+
+        def open_parallel(
+            point_list: PIPointList,
+        ) -> Generator[tuple[int, ColumnsResult], None, None] | None:
+            assert parallel is not None
+            return bridge.iter_parallel_interpolated_at_times(
+                point_list,
+                convert.af_time_list(af_times),
+                times_per_chunk,
+                filter_expression,
+                include_filtered,
+                *parallel,
+                paging.max_concurrency,
+            )
+
+        def single(point: PIPoint) -> Iterator[PointColumns]:
+            if parallel is not None and len(chunks) > 1:
+                return _iter_single_parallel(lambda: open_parallel(_point_list((point,))))
+            name = point.Name
+            return _iter_single_requests(
+                chunks,
+                lambda chunk: convert.to_point_columns(
+                    name,
+                    point.InterpolatedValuesAtTimes(chunk, filter_expression, include_filtered),
+                ),
+            )
+
+        def bulk(resolved: ResolvedPoints) -> Iterator[ColumnsResult]:
+            if parallel is not None:
+                return _iter_parallel_non_windowed(
+                    lambda: open_parallel(resolved._point_list), resolved._missing_errors
+                )
+            return _chain_missing(
+                _iter_bulk_requests(
+                    resolved._point_list,
+                    chunks,
+                    lambda point_list, chunk, config: point_list.InterpolatedValuesAtTimes(
+                        chunk, filter_expression, include_filtered, config
+                    ),
+                    _iter_stream_columns,
+                    paging.make_config,
+                ),
+                resolved._missing_errors,
+            )
+
+        return _Retrieval(single, bulk)
+
 
 def _prepare_recorded_chunks(
     start: TimeInput,
@@ -1641,6 +2667,166 @@ def _prepare_interpolated_chunks(
     return windows, span, start_dt > end_dt
 
 
+def _plan_summary_windows(
+    start: TimeInput,
+    end: TimeInput,
+    duration: IntervalInput,
+    window: timedelta,
+    basis: CalculationBasis,
+) -> tuple[tuple[datetime, datetime], ...]:
+    """サマリーの時間窓分割の事前検査と時間窓計画（条件の検査は Rust の check_summary_window）。"""
+    if isinstance(duration, str):
+        raise InvalidArgumentError(
+            "window requires duration to be a timedelta for interval alignment"
+        )
+    start_dt, end_dt = _resolve_time_bounds(start, end)
+    min_last = check_summary_window(start_dt, end_dt, duration, window, basis)
+    return plan_time_windows(start_dt, end_dt, window, min_last_window=min_last)
+
+
+def _run_bulk[T](retrieval: _Retrieval[T], resolved: ResolvedPoints) -> Iterator[T | PointError]:
+    """見つかった PI Point がなければ一括呼び出しをせず、欠損タグのエラーだけを返す。"""
+    if not resolved._found_points:
+        return iter(resolved._missing_errors)
+    return retrieval.bulk(resolved)
+
+
+def _chain_missing[T](
+    results: Iterator[T], missing_errors: tuple[PointError, ...]
+) -> Iterator[T | PointError]:
+    yield from results
+    yield from missing_errors
+
+
+def _iter_single_requests[P, T](params: Iterable[P], request: Callable[[P], T]) -> Iterator[T]:
+    """単一タグの要求を順に呼び、変換した結果を返す（.NET の例外はドメイン例外にする）。"""
+    for param in params:
+        with translate_errors():
+            result = request(param)
+        yield result
+
+
+def _iter_single_parallel[T](
+    open_parallel: Callable[[], Generator[tuple[int, T | PointError], None, None] | None],
+) -> Iterator[T]:
+    """単一タグの並列ストリームを遅延起動して結果を返す。エラーは PointDataError にする。"""
+    with translate_errors():
+        stream = open_parallel()
+        if stream is None:
+            return
+        with closing(stream):
+            for _, item in stream:
+                if isinstance(item, PointError):
+                    raise PointDataError(item.message)
+                yield item
+
+
+def _iter_bulk_requests[P, S, T](
+    point_list: PIPointList,
+    params: Iterable[P],
+    request: Callable[[PIPointList, P, PIPagingConfiguration], S],
+    convert_stream: Callable[[S, PIPagingConfiguration], Iterator[T]],
+    make_paging: Callable[[], PIPagingConfiguration],
+) -> Iterator[T]:
+    """要求ごとに新しい PIPagingConfiguration で一括呼び出しを行い、結果を変換して順に返す。"""
+    for param in params:
+        paging = make_paging()
+        with translate_errors(paging):
+            stream = request(point_list, param, paging)
+        yield from convert_stream(stream, paging)
+
+
+def _iter_by_count_pages(
+    point: PIPoint,
+    point_name: str,
+    cursor: AFTime,
+    boundary: CursorBoundary | None,
+    remaining: int,
+    *,
+    forward: bool,
+    af_boundary: AFBoundaryType,
+    chunk_max_count: int,
+    filter_expression: str | None,
+) -> Iterator[PointColumns]:
+    """RecordedValuesByCount を chunk_max_count 件以下の要求に分け、合計 remaining 件まで返す。
+
+    2 回目以降は前回末尾のタイムスタンプから要求し、そのタイムスタンプで出力済みの件数を
+    advance_chunk_cursor で除く。要求の件数は残りの件数と出力済みの件数の和を超えないようにし、
+    その要求で残りがそろう場合は継続の判定（同じタイムスタンプの連続による停止の検出）をしない。
+    """
+    while remaining > 0:
+        already = 0 if boundary is None else boundary.count_at_timestamp
+        request_count = min(chunk_max_count, remaining + already)
+        final = request_count == remaining + already
+        with translate_errors():
+            values = point.RecordedValuesByCount(
+                cursor, request_count, forward, af_boundary, filter_expression, False
+            )
+            columns = convert.to_point_columns(point_name, values)
+        step = advance_chunk_cursor(
+            columns.timestamps_us,
+            boundary,
+            descending=not forward,
+            max_count=None if final else request_count,
+        )
+        stop = min(len(columns), step.skip_count + remaining)
+        page = slice_point_columns(columns, step.skip_count, stop)
+        if len(page) > 0:
+            yield page
+        remaining -= len(page)
+        if final or not step.has_more or step.next_boundary is None:
+            return
+        boundary = step.next_boundary
+        cursor = convert.to_af_time(_datetime_from_us(boundary.timestamp_us))
+
+
+def _iter_bulk_by_count_chunked(
+    resolved: ResolvedPoints,
+    first_pages: Iterator[ColumnsResult],
+    *,
+    count: int,
+    first_count: int,
+    forward: bool,
+    af_boundary: AFBoundaryType,
+    chunk_max_count: int,
+    filter_expression: str | None,
+) -> Iterator[ColumnsResult]:
+    """一括の最初のページを返し、件数が残るタグだけ事前解決済みの PIPoint で続きを取得する。"""
+    final = first_count == count
+    overflow: list[tuple[str, CursorBoundary, int]] = []
+    for result in first_pages:
+        if isinstance(result, PointError):
+            yield result
+            continue
+        step = advance_chunk_cursor(
+            result.timestamps_us,
+            None,
+            descending=not forward,
+            max_count=None if final else first_count,
+        )
+        if len(result) > 0:
+            yield result
+        if step.has_more and step.next_boundary is not None:
+            overflow.append((result.point_name, step.next_boundary, count - len(result)))
+    for name, boundary, remaining in overflow:
+        point = resolved._point_by_key[_ascii_lower(name)]
+        try:
+            yield from _iter_by_count_pages(
+                point,
+                name,
+                convert.to_af_time(_datetime_from_us(boundary.timestamp_us)),
+                boundary,
+                remaining,
+                forward=forward,
+                af_boundary=af_boundary,
+                chunk_max_count=chunk_max_count,
+                filter_expression=filter_expression,
+            )
+        except PointDataError as error:
+            yield PointError(name, PointErrorKind.DATA_ERROR, str(error))
+    yield from resolved._missing_errors
+
+
 def _iter_single_columns(point_name: str, fetch: Callable[[], AFValues]) -> Iterator[PointColumns]:
     with translate_errors():
         values = fetch()
@@ -1671,10 +2857,40 @@ def _iter_bulk_columns(
     yield from missing_errors
 
 
-def _iter_parallel_non_windowed(
-    open_parallel: Callable[[], Generator[tuple[int, ColumnsResult], None, None] | None],
+def _iter_summaries_stream(
+    stream: Iterable[Dictionary[AFSummaryTypes, AFValues]],
+    paging: PIPagingConfiguration,
+) -> Iterator[SummaryColumnsResult]:
+    """PIPointList.Summaries の結果を CSR バッチブリッジ優先で列指向の結果へ変換する。"""
+    with translate_errors(paging):
+        batched = bridge.iter_summaries_batch_stream_results(stream)
+        if batched is not None:
+            with closing(batched):
+                yield from batched
+            return
+        for result in stream:
+            yield _bulk_summaries_columns(result)
+
+
+def _iter_summary_stream(
+    stream: Iterable[Dictionary[AFSummaryTypes, AFValue]],
+    paging: PIPagingConfiguration,
+) -> Iterator[SummaryColumnsResult]:
+    """PIPointList.Summary の結果を CSR バッチブリッジ優先で列指向の結果へ変換する。"""
+    with translate_errors(paging):
+        batched = bridge.iter_summary_batch_stream_results(stream)
+        if batched is not None:
+            with closing(batched):
+                yield from batched
+            return
+        for result in stream:
+            yield _bulk_summary_columns(result)
+
+
+def _iter_parallel_non_windowed[T](
+    open_parallel: Callable[[], Generator[tuple[int, T], None, None] | None],
     missing_errors: tuple[PointError, ...],
-) -> Iterator[ColumnsResult]:
+) -> Iterator[T | PointError]:
     """単一時間範囲の並列ストリームを遅延起動・消費し、末尾に欠損タグエラーを返す。"""
     with translate_errors():
         stream = open_parallel()
@@ -2243,10 +3459,35 @@ def _collect_single_columns(point_name: str, chunks: Iterator[PointColumns]) -> 
     return concat_point_columns(collected)
 
 
+def _collect_single_summaries(
+    point_name: str, chunks: Iterator[PointSummaryColumns]
+) -> PointSummaryColumns:
+    collected = list(chunks)
+    if not collected:
+        return PointSummaryColumns(point_name, {})
+    if len(collected) == 1:
+        return collected[0]
+    return concat_point_summary_columns(collected)
+
+
+def _empty_columns(point_name: str) -> PointColumns:
+    return point_columns_from_parts(point_name, (), (), ())
+
+
 def _collect_bulk_columns(
     resolved: ResolvedPoints, stream: Iterator[ColumnsResult]
 ) -> tuple[ColumnsResult, ...]:
-    chunks_by_name: dict[str, list[PointColumns]] = {}
+    return _collect_bulk(resolved, stream, concat_point_columns, _empty_columns)
+
+
+def _collect_bulk[T: (PointColumns, PointSummaryColumns)](
+    resolved: ResolvedPoints,
+    stream: Iterator[T | PointError],
+    concat: Callable[[list[T]], T],
+    empty: Callable[[str], T],
+) -> tuple[T | PointError, ...]:
+    """一括のチャンク列をタグごとに結合し、要求の順に並べる。データエラーのタグはエラーにする。"""
+    chunks_by_name: dict[str, list[T]] = {}
     errors_by_name: dict[str, PointError] = {}
     for item in stream:
         if isinstance(item, PointError):
@@ -2258,16 +3499,18 @@ def _collect_bulk_columns(
             continue
         chunks_by_name.setdefault(item.point_name, []).append(item)
 
-    assembled: list[ColumnsResult] = []
+    assembled: list[T | PointError] = []
     for name in resolved.found_tags:
         if name in errors_by_name:
             assembled.append(errors_by_name[name])
         else:
             tag_chunks = chunks_by_name.get(name)
-            if tag_chunks:
-                assembled.append(concat_point_columns(tag_chunks))
+            if not tag_chunks:
+                assembled.append(empty(name))
+            elif len(tag_chunks) == 1:
+                assembled.append(tag_chunks[0])
             else:
-                assembled.append(point_columns_from_parts(name, (), (), ()))
+                assembled.append(concat(tag_chunks))
     return order_results(resolved.requested_tags, assembled)
 
 
@@ -2321,10 +3564,32 @@ def _to_summary(name: str, result: Dictionary[AFSummaryTypes, AFValue]) -> Point
 
 
 def _bulk_summaries(result: Dictionary[AFSummaryTypes, AFValues]) -> SummariesResult:
-    groups = [pair.Value for pair in result]
-    if not groups:
-        raise InvalidArgumentError("empty summaries result")
-    error = convert.wrapped_error(groups[0])
+    name = convert.summaries_point_name(result)
+    error = convert.summaries_error(result)
     if error is not None:
         return error
-    return _to_summaries(convert.point_name(groups[0]), result)
+    return _to_summaries(name, result)
+
+
+def _bulk_summary(result: Dictionary[AFSummaryTypes, AFValue]) -> SummariesResult:
+    name = convert.summary_point_name(result)
+    error = convert.summary_error(result)
+    if error is not None:
+        return error
+    return _to_summary(name, result)
+
+
+def _bulk_summaries_columns(result: Dictionary[AFSummaryTypes, AFValues]) -> SummaryColumnsResult:
+    name = convert.summaries_point_name(result)
+    error = convert.summaries_error(result)
+    if error is not None:
+        return error
+    return convert.to_point_summary_columns(name, result)
+
+
+def _bulk_summary_columns(result: Dictionary[AFSummaryTypes, AFValue]) -> SummaryColumnsResult:
+    name = convert.summary_point_name(result)
+    error = convert.summary_error(result)
+    if error is not None:
+        return error
+    return convert.summary_to_point_summary_columns(name, result)
