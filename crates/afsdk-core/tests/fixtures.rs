@@ -9,8 +9,8 @@ use afsdk_core::{
     PIValue, PIValueData, PageType, PointError, PointErrorKind, PointSummaries, PointType,
     PointValue, PointValues, Quality, RetrievalMode, StatusFlags, SummaryType,
     TimestampCalculation, UtcTimestamp, advance_chunk_cursor, asset_path, check_monotonic_times,
-    check_positive, concat_point_summary_columns, order_results, plan_time_windows,
-    plan_time_windows_with_min_last, point_columns_batch_from_le_bytes,
+    check_positive, check_summary_window, concat_point_summary_columns, order_results,
+    plan_time_windows, plan_time_windows_with_min_last, point_columns_batch_from_le_bytes,
     point_columns_from_le_bytes, point_columns_from_parts,
     point_summary_columns_batch_from_le_bytes, point_summary_columns_from_parts,
     point_summary_columns_from_value_parts, quality_from_status, summary_types_af_value,
@@ -1213,6 +1213,67 @@ fn plan_windows(
             window_us,
             min_last.as_i64().expect("min_last_us"),
         ),
+    }
+}
+
+fn parse_calculation_basis(value: &str) -> CalculationBasis {
+    match value {
+        "time_weighted" => CalculationBasis::TimeWeighted,
+        "event_weighted" => CalculationBasis::EventWeighted,
+        "time_weighted_continuous" => CalculationBasis::TimeWeightedContinuous,
+        "time_weighted_discrete" => CalculationBasis::TimeWeightedDiscrete,
+        "event_weighted_exclude_most_recent_event" => {
+            CalculationBasis::EventWeightedExcludeMostRecentEvent
+        }
+        "event_weighted_exclude_earliest_event" => {
+            CalculationBasis::EventWeightedExcludeEarliestEvent
+        }
+        "event_weighted_include_both_ends" => CalculationBasis::EventWeightedIncludeBothEnds,
+        other => panic!("unknown calculation basis: {other}"),
+    }
+}
+
+/// fixture の入力で `check_summary_window` を呼ぶ。
+fn check_summary_window_input(
+    input: &serde_json::Value,
+) -> Result<Option<i64>, afsdk_core::CoreError> {
+    check_summary_window(
+        UtcTimestamp::from_micros(input["start_us"].as_i64().expect("start_us")),
+        UtcTimestamp::from_micros(input["end_us"].as_i64().expect("end_us")),
+        input["duration_us"].as_i64().expect("duration_us"),
+        input["window_us"].as_i64().expect("window_us"),
+        parse_calculation_basis(input["basis"].as_str().expect("basis")),
+    )
+}
+
+#[test]
+fn summary_window_matches_shared_fixtures() {
+    let content =
+        fs::read_to_string(fixture_path("chunking")).expect("chunking.json must be readable");
+    let fixture: serde_json::Value =
+        serde_json::from_str(&content).expect("chunking.json must be valid JSON");
+    for case in fixture["summary_window_cases"]
+        .as_array()
+        .expect("summary_window_cases must be an array")
+    {
+        let name = case["name"].as_str().expect("name must be a string");
+        let actual = check_summary_window_input(&case["input"])
+            .unwrap_or_else(|err| panic!("summary window case '{name}' failed: {err}"));
+        assert_eq!(
+            actual,
+            case["expected_min_last_us"].as_i64(),
+            "mismatch in summary window case '{name}'"
+        );
+    }
+    for case in fixture["summary_window_error_cases"]
+        .as_array()
+        .expect("summary_window_error_cases must be an array")
+    {
+        let name = case["name"].as_str().expect("name must be a string");
+        assert!(
+            check_summary_window_input(&case["input"]).is_err(),
+            "summary window error case '{name}' unexpectedly succeeded"
+        );
     }
 }
 

@@ -5,6 +5,7 @@
 
 from afsdk_wrapper.core.chunking import (
     advance_chunk_cursor,
+    check_summary_window,
     concat_point_columns,
     concat_point_summary_columns,
     plan_time_windows,
@@ -126,6 +127,7 @@ __all__ = [
     "calculation_basis_af_value",
     "check_monotonic_times",
     "check_positive",
+    "check_summary_window",
     "concat_point_columns",
     "concat_point_summary_columns",
     "datetime_from_utc_seconds",

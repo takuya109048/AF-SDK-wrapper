@@ -467,6 +467,13 @@ def plan_time_windows(
     *,
     min_last_window: timedelta | None = None,
 ) -> tuple[tuple[datetime, datetime], ...]: ...
+def check_summary_window(
+    start: datetime,
+    end: datetime,
+    duration: timedelta,
+    window: timedelta,
+    basis: CalculationBasis,
+) -> timedelta | None: ...
 def advance_chunk_cursor(
     timestamps_us: Buffer | Sequence[int],
     previous: CursorBoundary | None = None,

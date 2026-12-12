@@ -14,7 +14,7 @@ pub mod validation;
 
 pub use af_codes::{summary_types_af_value, summary_types_from_af_values};
 pub use chunking::{
-    ChunkCursorStep, CursorBoundary, MAX_TIME_WINDOWS, advance_chunk_cursor,
+    ChunkCursorStep, CursorBoundary, MAX_TIME_WINDOWS, advance_chunk_cursor, check_summary_window,
     plan_time_window_count, plan_time_windows, plan_time_windows_with_min_last,
 };
 pub use columns::{

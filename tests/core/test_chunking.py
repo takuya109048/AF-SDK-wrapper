@@ -17,7 +17,9 @@ from afsdk_wrapper.core import (
     DigitalState,
     InvalidArgumentError,
     PointColumns,
+    CalculationBasis,
     advance_chunk_cursor,
+    check_summary_window,
     concat_point_columns,
     plan_time_windows,
     point_columns_from_parts,
@@ -45,6 +47,76 @@ def _plan_windows(inp: dict) -> tuple[tuple[datetime, datetime], ...]:
         timedelta(microseconds=inp["window_us"]),
         min_last_window=None if min_last is None else timedelta(microseconds=min_last),
     )
+
+
+def _check_summary_window(inp: dict) -> timedelta | None:
+    return check_summary_window(
+        _dt(inp["start_us"]),
+        _dt(inp["end_us"]),
+        timedelta(microseconds=inp["duration_us"]),
+        timedelta(microseconds=inp["window_us"]),
+        CalculationBasis(inp["basis"]),
+    )
+
+
+class TestCheckSummaryWindow:
+    @pytest.mark.parametrize(
+        "case",
+        FIXTURE["summary_window_cases"],
+        ids=[str(case["name"]) for case in FIXTURE["summary_window_cases"]],
+    )
+    def test_matches_shared_fixture(self, case: dict) -> None:
+        expected = case["expected_min_last_us"]
+        assert _check_summary_window(case["input"]) == (
+            None if expected is None else timedelta(microseconds=expected)
+        )
+
+    @pytest.mark.parametrize(
+        "case",
+        FIXTURE["summary_window_error_cases"],
+        ids=[str(case["name"]) for case in FIXTURE["summary_window_error_cases"]],
+    )
+    def test_errors_match_shared_fixture(self, case: dict) -> None:
+        with pytest.raises(InvalidArgumentError):
+            _check_summary_window(case["input"])
+
+    def test_rejects_naive_and_wrong_types(self) -> None:
+        hour = timedelta(hours=1)
+        with pytest.raises(InvalidArgumentError):
+            check_summary_window(
+                datetime(2024, 1, 1), _dt(0), hour, hour, CalculationBasis.TIME_WEIGHTED
+            )
+        with pytest.raises(TypeError):
+            check_summary_window(
+                _dt(0),
+                _dt(0),
+                "1h",  # type: ignore[arg-type]
+                hour,
+                CalculationBasis.TIME_WEIGHTED,
+            )
+        with pytest.raises(TypeError):
+            check_summary_window(
+                _dt(0),
+                _dt(0),
+                hour,
+                hour,
+                "time_weighted",  # type: ignore[arg-type]
+            )
+
+    def test_min_last_window_plans_with_plan_time_windows(self) -> None:
+        start = datetime(2024, 1, 1, tzinfo=UTC)
+        end = start + timedelta(hours=5)
+        duration = timedelta(hours=1)
+        window = timedelta(hours=2)
+        min_last = check_summary_window(
+            start, end, duration, window, CalculationBasis.EVENT_WEIGHTED
+        )
+        assert min_last == timedelta(hours=2)
+        windows = plan_time_windows(start, end, window, min_last_window=min_last)
+        assert windows == (
+            (start, start + timedelta(hours=2)),
+            (start + timedelta(hours=2), end),
+        )
 
 
 class TestPlanTimeWindows:
