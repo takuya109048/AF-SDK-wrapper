@@ -809,3 +809,67 @@ class TestPlotValues:
         # 5 区間では 3 点返るため ArcMaxCollect [-11091] で失敗
         with pytest.raises(PIException, match=r"-11091"):
             point.PlotValues(time_range(t(0), t(5)), 5)
+
+    def test_plot_values_ignores_infinite_floats_for_min_max(self) -> None:
+        inf_point = FakePoint(
+            "Plant.Inf",
+            PIPointType.Float64,
+            events=(
+                FakeEvent(t(0, 0), 10.0),
+                FakeEvent(t(0, 10), float("inf")),
+                FakeEvent(t(0, 20), 50.0),
+                FakeEvent(t(0, 30), float("-inf")),
+                FakeEvent(t(0, 40), 5.0),
+                FakeEvent(t(0, 50), 20.0),
+            ),
+        )
+        register_server("PlotInf", (inf_point,))
+        pt = find(PIServer("PlotInf"), "Plant.Inf")
+        got = snapshot(pt.PlotValues(time_range(t(0, 0), t(1, 0)), 1))
+        assert got == [
+            (t(0, 0), 10.0, GOOD),
+            (t(0, 20), 50.0, GOOD),
+            (t(0, 40), 5.0, GOOD),
+            (t(0, 50), 20.0, GOOD),
+        ]
+
+
+def test_zero_width_recorded_values_interpolated_returns_single_event(server: PIServer) -> None:
+    point = find(server, "Plant.Flow")
+    values = point.RecordedValues(
+        time_range(t(1, 30), t(1, 30)), AFBoundaryType.Interpolated, None, False
+    )
+    assert snapshot(values) == [(t(1, 30), 15.0, GOOD)]
+
+
+def test_fake_indexers_reject_negative_and_bool_keys(server: PIServer) -> None:
+    servers = PIServers()
+    with pytest.raises(ArgumentOutOfRangeException):
+        _ = servers[-1]
+    with pytest.raises(TypeError):
+        _ = servers[True]
+
+    point = find(server, "Plant.Flow")
+    values = point.RecordedValues(time_range(t(1), t(3)), AFBoundaryType.Inside, None, False)
+    with pytest.raises(ArgumentOutOfRangeException):
+        _ = values[-1]
+    with pytest.raises(TypeError):
+        _ = values[False]
+
+    from OSIsoft.AF.PI import PIPointList
+
+    plist = PIPointList(List([point]))
+    with pytest.raises(ArgumentOutOfRangeException):
+        _ = plist[-1]
+    with pytest.raises(TypeError):
+        _ = plist[True]
+    with pytest.raises(ArgumentOutOfRangeException):
+        plist[-1] = point
+    with pytest.raises(TypeError):
+        plist[False] = point
+
+    results = plist.CurrentValue()
+    with pytest.raises(ArgumentOutOfRangeException):
+        _ = results[-1]
+    with pytest.raises(TypeError):
+        _ = results[True]

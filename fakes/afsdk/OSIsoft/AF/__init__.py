@@ -7,7 +7,7 @@ from collections.abc import Iterator
 from typing import TYPE_CHECKING
 
 from afsdk_fake.exceptions import NetException
-from afsdk_fake.net import Dictionary, List
+from afsdk_fake.net import Dictionary, List, check_index
 
 if TYPE_CHECKING:
     from afsdk_fake.assets import FakeDatabase, FakePISystem
@@ -52,7 +52,7 @@ class AFListResults[TKey, TResult]:
             self._errors.Add(key, error)
 
     def __getitem__(self, index: int) -> TResult:
-        return self._results[index]
+        return self._results[check_index(index, len(self._results))]
 
     def __iter__(self) -> Iterator[TResult]:
         return iter(self._results)
@@ -85,6 +85,8 @@ class PISystems:
 
     def __getitem__(self, key: str | int) -> "PISystem | None":
         """名前で検索し、見つからなければ None。int は位置。"""
+        if isinstance(key, bool):
+            raise TypeError(f"key must be str or int, not {type(key).__name__}")
         if isinstance(key, int):
             return _at(self._systems, key)
         folded = key.lower()
@@ -157,6 +159,8 @@ class AFDatabases:
 
     def __getitem__(self, key: str | int) -> "AFDatabase | None":
         """名前で検索し、見つからなければ None。int は位置。"""
+        if isinstance(key, bool):
+            raise TypeError(f"key must be str or int, not {type(key).__name__}")
         if isinstance(key, int):
             return _at(self._databases, key)
         folded = key.lower()
@@ -211,11 +215,7 @@ class AFDatabase:
 
 
 def _at[T: (PISystem, AFDatabase)](items: list[T], index: int) -> T:
-    from afsdk_fake.exceptions import ArgumentOutOfRangeException
-
-    if not 0 <= index < len(items):
-        raise ArgumentOutOfRangeException(f"index out of range: {index}")
-    return items[index]
+    return items[check_index(index, len(items))]
 
 
 __all__ = ["AFDatabase", "AFDatabases", "AFListResults", "PISystem", "PISystems"]

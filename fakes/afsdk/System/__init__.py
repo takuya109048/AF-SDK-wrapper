@@ -12,6 +12,7 @@ from afsdk_fake.exceptions import (
     FormatException,
     InvalidOperationException,
     OperationCanceledException,
+    OverflowException,
 )
 from afsdk_fake.exceptions import NetException as Exception
 from afsdk_fake.net import Convert, String, TimeSpan
@@ -26,6 +27,7 @@ __all__ = [
     "FormatException",
     "InvalidOperationException",
     "OperationCanceledException",
+    "OverflowException",
     "String",
     "TimeSpan",
 ]

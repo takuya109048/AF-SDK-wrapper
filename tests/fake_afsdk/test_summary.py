@@ -322,3 +322,44 @@ class TestSummaries:
         values = list(result[S.Average])
         assert_bad(values[0], NO_DATA)
         assert values[1].Value == pytest.approx(15.0)
+
+
+def test_time_weighted_ignores_non_numeric_and_non_finite_good_values() -> None:
+    mixed = FakePoint(
+        "MixedNum",
+        PIPointType.Float64,
+        step=True,
+        events=(
+            FakeEvent(t(0), 10.0),
+            FakeEvent(t(1), float("nan")),
+            FakeEvent(t(2), "unexpected"),
+            FakeEvent(t(3), float("inf")),
+            FakeEvent(t(4), 30.0),
+        ),
+    )
+    register_server("SumEdge", (mixed,))
+    pt = PIPoint.FindPIPoints(PIServer("SumEdge"), List(["MixedNum"]))[0]
+    res = pt.Summary(time_range(t(0), t(5)), S.All, TW, AUTO)
+    # 5 時間すべて Good なので Count=18000s, PercentGood=100%、
+    # ただし数値統計は 10.0（1h）と 30.0（1h）のみで計算され 0.0 が混入しない
+    assert res[S.Count].Value == pytest.approx(5 * 3600.0)
+    assert res[S.PercentGood].Value == pytest.approx(100.0)
+    assert res[S.Average].Value == pytest.approx(20.0)
+    assert res[S.Minimum].Value == pytest.approx(10.0)
+    assert res[S.Maximum].Value == pytest.approx(30.0)
+    assert res[S.StdDev].Value == pytest.approx(10.0)
+
+
+def test_time_weighted_variance_avoids_catastrophic_cancellation() -> None:
+    offset = 1e9
+    shifted = FakePoint(
+        "Shifted",
+        PIPointType.Float64,
+        step=True,
+        events=(FakeEvent(t(0), offset + 1.0), FakeEvent(t(1), offset + 3.0)),
+    )
+    register_server("SumCancel", (shifted,))
+    pt = PIPoint.FindPIPoints(PIServer("SumCancel"), List(["Shifted"]))[0]
+    res = pt.Summary(time_range(t(0), t(2)), S.Average | S.StdDev, TW, AUTO)
+    assert res[S.Average].Value == pytest.approx(offset + 2.0)
+    assert res[S.StdDev].Value == pytest.approx(1.0, rel=1e-9)

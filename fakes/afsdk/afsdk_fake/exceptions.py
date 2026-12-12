@@ -30,6 +30,10 @@ class ArgumentNullException(ArgumentException):
     """System.ArgumentNullException に相当する。"""
 
 
+class OverflowException(NetException):
+    """System.OverflowException に相当する。"""
+
+
 class InvalidOperationException(NetException):
     """System.InvalidOperationException に相当する。"""
 
