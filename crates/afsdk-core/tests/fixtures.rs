@@ -8,10 +8,13 @@ use afsdk_core::{
     AssetPath, BoundaryType, CalculationBasis, ChunkCursorStep, CivilDateTime, CursorBoundary,
     PIValue, PIValueData, PageType, PointError, PointErrorKind, PointSummaries, PointType,
     PointValue, PointValues, Quality, RetrievalMode, StatusFlags, SummaryType,
-    TimestampCalculation, UtcTimestamp, advance_chunk_cursor, asset_path, check_positive,
-    order_results, plan_time_windows, point_columns_batch_from_le_bytes,
-    point_columns_from_le_bytes, point_columns_from_parts, quality_from_status,
-    summary_types_af_value, summary_types_from_af_values,
+    TimestampCalculation, UtcTimestamp, advance_chunk_cursor, asset_path, check_monotonic_times,
+    check_positive, check_summary_window, concat_point_summary_columns, order_results,
+    plan_time_windows, plan_time_windows_with_min_last, point_columns_batch_from_le_bytes,
+    point_columns_from_le_bytes, point_columns_from_parts,
+    point_summary_columns_batch_from_le_bytes, point_summary_columns_from_parts,
+    point_summary_columns_from_value_parts, quality_from_status, summary_types_af_value,
+    summary_types_from_af_values,
 };
 use serde::Deserialize;
 
@@ -683,6 +686,360 @@ fn validation_matches_shared_fixtures() {
 }
 
 #[test]
+fn monotonic_times_matches_shared_fixtures() {
+    let content =
+        fs::read_to_string(fixture_path("validation")).expect("validation.json must be readable");
+    let fixture: serde_json::Value =
+        serde_json::from_str(&content).expect("validation.json must be valid JSON");
+    let cases = fixture["monotonic_times_cases"]
+        .as_array()
+        .expect("monotonic_times_cases must be an array");
+    assert!(!cases.is_empty());
+    for case in cases {
+        let name = case["name"].as_str().expect("name must be a string");
+        let seconds: Vec<f64> = case["input"]["utc_seconds"]
+            .as_array()
+            .expect("utc_seconds must be an array")
+            .iter()
+            .map(special_seconds)
+            .collect();
+        let result = check_monotonic_times(&seconds);
+        match case["expected"]["message"].as_str() {
+            None => assert_eq!(result, Ok(()), "mismatch in case '{name}'"),
+            Some(message) => assert_eq!(
+                result,
+                Err(afsdk_core::CoreError::InvalidArgument(message.to_owned())),
+                "mismatch in case '{name}'"
+            ),
+        }
+    }
+}
+
+/// `summary_columns.json` の列（`timestamps_us` / `values`、任意の `point_name`）から
+/// すべて Good・数値の [`afsdk_core::PointColumns`] を作る。
+fn summary_fixture_column(
+    default_name: &str,
+    value: &serde_json::Value,
+) -> afsdk_core::PointColumns {
+    let timestamps_us: Vec<i64> = value["timestamps_us"]
+        .as_array()
+        .expect("timestamps_us must be an array")
+        .iter()
+        .map(|item| item.as_i64().expect("timestamp must be i64"))
+        .collect();
+    let values: Vec<f64> = value["values"]
+        .as_array()
+        .expect("values must be an array")
+        .iter()
+        .map(|item| item.as_f64().expect("value must be f64"))
+        .collect();
+    let len = timestamps_us.len();
+    afsdk_core::PointColumns {
+        point_name: value["point_name"]
+            .as_str()
+            .unwrap_or(default_name)
+            .to_owned(),
+        timestamps_us,
+        values,
+        qualities: vec![afsdk_core::COLUMN_QUALITY_GOOD; len],
+        flags: vec![afsdk_core::COLUMN_FLAG_NUMERIC; len],
+    }
+}
+
+fn summary_fixture_chunk(
+    value: &serde_json::Value,
+) -> Result<afsdk_core::PointSummaryColumns, afsdk_core::CoreError> {
+    let point_name = value["point_name"]
+        .as_str()
+        .expect("point_name must be a string");
+    let summary_types: Vec<i64> = value["summary_types"]
+        .as_array()
+        .expect("summary_types must be an array")
+        .iter()
+        .map(|item| item.as_i64().expect("summary type must be i64"))
+        .collect();
+    let columns = value["columns"]
+        .as_array()
+        .expect("columns must be an array")
+        .iter()
+        .map(|column| summary_fixture_column(point_name, column))
+        .collect();
+    point_summary_columns_from_parts(point_name, &summary_types, columns)
+}
+
+#[test]
+fn summary_columns_matches_shared_fixtures() {
+    let content = fs::read_to_string(fixture_path("summary_columns"))
+        .expect("summary_columns.json must be readable");
+    let fixture: serde_json::Value =
+        serde_json::from_str(&content).expect("summary_columns.json must be valid JSON");
+    let list = |key: &str| -> Vec<serde_json::Value> {
+        fixture[key]
+            .as_array()
+            .unwrap_or_else(|| panic!("{key} must be an array"))
+            .clone()
+    };
+
+    for case in list("cases") {
+        let name = case["name"].as_str().expect("name must be a string");
+        let actual = summary_fixture_chunk(&case["input"])
+            .unwrap_or_else(|err| panic!("case '{name}' failed unexpectedly: {err}"));
+        let actual_types: Vec<&str> = actual
+            .summaries
+            .iter()
+            .map(|(member, _)| summary_type_name(*member))
+            .collect();
+        let expected_types: Vec<&str> = case["expected"]["summary_types"]
+            .as_array()
+            .expect("summary_types must be an array")
+            .iter()
+            .map(|item| item.as_str().expect("summary type name"))
+            .collect();
+        assert_eq!(actual_types, expected_types, "mismatch in case '{name}'");
+        let point_name = case["input"]["point_name"].as_str().expect("point_name");
+        for ((_, column), input) in actual.summaries.iter().zip(
+            case["input"]["columns"]
+                .as_array()
+                .expect("columns must be an array"),
+        ) {
+            assert_eq!(
+                *column,
+                summary_fixture_column(point_name, input),
+                "column mismatch in case '{name}'"
+            );
+        }
+    }
+
+    for case in list("error_cases") {
+        let name = case["name"].as_str().expect("name must be a string");
+        assert!(
+            summary_fixture_chunk(&case["input"]).is_err(),
+            "error case '{name}' must fail"
+        );
+    }
+
+    for case in list("concat_cases") {
+        let name = case["name"].as_str().expect("name must be a string");
+        let chunks: Vec<afsdk_core::PointSummaryColumns> = case["input"]["chunks"]
+            .as_array()
+            .expect("chunks must be an array")
+            .iter()
+            .map(|chunk| summary_fixture_chunk(chunk).expect("valid chunk"))
+            .collect();
+        let actual = concat_point_summary_columns(&chunks)
+            .unwrap_or_else(|err| panic!("concat case '{name}' failed unexpectedly: {err}"));
+        let expected = &case["expected"];
+        let point_name = expected["point_name"].as_str().expect("point_name");
+        let expected_summaries: Vec<(SummaryType, afsdk_core::PointColumns)> =
+            expected["summary_types"]
+                .as_array()
+                .expect("summary_types must be an array")
+                .iter()
+                .map(|item| parse_summary_type(item.as_str().expect("summary type name")))
+                .zip(
+                    expected["columns"]
+                        .as_array()
+                        .expect("columns must be an array")
+                        .iter()
+                        .map(|column| summary_fixture_column(point_name, column)),
+                )
+                .collect();
+        assert_eq!(actual.point_name, point_name, "mismatch in '{name}'");
+        assert_eq!(
+            actual.summaries, expected_summaries,
+            "mismatch in concat case '{name}'"
+        );
+    }
+
+    for case in list("batch_cases")
+        .into_iter()
+        .chain(list("batch_error_cases"))
+    {
+        let name = case["name"].as_str().expect("name must be a string");
+        let input = &case["input"];
+        let ints = |key: &str| -> Vec<i64> {
+            input[key]
+                .as_array()
+                .unwrap_or_else(|| panic!("{key} must be an array"))
+                .iter()
+                .map(|item| item.as_i64().expect("integer"))
+                .collect()
+        };
+        let names: Vec<&str> = input["point_names"]
+            .as_array()
+            .expect("point_names must be an array")
+            .iter()
+            .map(|item| item.as_str().expect("point name"))
+            .collect();
+        let offsets: Vec<u8> = ints("offsets")
+            .iter()
+            .flat_map(|v| v.to_le_bytes())
+            .collect();
+        let timestamps: Vec<u8> = ints("timestamps_us")
+            .iter()
+            .flat_map(|v| v.to_le_bytes())
+            .collect();
+        let values: Vec<u8> = input["values"]
+            .as_array()
+            .expect("values must be an array")
+            .iter()
+            .flat_map(|item| item.as_f64().expect("float").to_le_bytes())
+            .collect();
+        let count = values.len() / 8;
+        let result = point_summary_columns_batch_from_le_bytes(
+            &names,
+            &ints("summary_types"),
+            &offsets,
+            &timestamps,
+            &values,
+            &vec![afsdk_core::COLUMN_QUALITY_GOOD; count],
+            &vec![afsdk_core::COLUMN_FLAG_NUMERIC; count],
+        );
+        let Some(expected) = case.get("expected") else {
+            assert!(result.is_err(), "batch error case '{name}' must fail");
+            continue;
+        };
+        let actual =
+            result.unwrap_or_else(|err| panic!("batch case '{name}' failed unexpectedly: {err}"));
+        let expected = expected.as_array().expect("expected must be an array");
+        assert_eq!(actual.len(), expected.len(), "group count in '{name}'");
+        for (group, want) in actual.iter().zip(expected) {
+            let point_name = want["point_name"].as_str().expect("point_name");
+            assert_eq!(group.point_name, point_name, "point name in '{name}'");
+            let want_summaries: Vec<(SummaryType, afsdk_core::PointColumns)> =
+                want["summary_types"]
+                    .as_array()
+                    .expect("summary_types")
+                    .iter()
+                    .map(|item| parse_summary_type(item.as_str().expect("summary type name")))
+                    .zip(
+                        want["columns"]
+                            .as_array()
+                            .expect("columns")
+                            .iter()
+                            .map(|column| summary_fixture_column(point_name, column)),
+                    )
+                    .collect();
+            assert_eq!(group.summaries, want_summaries, "summaries in '{name}'");
+        }
+    }
+
+    for case in list("value_parts_cases")
+        .into_iter()
+        .chain(list("value_parts_error_cases"))
+    {
+        let name = case["name"].as_str().expect("name must be a string");
+        let input = &case["input"];
+        let array = |key: &str| -> Vec<serde_json::Value> {
+            input[key]
+                .as_array()
+                .unwrap_or_else(|| panic!("{key} must be an array"))
+                .clone()
+        };
+        let summary_types: Vec<i64> = array("summary_types")
+            .iter()
+            .map(|v| v.as_i64().expect("integer"))
+            .collect();
+        let counts: Vec<usize> = array("counts")
+            .iter()
+            .map(|v| usize::try_from(v.as_u64().expect("count")).expect("count fits usize"))
+            .collect();
+        let seconds: Vec<f64> = array("utc_seconds").iter().map(special_seconds).collect();
+        let values: Vec<Option<f64>> = array("values")
+            .iter()
+            .map(serde_json::Value::as_f64)
+            .collect();
+        let statuses: Vec<i64> = array("statuses")
+            .iter()
+            .map(|v| v.as_i64().expect("integer"))
+            .collect();
+        let point_name = input["point_name"].as_str().expect("point_name");
+        let result = point_summary_columns_from_value_parts(
+            point_name,
+            &summary_types,
+            &counts,
+            &seconds,
+            &values,
+            &statuses,
+        );
+        let Some(expected) = case.get("expected") else {
+            assert!(result.is_err(), "value parts error case '{name}' must fail");
+            continue;
+        };
+        let actual = result
+            .unwrap_or_else(|err| panic!("value parts case '{name}' failed unexpectedly: {err}"));
+        let names: Vec<&str> = actual
+            .summaries
+            .iter()
+            .map(|(member, _)| summary_type_name(*member))
+            .collect();
+        let expected_names: Vec<&str> = expected["summary_types"]
+            .as_array()
+            .expect("summary_types")
+            .iter()
+            .map(|v| v.as_str().expect("name"))
+            .collect();
+        assert_eq!(names, expected_names, "types in '{name}'");
+        for ((_, column), want) in actual.summaries.iter().zip(
+            expected["columns"]
+                .as_array()
+                .expect("columns must be an array"),
+        ) {
+            assert_eq!(column.point_name, point_name, "point name in '{name}'");
+            let ints = |key: &str| -> Vec<i64> {
+                want[key]
+                    .as_array()
+                    .expect("array")
+                    .iter()
+                    .map(|v| v.as_i64().expect("integer"))
+                    .collect()
+            };
+            assert_eq!(
+                column.timestamps_us,
+                ints("timestamps_us"),
+                "ts in '{name}'"
+            );
+            let want_values: Vec<f64> = want["values"]
+                .as_array()
+                .expect("values")
+                .iter()
+                .map(special_seconds)
+                .collect();
+            assert_eq!(column.values.len(), want_values.len(), "len in '{name}'");
+            for (a, b) in column.values.iter().zip(&want_values) {
+                assert!(a == b || (a.is_nan() && b.is_nan()), "value in '{name}'");
+            }
+            let bytes = |key: &str| -> Vec<u8> {
+                ints(key)
+                    .into_iter()
+                    .map(|v| u8::try_from(v).expect("u8"))
+                    .collect()
+            };
+            assert_eq!(
+                column.qualities,
+                bytes("qualities"),
+                "qualities in '{name}'"
+            );
+            assert_eq!(column.flags, bytes("flags"), "flags in '{name}'");
+        }
+    }
+
+    for case in list("concat_error_cases") {
+        let name = case["name"].as_str().expect("name must be a string");
+        let chunks: Vec<afsdk_core::PointSummaryColumns> = case["input"]["chunks"]
+            .as_array()
+            .expect("chunks must be an array")
+            .iter()
+            .map(|chunk| summary_fixture_chunk(chunk).expect("valid chunk"))
+            .collect();
+        assert!(
+            concat_point_summary_columns(&chunks).is_err(),
+            "concat error case '{name}' must fail"
+        );
+    }
+}
+
+#[test]
 fn point_columns_matches_shared_fixtures() {
     let content = fs::read_to_string(fixture_path("point_columns"))
         .expect("point_columns.json must be readable");
@@ -841,6 +1198,85 @@ fn point_columns_matches_shared_fixtures() {
     assert!(point_columns_from_le_bytes("A", &[], &[0, 1, 2], &[], &[]).is_err());
 }
 
+/// `min_last_us` があれば `plan_time_windows_with_min_last`、なければ `plan_time_windows` で計画する。
+fn plan_windows(
+    input: &serde_json::Value,
+) -> Result<Vec<(UtcTimestamp, UtcTimestamp)>, afsdk_core::CoreError> {
+    let start = UtcTimestamp::from_micros(input["start_us"].as_i64().expect("start_us"));
+    let end = UtcTimestamp::from_micros(input["end_us"].as_i64().expect("end_us"));
+    let window_us = input["window_us"].as_i64().expect("window_us");
+    match input.get("min_last_us") {
+        None => plan_time_windows(start, end, window_us),
+        Some(min_last) => plan_time_windows_with_min_last(
+            start,
+            end,
+            window_us,
+            min_last.as_i64().expect("min_last_us"),
+        ),
+    }
+}
+
+fn parse_calculation_basis(value: &str) -> CalculationBasis {
+    match value {
+        "time_weighted" => CalculationBasis::TimeWeighted,
+        "event_weighted" => CalculationBasis::EventWeighted,
+        "time_weighted_continuous" => CalculationBasis::TimeWeightedContinuous,
+        "time_weighted_discrete" => CalculationBasis::TimeWeightedDiscrete,
+        "event_weighted_exclude_most_recent_event" => {
+            CalculationBasis::EventWeightedExcludeMostRecentEvent
+        }
+        "event_weighted_exclude_earliest_event" => {
+            CalculationBasis::EventWeightedExcludeEarliestEvent
+        }
+        "event_weighted_include_both_ends" => CalculationBasis::EventWeightedIncludeBothEnds,
+        other => panic!("unknown calculation basis: {other}"),
+    }
+}
+
+/// fixture の入力で `check_summary_window` を呼ぶ。
+fn check_summary_window_input(
+    input: &serde_json::Value,
+) -> Result<Option<i64>, afsdk_core::CoreError> {
+    check_summary_window(
+        UtcTimestamp::from_micros(input["start_us"].as_i64().expect("start_us")),
+        UtcTimestamp::from_micros(input["end_us"].as_i64().expect("end_us")),
+        input["duration_us"].as_i64().expect("duration_us"),
+        input["window_us"].as_i64().expect("window_us"),
+        parse_calculation_basis(input["basis"].as_str().expect("basis")),
+    )
+}
+
+#[test]
+fn summary_window_matches_shared_fixtures() {
+    let content =
+        fs::read_to_string(fixture_path("chunking")).expect("chunking.json must be readable");
+    let fixture: serde_json::Value =
+        serde_json::from_str(&content).expect("chunking.json must be valid JSON");
+    for case in fixture["summary_window_cases"]
+        .as_array()
+        .expect("summary_window_cases must be an array")
+    {
+        let name = case["name"].as_str().expect("name must be a string");
+        let actual = check_summary_window_input(&case["input"])
+            .unwrap_or_else(|err| panic!("summary window case '{name}' failed: {err}"));
+        assert_eq!(
+            actual,
+            case["expected_min_last_us"].as_i64(),
+            "mismatch in summary window case '{name}'"
+        );
+    }
+    for case in fixture["summary_window_error_cases"]
+        .as_array()
+        .expect("summary_window_error_cases must be an array")
+    {
+        let name = case["name"].as_str().expect("name must be a string");
+        assert!(
+            check_summary_window_input(&case["input"]).is_err(),
+            "summary window error case '{name}' unexpectedly succeeded"
+        );
+    }
+}
+
 #[test]
 fn chunking_matches_shared_fixtures() {
     let content =
@@ -881,12 +1317,8 @@ fn chunking_matches_shared_fixtures() {
     {
         let name = case["name"].as_str().expect("name must be a string");
         let input = &case["input"];
-        let actual = plan_time_windows(
-            UtcTimestamp::from_micros(input["start_us"].as_i64().expect("start_us")),
-            UtcTimestamp::from_micros(input["end_us"].as_i64().expect("end_us")),
-            input["window_us"].as_i64().expect("window_us"),
-        )
-        .unwrap_or_else(|err| panic!("window case '{name}' failed unexpectedly: {err}"));
+        let actual = plan_windows(input)
+            .unwrap_or_else(|err| panic!("window case '{name}' failed unexpectedly: {err}"));
         let expected: Vec<(UtcTimestamp, UtcTimestamp)> = case["expected"]
             .as_array()
             .expect("expected must be an array")
@@ -909,12 +1341,7 @@ fn chunking_matches_shared_fixtures() {
         let name = case["name"].as_str().expect("name must be a string");
         let input = &case["input"];
         assert!(
-            plan_time_windows(
-                UtcTimestamp::from_micros(input["start_us"].as_i64().expect("start_us")),
-                UtcTimestamp::from_micros(input["end_us"].as_i64().expect("end_us")),
-                input["window_us"].as_i64().expect("window_us"),
-            )
-            .is_err(),
+            plan_windows(input).is_err(),
             "window error case '{name}' must fail"
         );
     }

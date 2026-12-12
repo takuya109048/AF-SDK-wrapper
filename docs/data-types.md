@@ -21,9 +21,10 @@
 | `PointValues` | 1 つの PI Point の値の列: `point_name`, `values: tuple[PIValue, ...]` |
 | `PointColumns` | 1 つの PI Point の値の列指向表現: `point_name`, `timestamps_us`（`int64` `memoryview`）, `values`（`float64` `memoryview`）, `qualities`（`uint8` `memoryview`）, `flags`（`uint8` `memoryview`） |
 | `PointSummaries` | 1 つの PI Point のサマリー: `point_name`, `summaries: Mapping[SummaryType, tuple[PIValue, ...]]` |
+| `PointSummaryColumns` | 1 つの PI Point のサマリーの列指向表現: `point_name`, `summaries: dict[SummaryType, PointColumns]`（種別ごとに `PointColumns`。順は AF SDK の結果の順） |
 | `PointError` | PI Point 単位の失敗: `point_name`, `kind: PointErrorKind`, `message` |
 | `PointErrorKind` | 失敗の種類: `NOT_FOUND`（PI Point が存在しない）/ `DATA_ERROR`（PI Data Archive からのエラー） |
-| `ValueResult` / `ValuesResult` / `ColumnsResult` / `SummariesResult` | `PointValue \| PointError` / `PointValues \| PointError` / `PointColumns \| PointError` / `PointSummaries \| PointError` |
+| `ValueResult` / `ValuesResult` / `ColumnsResult` / `SummariesResult` / `SummaryColumnsResult` | `PointValue \| PointError` / `PointValues \| PointError` / `PointColumns \| PointError` / `PointSummaries \| PointError` / `PointSummaryColumns \| PointError` |
 | `SummaryType` | `TOTAL`, `AVERAGE`, `MINIMUM`, `MAXIMUM`, `RANGE`, `STD_DEV`, `POPULATION_STD_DEV`, `COUNT`, `PERCENT_GOOD`。複数指定は `frozenset[SummaryType]` で表す（`AFSummaryTypes` のフラグの合成は使わない） |
 | `CalculationBasis` / `TimestampCalculation` / `BoundaryType` / `RetrievalMode` / `PageType` | `AFCalculationBasis` / `AFTimestampCalculation` / `AFBoundaryType` / `AFRetrievalMode` / `PIPageType` と同じメンバー |
 | `CursorBoundary` | チャンク・カーソル分割の境界状態: `timestamp_us`（UNIX エポックからのマイクロ秒）, `count_at_timestamp`（その時刻で出力済みの件数。1 以上） |
@@ -36,3 +37,4 @@
   - `values`: `format="d"`（`float64`）、数値（`float` / `int` / `bool`）を格納し、非数値（`DigitalState` / `str` / `None`）は `NaN`
   - `qualities`: `format="B"`（`uint8`）、`COLUMN_QUALITY_BAD=0` / `COLUMN_QUALITY_QUESTIONABLE=1` / `COLUMN_QUALITY_GOOD=2`
   - `flags`: `format="B"`（`uint8`）、`COLUMN_FLAG_SUBSTITUTED=1` / `COLUMN_FLAG_ANNOTATED=2` / `COLUMN_FLAG_NUMERIC=4`（数値が格納されている場合に立つ）のビット和
+- `PointSummaryColumns` は `PointSummaries` の列指向版で、種別ごとの値の列を `PointColumns`（`point_name` は外側と同じ）で持つ。Min / Max の時刻はその種別の `timestamps_us` に入るため、種別ごとに時刻の列が異なることがある

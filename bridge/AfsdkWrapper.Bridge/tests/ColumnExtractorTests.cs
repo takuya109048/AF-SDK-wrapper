@@ -28,6 +28,10 @@ internal static class ColumnExtractorTests
         TestParallelErrorPropagationAndPagingError();
         TestParallelEarlyDisposeCancellation();
         TestParallelValidationAndEmptyPoints();
+        TestSummariesBatchStream();
+        TestSummaryBatchStream();
+        TestParallelSummariesAndSummary();
+        TestParallelByCountAndAtTimes();
         Benchmark100kAndParallel();
         Console.WriteLine("ALL C# BRIDGE TESTS PASSED");
         return 0;
@@ -314,6 +318,7 @@ internal static class ColumnExtractorTests
         Assert(BitConverter.ToInt64(b0.OffsetsBytes, 16) == 2L, "b0 off[2]");
         Assert(b0.ErrorPointNames.Length == 1 && b0.ErrorPointNames[0] == "Plant.Broken", "b0 err name");
         Assert(b0.ErrorMessages.Length == 1 && b0.ErrorMessages[0] == "bad filter", "b0 err msg");
+        Assert(b0.EntryKeys.Length == 0, "non-summary batch has no entry keys");
 
         // バッチ 1: BigTag (4 件、単体で maxEvents=3 を超えるが欠落させず全件返す)
         BatchColumnPackResult b1 = batches[1];
@@ -779,6 +784,343 @@ internal static class ColumnExtractorTests
                 empty, new List<AFTimeRange>(), AFBoundaryType.Inside, null, false, 0,
                 PIPageType.TagCount, 100, 0.0, 2, 4, 10, 1000);
         }, "empty timeRanges");
+    }
+
+    private static AFValues MakeSummaryValues(PIPoint point, double start, params double[] vals)
+    {
+        AFValues list = new AFValues();
+        list.PIPoint = point;
+        for (int i = 0; i < vals.Length; i++)
+        {
+            list.Add(new AFValue(vals[i], new AFTime(start + i * 10.0), AFValueStatus.Good));
+        }
+        return list;
+    }
+
+    private static long Offset(BatchColumnPackResult batch, int index)
+    {
+        return BitConverter.ToInt64(batch.OffsetsBytes, index * 8);
+    }
+
+    private static void TestSummariesBatchStream()
+    {
+        PIPoint a = new PIPoint("SumA");
+        PIPoint broken = new PIPoint("SumBroken");
+        PIPoint b = new PIPoint("SumB");
+
+        List<IDictionary<AFSummaryTypes, AFValues>> stream = new List<IDictionary<AFSummaryTypes, AFValues>>();
+        Dictionary<AFSummaryTypes, AFValues> first = new Dictionary<AFSummaryTypes, AFValues>();
+        first.Add(AFSummaryTypes.Maximum, MakeSummaryValues(a, 0.0, 5.0, 6.0, 7.0));
+        first.Add(AFSummaryTypes.Average, MakeSummaryValues(a, 0.0, 1.0, 2.0, 3.0));
+        stream.Add(first);
+
+        // エラーは要求した各種別にエラーの値が入る（Data Call Error Handling）。タグ 1 件のエラーにする
+        Dictionary<AFSummaryTypes, AFValues> error = new Dictionary<AFSummaryTypes, AFValues>();
+        foreach (AFSummaryTypes type in new AFSummaryTypes[] { AFSummaryTypes.Maximum, AFSummaryTypes.Average })
+        {
+            AFValues errVals = new AFValues();
+            errVals.PIPoint = broken;
+            errVals.Add(new AFValue(new PIException("[-11059] No Good Data"), new AFTime(0.0), AFValueStatus.Bad));
+            error.Add(type, errVals);
+        }
+        stream.Add(error);
+
+        Dictionary<AFSummaryTypes, AFValues> second = new Dictionary<AFSummaryTypes, AFValues>();
+        second.Add(AFSummaryTypes.Maximum, MakeSummaryValues(b, 0.0, 9.0));
+        second.Add(AFSummaryTypes.Average, MakeSummaryValues(b, 0.0));
+        stream.Add(second);
+
+        List<BatchColumnPackResult> batches = new List<BatchColumnPackResult>();
+        using (BatchColumnReader reader = ColumnExtractor.OpenSummariesBatchStream(stream, 2, 1000))
+        {
+            BatchColumnPackResult batch;
+            while ((batch = reader.ReadNextBatch()) != null)
+            {
+                batches.Add(batch);
+            }
+        }
+
+        // タグ数の上限 2 は 1 タグの結果（種別の数だけのエントリー）を 1 件として数える
+        Assert(batches.Count == 2, "summaries batches == 2, got " + batches.Count);
+        BatchColumnPackResult b0 = batches[0];
+        Assert(b0.TagCount == 2, "summaries b0 entries == 2");
+        Assert(b0.PointNames[0] == "SumA" && b0.PointNames[1] == "SumA", "summaries b0 names");
+        Assert(b0.EntryKeys.Length == 2 && b0.EntryKeys[0] == 8 && b0.EntryKeys[1] == 2, "summaries b0 keys");
+        Assert(Offset(b0, 0) == 0 && Offset(b0, 1) == 3 && Offset(b0, 2) == 6, "summaries b0 offsets");
+        Assert(BitConverter.ToDouble(b0.ValuesBytes, 3 * 8) == 1.0, "summaries b0 average[0]");
+        Assert(b0.ErrorPointNames.Length == 1 && b0.ErrorPointNames[0] == "SumBroken", "summaries b0 error");
+        Assert(b0.ErrorMessages[0] == "[-11059] No Good Data", "summaries b0 error message");
+
+        BatchColumnPackResult b1 = batches[1];
+        Assert(b1.TagCount == 2 && b1.PointNames[0] == "SumB", "summaries b1 names");
+        Assert(b1.EntryKeys[0] == 8 && b1.EntryKeys[1] == 2, "summaries b1 keys");
+        Assert(Offset(b1, 1) == 1 && Offset(b1, 2) == 1, "summaries b1 offsets (empty average)");
+
+        // 1 タグの結果がイベント数の上限を超えても分けずに 1 つのバッチで返す
+        int big = 0;
+        using (BatchColumnReader reader = ColumnExtractor.OpenSummariesBatchStream(stream, 10, 2))
+        {
+            BatchColumnPackResult batch;
+            while ((batch = reader.ReadNextBatch()) != null)
+            {
+                if (batch.TagCount > 0 && batch.PointNames[0] == "SumA")
+                {
+                    Assert(batch.TagCount == 2 && batch.TotalEventCount == 6, "big summaries kept whole");
+                    big++;
+                }
+            }
+        }
+        Assert(big == 1, "big summaries batch once");
+
+        List<IDictionary<AFSummaryTypes, AFValues>> empty = new List<IDictionary<AFSummaryTypes, AFValues>>();
+        empty.Add(new Dictionary<AFSummaryTypes, AFValues>());
+        AssertThrows<ArgumentException>(delegate
+        {
+            using (BatchColumnReader reader = ColumnExtractor.OpenSummariesBatchStream(empty, 10, 10))
+            {
+                reader.ReadNextBatch();
+            }
+        }, "empty summaries dictionary");
+        AssertThrows<ArgumentNullException>(
+            delegate { ColumnExtractor.OpenSummariesBatchStream(null, 1, 1); },
+            "OpenSummariesBatchStream null");
+    }
+
+    private static void TestSummaryBatchStream()
+    {
+        PIPoint a = new PIPoint("OneA");
+        PIPoint broken = new PIPoint("OneBroken");
+        List<IDictionary<AFSummaryTypes, AFValue>> stream = new List<IDictionary<AFSummaryTypes, AFValue>>();
+
+        Dictionary<AFSummaryTypes, AFValue> first = new Dictionary<AFSummaryTypes, AFValue>();
+        AFValue count = new AFValue(42, new AFTime(0.0), AFValueStatus.Good);
+        count.PIPoint = a;
+        AFValue minimum = new AFValue(-1.5, new AFTime(30.0), AFValueStatus.Good);
+        minimum.PIPoint = a;
+        first.Add(AFSummaryTypes.Count, count);
+        first.Add(AFSummaryTypes.Minimum, minimum);
+        stream.Add(first);
+
+        Dictionary<AFSummaryTypes, AFValue> error = new Dictionary<AFSummaryTypes, AFValue>();
+        AFValue errCount = new AFValue(new PIException("point removed"), new AFTime(0.0), AFValueStatus.Bad);
+        errCount.PIPoint = broken;
+        AFValue errMin = new AFValue(new PIException("point removed"), new AFTime(0.0), AFValueStatus.Bad);
+        errMin.PIPoint = broken;
+        error.Add(AFSummaryTypes.Count, errCount);
+        error.Add(AFSummaryTypes.Minimum, errMin);
+        stream.Add(error);
+
+        using (BatchColumnReader reader = ColumnExtractor.OpenSummaryBatchStream(stream, 10, 100))
+        {
+            BatchColumnPackResult batch = reader.ReadNextBatch();
+            Assert(batch != null && reader.ReadNextBatch() == null, "summary single batch");
+            Assert(batch.TagCount == 2 && batch.TotalEventCount == 2, "summary entries");
+            Assert(batch.EntryKeys[0] == 128 && batch.EntryKeys[1] == 4, "summary keys");
+            Assert(Offset(batch, 1) == 1 && Offset(batch, 2) == 2, "summary offsets");
+            Assert(BitConverter.ToInt64(batch.TimestampsUsBytes, 8) == 30000000L, "summary min time");
+            Assert(BitConverter.ToDouble(batch.ValuesBytes, 0) == 42.0, "summary count value");
+            Assert(batch.ErrorPointNames.Length == 1 && batch.ErrorPointNames[0] == "OneBroken", "summary error");
+        }
+    }
+
+    private static void TestParallelSummariesAndSummary()
+    {
+        PIPointList points = new PIPointList();
+        for (int t = 0; t < 5; t++)
+        {
+            points.Add(new PIPoint("S_" + t));
+        }
+        points[3].StubPointError = new PIException("summary failed");
+
+        List<AFTimeRange> ranges = new List<AFTimeRange>();
+        for (int w = 0; w < 4; w++)
+        {
+            ranges.Add(new AFTimeRange(new AFTime(w * 60.0), new AFTime((w + 1) * 60.0)));
+        }
+
+        int lastWindow = -1;
+        int entries = 0;
+        int errors = 0;
+        Dictionary<string, int> eventsByTag = new Dictionary<string, int>();
+        using (ParallelBatchReader reader = ParallelBatchFetcher.OpenSummariesParallel(
+            points, ranges, new AFTimeSpan(20.0),
+            AFSummaryTypes.Average | AFSummaryTypes.Maximum,
+            AFCalculationBasis.TimeWeighted, AFTimestampCalculation.Auto,
+            PIPageType.TagCount, 100, 0.0, 4, 4, 2, 1000))
+        {
+            BatchColumnPackResult batch;
+            while ((batch = reader.ReadNextBatch()) != null)
+            {
+                Assert(batch.WindowIndex >= lastWindow, "summaries window order");
+                lastWindow = batch.WindowIndex;
+                Assert(batch.EntryKeys.Length == batch.TagCount, "summaries keys per entry");
+                for (int i = 0; i < batch.TagCount; i++)
+                {
+                    Assert(batch.EntryKeys[i] == (i % 2 == 0 ? 2 : 8), "summaries key order");
+                    long count = Offset(batch, i + 1) - Offset(batch, i);
+                    Assert(count == 3, "3 intervals per window");
+                    long firstTs = BitConverter.ToInt64(batch.TimestampsUsBytes, (int)Offset(batch, i) * 8);
+                    Assert(firstTs == batch.WindowIndex * 60000000L, "interval start of window");
+                    int seen;
+                    eventsByTag.TryGetValue(batch.PointNames[i], out seen);
+                    eventsByTag[batch.PointNames[i]] = seen + (int)count;
+                }
+                entries += batch.TagCount;
+                errors += batch.ErrorPointNames.Length;
+            }
+        }
+        Assert(lastWindow == 3, "summaries last window");
+        Assert(entries == 4 * 4 * 2, "summaries entries == windows * tags * types");
+        Assert(errors == 4, "summaries one error per window");
+        Assert(eventsByTag["S_0"] == 24 && !eventsByTag.ContainsKey("S_3"), "summaries per tag events");
+
+        int summaryEntries = 0;
+        using (ParallelBatchReader reader = ParallelBatchFetcher.OpenSummaryParallel(
+            points, new AFTimeRange(new AFTime(0.0), new AFTime(100.0)),
+            AFSummaryTypes.Count | AFSummaryTypes.PercentGood,
+            AFCalculationBasis.EventWeighted, AFTimestampCalculation.Auto,
+            PIPageType.TagCount, 100, 0.0, 3, 4, 10, 1000))
+        {
+            BatchColumnPackResult batch;
+            while ((batch = reader.ReadNextBatch()) != null)
+            {
+                Assert(batch.WindowIndex == 0, "summary single window");
+                for (int i = 0; i < batch.TagCount; i++)
+                {
+                    Assert(Offset(batch, i + 1) - Offset(batch, i) == 1, "summary one event per entry");
+                    Assert(batch.EntryKeys[i] == (i % 2 == 0 ? 128 : 8192), "summary key order");
+                }
+                summaryEntries += batch.TagCount;
+            }
+        }
+        Assert(summaryEntries == 8, "summary entries == 4 tags * 2 types");
+    }
+
+    private static void TestParallelByCountAndAtTimes()
+    {
+        PIPointList points = new PIPointList();
+        for (int t = 0; t < 3; t++)
+        {
+            PIPoint p = new PIPoint("C_" + t);
+            for (int k = 0; k < 10; k++)
+            {
+                p.StubEvents.Add(new AFValue(t * 100.0 + k, new AFTime(k * 10.0), AFValueStatus.Good));
+            }
+            points.Add(p);
+        }
+
+        int byCountEvents = 0;
+        using (ParallelBatchReader reader = ParallelBatchFetcher.OpenRecordedByCountParallel(
+            points, new AFTime(25.0), 4, true, AFBoundaryType.Inside, null, false,
+            PIPageType.TagCount, 100, 0.0, 3, 4, 10, 1000))
+        {
+            BatchColumnPackResult batch;
+            while ((batch = reader.ReadNextBatch()) != null)
+            {
+                Assert(batch.EntryKeys.Length == 0, "by count has no entry keys");
+                for (int i = 0; i < batch.TagCount; i++)
+                {
+                    long firstTs = BitConverter.ToInt64(batch.TimestampsUsBytes, (int)Offset(batch, i) * 8);
+                    Assert(firstTs == 30000000L, "by count starts after start time");
+                }
+                byCountEvents += batch.TotalEventCount;
+            }
+        }
+        Assert(byCountEvents == 12, "by count events == 3 tags * 4");
+
+        int byCountInterp = 0;
+        using (ParallelBatchReader reader = ParallelBatchFetcher.OpenInterpolatedByCountParallel(
+            points, new AFTimeRange(new AFTime(0.0), new AFTime(90.0)), 5, null, false,
+            PIPageType.TagCount, 100, 0.0, 2, 4, 10, 1000))
+        {
+            BatchColumnPackResult batch;
+            while ((batch = reader.ReadNextBatch()) != null)
+            {
+                byCountInterp += batch.TotalEventCount;
+            }
+        }
+        Assert(byCountInterp == 15, "interpolated by count events == 3 tags * 5");
+
+        // 7 個の時刻を 3 個ずつ（3 つの部分）に分け、部分の順に返す
+        List<AFTime> times = new List<AFTime>();
+        for (int k = 0; k < 7; k++)
+        {
+            times.Add(new AFTime(k * 5.0));
+        }
+        Dictionary<string, List<long>> timesByTag = new Dictionary<string, List<long>>();
+        int lastWindow = -1;
+        using (ParallelBatchReader reader = ParallelBatchFetcher.OpenInterpolatedAtTimesParallel(
+            points, times, 3, null, false,
+            PIPageType.TagCount, 100, 0.0, 4, 4, 10, 1000))
+        {
+            BatchColumnPackResult batch;
+            while ((batch = reader.ReadNextBatch()) != null)
+            {
+                Assert(batch.WindowIndex >= lastWindow, "at times chunk order");
+                lastWindow = batch.WindowIndex;
+                for (int i = 0; i < batch.TagCount; i++)
+                {
+                    List<long> list;
+                    if (!timesByTag.TryGetValue(batch.PointNames[i], out list))
+                    {
+                        list = new List<long>();
+                        timesByTag[batch.PointNames[i]] = list;
+                    }
+                    for (long e = Offset(batch, i); e < Offset(batch, i + 1); e++)
+                    {
+                        list.Add(BitConverter.ToInt64(batch.TimestampsUsBytes, (int)e * 8));
+                    }
+                }
+            }
+        }
+        Assert(lastWindow == 2, "at times 3 chunks");
+        foreach (KeyValuePair<string, List<long>> pair in timesByTag)
+        {
+            Assert(pair.Value.Count == 7, "at times all times for " + pair.Key);
+            for (int k = 0; k < 7; k++)
+            {
+                Assert(pair.Value[k] == k * 5000000L, "at times order for " + pair.Key);
+            }
+        }
+
+        // timesPerChunk が時刻の数以上なら 1 つの部分（分割しない要求と同じ）
+        int singleChunkBatches = 0;
+        using (ParallelBatchReader reader = ParallelBatchFetcher.OpenInterpolatedAtTimesParallel(
+            points, times, int.MaxValue, null, false,
+            PIPageType.TagCount, 100, 0.0, 2, 4, 10, 1000))
+        {
+            BatchColumnPackResult batch;
+            while ((batch = reader.ReadNextBatch()) != null)
+            {
+                Assert(batch.WindowIndex == 0, "at times single chunk window");
+                Assert(batch.TotalEventCount == batch.TagCount * 7, "at times single chunk events");
+                singleChunkBatches++;
+            }
+        }
+        Assert(singleChunkBatches >= 1, "at times single chunk batches");
+
+        AssertThrows<ArgumentOutOfRangeException>(delegate
+        {
+            ParallelBatchFetcher.OpenRecordedByCountParallel(
+                points, new AFTime(0.0), 0, true, AFBoundaryType.Inside, null, false,
+                PIPageType.TagCount, 100, 0.0, 2, 4, 10, 1000);
+        }, "by count count=0");
+        AssertThrows<ArgumentOutOfRangeException>(delegate
+        {
+            ParallelBatchFetcher.OpenInterpolatedByCountParallel(
+                points, new AFTimeRange(new AFTime(0.0), new AFTime(1.0)), 0, null, false,
+                PIPageType.TagCount, 100, 0.0, 2, 4, 10, 1000);
+        }, "interpolated by count numberOfValues=0");
+        AssertThrows<ArgumentOutOfRangeException>(delegate
+        {
+            ParallelBatchFetcher.OpenInterpolatedAtTimesParallel(
+                points, times, 0, null, false, PIPageType.TagCount, 100, 0.0, 2, 4, 10, 1000);
+        }, "at times timesPerChunk=0");
+        AssertThrows<ArgumentException>(delegate
+        {
+            ParallelBatchFetcher.OpenInterpolatedAtTimesParallel(
+                points, new List<AFTime>(), 3, null, false, PIPageType.TagCount, 100, 0.0, 2, 4, 10, 1000);
+        }, "at times empty times");
     }
 
     private static void Benchmark100kAndParallel()

@@ -138,6 +138,12 @@ pub(crate) fn exact_timedelta_and_micros<'py>(
     }
 }
 
+/// マイクロ秒の長さを `timedelta` にする。
+pub(crate) fn timedelta_from_micros(py: Python<'_>, micros: i64) -> PyResult<Bound<'_, PyAny>> {
+    let api = datetime_api(py)?;
+    api.timedelta.bind(py).call1((0, 0, micros))
+}
+
 /// タイムゾーン付きの `datetime`（オフセットは任意）を UNIX エポックからのマイクロ秒にする。
 pub(crate) fn aware_micros(timestamp: &Bound<'_, PyAny>) -> PyResult<i64> {
     let py = timestamp.py();

@@ -19,7 +19,7 @@ from OSIsoft.AF.PI import PIPageType, PIPoint, PIPointType
 from OSIsoft.AF.Time import AFTime, AFTimeRange, AFTimeSpan
 from System import Convert, String, TimeSpan
 from System import Exception as NetException
-from System.Collections.Generic import List
+from System.Collections.Generic import Dictionary, List
 
 from afsdk_wrapper.adapters import bridge
 from afsdk_wrapper.adapters.net_errors import translate_errors
@@ -38,6 +38,7 @@ from afsdk_wrapper.core import (
     PointError,
     PointErrorKind,
     PointInfo,
+    PointSummaryColumns,
     PointType,
     PointValues,
     RetrievalMode,
@@ -51,6 +52,8 @@ from afsdk_wrapper.core import (
     pi_value_from_parts,
     pi_values_from_parts,
     point_columns_from_parts,
+    point_summary_columns_from_parts,
+    point_summary_columns_from_value_parts,
     point_type_from_af_value,
     point_values_from_parts,
     retrieval_mode_af_value,
@@ -120,9 +123,14 @@ def to_string_list(items: Iterable[str]) -> List[String]:
 
 def to_af_time_list(times: Iterable[TimeInput]) -> List[AFTime]:
     """IList<AFTime> の引数に渡す .NET の List<AFTime>。"""
+    return af_time_list(to_af_time(time) for time in times)
+
+
+def af_time_list(times: Iterable[AFTime]) -> List[AFTime]:
+    """AFTime の列を、IList<AFTime> の引数に渡す .NET の List<AFTime> にする。"""
     result = List[AFTime]()
     for time in times:
-        result.Add(to_af_time(time))
+        result.Add(time)
     return result
 
 
@@ -257,13 +265,28 @@ def to_point_values(point_name: str, values: AFValues) -> PointValues:
     return point_values_from_parts(point_name, seconds, data, statuses)
 
 
+ColumnData = float | int | bool | None
+"""列指向変換に渡す値（数値以外は None）。"""
+
+
 def _extract_column_parts(
     values: AFValues,
-) -> tuple[list[float], list[float | int | bool | None], list[int]]:
+) -> tuple[list[float], list[ColumnData], list[int]]:
     """AFValues から列指向変換用の時刻・数値（非数値は None）・状態を取り出す。"""
     seconds: list[float] = []
-    data: list[float | int | bool | None] = []
+    data: list[ColumnData] = []
     statuses: list[int] = []
+    _append_column_parts(values, seconds, data, statuses)
+    return seconds, data, statuses
+
+
+def _append_column_parts(
+    values: Iterable[AFValue],
+    seconds: list[float],
+    data: list[ColumnData],
+    statuses: list[int],
+) -> None:
+    """AFValue の列から時刻・数値（非数値は None）・状態を取り出し、各リストの末尾に加える。"""
     add_seconds, add_data, add_status = seconds.append, data.append, statuses.append
     to_int = Convert.ToInt32
     last_status: object = _UNSET
@@ -288,7 +311,6 @@ def _extract_column_parts(
             last_status = status
             last_status_int = to_int(status)
         add_status(last_status_int)
-    return seconds, data, statuses
 
 
 def _to_point_columns_python(point_name: str, values: AFValues) -> PointColumns:
@@ -307,6 +329,85 @@ def to_point_columns(point_name: str, values: AFValues) -> PointColumns:
     if bridged is not None:
         return bridged
     return _to_point_columns_python(point_name, values)
+
+
+def to_point_summary_columns(
+    point_name: str, result: Dictionary[AFSummaryTypes, AFValues]
+) -> PointSummaryColumns:
+    """Summaries の 1 タグ分の結果（種別ごとの AFValues）を PointSummaryColumns にする。
+
+    C# ブリッジ DLL が有効なら種別ごとに 1 回の呼び出しで抽出し、未導入時は全種別の値を
+    Python ループで 1 本の列に取り出して Rust を 1 回だけ呼ぶ（種別ごとの件数で区切る）。
+    IDictionary の反復は .NET と同じく KeyValuePair（pythonnet は Python の dict に変換しない）。
+    """
+    keys: list[int] = []
+    if bridge.is_bridge_loaded():
+        columns: list[PointColumns] = []
+        for pair in result:
+            keys.append(enum_value(pair.Key))
+            columns.append(to_point_columns(point_name, pair.Value))
+        return point_summary_columns_from_parts(point_name, keys, columns)
+    counts: list[int] = []
+    seconds: list[float] = []
+    data: list[ColumnData] = []
+    statuses: list[int] = []
+    for pair in result:
+        keys.append(enum_value(pair.Key))
+        before = len(seconds)
+        _append_column_parts(pair.Value, seconds, data, statuses)
+        counts.append(len(seconds) - before)
+    return point_summary_columns_from_value_parts(point_name, keys, counts, seconds, data, statuses)
+
+
+def summary_to_point_summary_columns(
+    point_name: str, result: Dictionary[AFSummaryTypes, AFValue]
+) -> PointSummaryColumns:
+    """Summary の 1 タグ分の結果（種別ごとの AFValue）を PointSummaryColumns にする。"""
+    keys: list[int] = []
+    seconds: list[float] = []
+    data: list[ColumnData] = []
+    statuses: list[int] = []
+    for pair in result:
+        keys.append(enum_value(pair.Key))
+        _append_column_parts((pair.Value,), seconds, data, statuses)
+    return point_summary_columns_from_value_parts(
+        point_name, keys, [1] * len(keys), seconds, data, statuses
+    )
+
+
+def summaries_error(result: Dictionary[AFSummaryTypes, AFValues]) -> PointError | None:
+    """一括取得のサマリーの結果で、いずれかの種別がエラーを包んだ AFValues なら PointError にする。
+
+    PI Point 単位のエラーは要求した各種別の結果になる（C# ブリッジの CSR 一括パックと同じ規則）。
+    """
+    for pair in result:
+        error = wrapped_error(pair.Value)
+        if error is not None:
+            return error
+    return None
+
+
+def summary_error(result: Dictionary[AFSummaryTypes, AFValue]) -> PointError | None:
+    """一括取得の Summary の結果で、いずれかの種別がエラーの AFValue なら PointError にする。"""
+    for pair in result:
+        error = wrapped_value_error(pair.Value)
+        if error is not None:
+            return error
+    return None
+
+
+def summaries_point_name(result: Dictionary[AFSummaryTypes, AFValues]) -> str:
+    """一括取得のサマリーの結果に対応する PI Point の名前。結果が空なら InvalidArgumentError。"""
+    for pair in result:
+        return point_name(pair.Value)
+    raise InvalidArgumentError("empty summaries result")
+
+
+def summary_point_name(result: Dictionary[AFSummaryTypes, AFValue]) -> str:
+    """一括取得の Summary の結果に対応する PI Point の名前。結果が空なら InvalidArgumentError。"""
+    for pair in result:
+        return value_point_name(pair.Value)
+    raise InvalidArgumentError("empty summary result")
 
 
 def wrapped_value_error(value: AFValue, point: PIPoint | None = None) -> PointError | None:

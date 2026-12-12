@@ -343,6 +343,18 @@ class PointColumns:
     def __len__(self) -> int: ...
 
 @final
+class PointSummaryColumns:
+    """1 つの PI Point のサマリーを種別ごとの PointColumns で保持する列指向表現。"""
+
+    __match_args__: ClassVar[tuple[str, ...]]
+
+    def __init__(self, point_name: str, summaries: Mapping[SummaryType, PointColumns]) -> None: ...
+    @property
+    def point_name(self) -> str: ...
+    @property
+    def summaries(self) -> dict[SummaryType, PointColumns]: ...
+
+@final
 class PointSummaries:
     """1 つの PI Point のサマリー。summaries は種別ごとの値の列。"""
 
@@ -411,10 +423,32 @@ def slice_point_columns(
     columns: PointColumns, start: int, end: int | None = None
 ) -> PointColumns: ...
 def concat_point_columns(chunks: Iterable[PointColumns]) -> PointColumns: ...
+def point_summary_columns_from_parts(
+    point_name: str, summary_types: Sequence[int], columns: Iterable[PointColumns]
+) -> PointSummaryColumns: ...
+def concat_point_summary_columns(chunks: Iterable[PointSummaryColumns]) -> PointSummaryColumns: ...
+def point_summary_columns_from_value_parts(
+    point_name: str,
+    summary_types: Sequence[int],
+    counts: Sequence[int],
+    utc_seconds: Sequence[float],
+    values: Sequence[float | int | str | bool | DigitalState | None],
+    statuses: Sequence[int],
+) -> PointSummaryColumns: ...
+def point_summary_columns_batch_from_buffers(
+    point_names: Sequence[str],
+    summary_types: Sequence[int],
+    offsets: Buffer,
+    timestamps_us: Buffer,
+    values: Buffer,
+    qualities: Buffer,
+    flags: Buffer,
+) -> tuple[PointSummaryColumns, ...]: ...
 def point_summaries_from_parts(
     point_name: str, summary_types: Sequence[int], values: Sequence[tuple[PIValue, ...]]
 ) -> PointSummaries: ...
 def check_positive(name: str, value: int) -> None: ...
+def check_monotonic_times(utc_seconds: Sequence[float]) -> None: ...
 def parse_element_path(path: str) -> str: ...
 def parse_attribute_path(path: str) -> tuple[str, str]: ...
 def parse_asset_path(path: str) -> tuple[str, str | None]: ...
@@ -427,8 +461,19 @@ def boundary_type_af_value(boundary: BoundaryType) -> int: ...
 def retrieval_mode_af_value(mode: RetrievalMode) -> int: ...
 def page_type_af_value(page_type: PageType) -> int: ...
 def plan_time_windows(
-    start: datetime, end: datetime, window: timedelta
+    start: datetime,
+    end: datetime,
+    window: timedelta,
+    *,
+    min_last_window: timedelta | None = None,
 ) -> tuple[tuple[datetime, datetime], ...]: ...
+def check_summary_window(
+    start: datetime,
+    end: datetime,
+    duration: timedelta,
+    window: timedelta,
+    basis: CalculationBasis,
+) -> timedelta | None: ...
 def advance_chunk_cursor(
     timestamps_us: Buffer | Sequence[int],
     previous: CursorBoundary | None = None,
@@ -439,6 +484,6 @@ def advance_chunk_cursor(
 def order_result_indices(
     requested: Sequence[str], result_names: Sequence[str]
 ) -> list[int | PointError]: ...
-def order_results[T: (PointValue, PointValues, PointColumns, PointSummaries)](
+def order_results[T: (PointValue, PointValues, PointColumns, PointSummaries, PointSummaryColumns)](
     requested: Sequence[str], results: Sequence[T | PointError]
 ) -> tuple[T | PointError, ...]: ...

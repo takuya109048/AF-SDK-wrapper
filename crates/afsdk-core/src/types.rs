@@ -296,6 +296,20 @@ pub enum CalculationBasis {
     EventWeightedIncludeBothEnds,
 }
 
+impl CalculationBasis {
+    /// イベント重み付けの計算方法か（区間が 1 つだけの呼び出しで両端のイベントの扱いが変わる）。
+    #[must_use]
+    pub const fn is_event_weighted(self) -> bool {
+        matches!(
+            self,
+            Self::EventWeighted
+                | Self::EventWeightedExcludeMostRecentEvent
+                | Self::EventWeightedExcludeEarliestEvent
+                | Self::EventWeightedIncludeBothEnds
+        )
+    }
+}
+
 /// サマリーのタイムスタンプの決め方（AF SDK の `AFTimestampCalculation` に対応）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TimestampCalculation {

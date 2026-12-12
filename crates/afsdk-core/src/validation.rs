@@ -35,6 +35,40 @@ pub fn check_positive(name: &str, value: i64) -> Result<(), CoreError> {
     }
 }
 
+/// 時刻の列（UNIX エポックからの秒）が単調（非減少または非増加）か検査する。
+///
+/// 同じ時刻の連続は許す。空と 1 件の列は単調とみなす。
+/// `InterpolatedValuesAtTimes` の時刻の列を分割して要求する前に、列全体の単調性を確かめるために使う。
+///
+/// # Errors
+///
+/// 有限でない値を含む場合、または増加と減少が混在する場合に `CoreError::InvalidArgument`。
+pub fn check_monotonic_times(utc_seconds: &[f64]) -> Result<(), CoreError> {
+    if utc_seconds.iter().any(|value| !value.is_finite()) {
+        return Err(CoreError::InvalidArgument(
+            "times must be finite".to_owned(),
+        ));
+    }
+    let mut direction = std::cmp::Ordering::Equal;
+    for pair in utc_seconds.windows(2) {
+        // 有限値どうしのため partial_cmp は常に Some（-0.0 と 0.0 は等しい）
+        let step = pair[0]
+            .partial_cmp(&pair[1])
+            .unwrap_or(std::cmp::Ordering::Equal);
+        if step == std::cmp::Ordering::Equal {
+            continue;
+        }
+        if direction == std::cmp::Ordering::Equal {
+            direction = step;
+        } else if step != direction {
+            return Err(CoreError::InvalidArgument(
+                "times must be monotonic".to_owned(),
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// 空の名前・先頭の `\`・`.`・`|` を含まない相対パスか検査する。
 fn check_relative(path: &str, separator: char, kind: &str) -> Result<(), CoreError> {
     let starts_badly = path.starts_with([ELEMENT_SEPARATOR, '.', ATTRIBUTE_SEPARATOR]);
@@ -96,6 +130,18 @@ pub fn asset_path(path: &str) -> Result<AssetPath<'_>, CoreError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn monotonic_times() {
+        assert_eq!(check_monotonic_times(&[]), Ok(()));
+        assert_eq!(check_monotonic_times(&[1.0]), Ok(()));
+        assert_eq!(check_monotonic_times(&[1.0, 1.0, 2.0, 3.0, 3.0]), Ok(()));
+        assert_eq!(check_monotonic_times(&[3.0, 3.0, 2.0, -0.0, 0.0]), Ok(()));
+        assert!(check_monotonic_times(&[1.0, 3.0, 2.0]).is_err());
+        assert!(check_monotonic_times(&[2.0, 2.0, 1.0, 1.5]).is_err());
+        assert!(check_monotonic_times(&[1.0, f64::NAN]).is_err());
+        assert!(check_monotonic_times(&[f64::INFINITY]).is_err());
+    }
 
     #[test]
     fn positive_values_pass() {

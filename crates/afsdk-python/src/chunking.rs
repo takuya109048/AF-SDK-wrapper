@@ -11,7 +11,11 @@ use pyo3::ffi;
 use pyo3::prelude::*;
 use pyo3::types::{PyByteArray, PyBytes, PyList, PyTuple};
 
-use crate::values::{aware_utc_datetime_and_micros, exact_timedelta_and_micros, invalid_argument};
+use crate::enums::CalculationBasis;
+use crate::values::{
+    aware_micros, aware_utc_datetime_and_micros, exact_timedelta_and_micros, invalid_argument,
+    timedelta_from_micros, timedelta_micros,
+};
 
 fn core_error(py: Python<'_>, error: CoreError) -> PyErr {
     match error {
@@ -156,21 +160,39 @@ fn make_pair<'py>(
 }
 
 /// 時間範囲 `[start, end]` を幅 `window` の連続した UTC の部分時間範囲に分割する。
+///
+/// `min_last_window` を指定すると、最後の窓の幅がそれ未満の間は直前の窓に結合する
+/// （`afsdk_core::plan_time_windows_with_min_last`）。結合は末尾の窓だけに影響するため、
+/// 先頭から `count - 1` 個の窓は結合しない場合と同じになる。
 #[pyfunction]
+#[pyo3(signature = (start, end, window, *, min_last_window=None))]
 pub fn plan_time_windows<'py>(
     py: Python<'py>,
     start: &Bound<'py, PyAny>,
     end: &Bound<'py, PyAny>,
     window: &Bound<'py, PyAny>,
+    min_last_window: Option<&Bound<'py, PyAny>>,
 ) -> PyResult<Bound<'py, PyAny>> {
     let (start_dt, start_us) = aware_utc_datetime_and_micros(start)?;
     let (end_dt, end_us) = aware_utc_datetime_and_micros(end)?;
     let (step_td, window_us) = exact_timedelta_and_micros(window)?;
-    let count = afsdk_core::plan_time_window_count(
-        UtcTimestamp::from_micros(start_us),
-        UtcTimestamp::from_micros(end_us),
-        window_us,
-    )
+    let count = match min_last_window {
+        None => afsdk_core::plan_time_window_count(
+            UtcTimestamp::from_micros(start_us),
+            UtcTimestamp::from_micros(end_us),
+            window_us,
+        ),
+        Some(min_last) => {
+            let (_, min_last_us) = exact_timedelta_and_micros(min_last)?;
+            afsdk_core::plan_time_windows_with_min_last(
+                UtcTimestamp::from_micros(start_us),
+                UtcTimestamp::from_micros(end_us),
+                window_us,
+                min_last_us,
+            )
+            .map(|windows| windows.len())
+        }
+    }
     .map_err(|err| core_error(py, err))?;
 
     let py_count = ffi::Py_ssize_t::try_from(count)
@@ -390,11 +412,42 @@ pub fn advance_chunk_cursor(
     Ok(ChunkCursorStep::from(step))
 }
 
+/// サマリーの時間窓分割の条件を検査し、最後の窓の最小幅を返す（`afsdk_core::check_summary_window`）。
+///
+/// イベント重み付けなら `plan_time_windows` の `min_last_window` に渡す `timedelta`、
+/// それ以外は `None` を返す。
+#[pyfunction]
+pub fn check_summary_window<'py>(
+    py: Python<'py>,
+    start: &Bound<'py, PyAny>,
+    end: &Bound<'py, PyAny>,
+    duration: &Bound<'py, PyAny>,
+    window: &Bound<'py, PyAny>,
+    basis: CalculationBasis,
+) -> PyResult<Option<Bound<'py, PyAny>>> {
+    let start_us = aware_micros(start)?;
+    let end_us = aware_micros(end)?;
+    let duration_us = timedelta_micros(duration)?;
+    let window_us = timedelta_micros(window)?;
+    let min_last = afsdk_core::check_summary_window(
+        UtcTimestamp::from_micros(start_us),
+        UtcTimestamp::from_micros(end_us),
+        duration_us,
+        window_us,
+        afsdk_core::CalculationBasis::from(basis),
+    )
+    .map_err(|err| core_error(py, err))?;
+    min_last
+        .map(|micros| timedelta_from_micros(py, micros))
+        .transpose()
+}
+
 /// チャンク分割の型・関数をモジュールに登録する。
 pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<CursorBoundary>()?;
     module.add_class::<ChunkCursorStep>()?;
     module.add_function(wrap_pyfunction!(plan_time_windows, module)?)?;
     module.add_function(wrap_pyfunction!(advance_chunk_cursor, module)?)?;
+    module.add_function(wrap_pyfunction!(check_summary_window, module)?)?;
     Ok(())
 }

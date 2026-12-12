@@ -3,7 +3,7 @@
 //! 仕様の正は `src/afsdk_wrapper/core/README.md`、テストデータは `tests/fixtures/core/chunking.json`。
 
 use crate::errors::CoreError;
-use crate::types::UtcTimestamp;
+use crate::types::{CalculationBasis, UtcTimestamp};
 
 /// `plan_time_windows` が 1 回の呼び出しで生成を許可する最大時間窓数。
 ///
@@ -132,6 +132,105 @@ pub fn plan_time_windows(
     }
 
     Ok(windows)
+}
+
+/// [`plan_time_windows`] と同じ分割を行い、最後の窓の幅が `min_last_us` 未満なら直前の窓に結合する。
+///
+/// 結合後も最後の窓が `min_last_us` 未満で窓が 2 つ以上ある間は結合を繰り返す。
+/// サマリーのイベント重み付けで各窓に 2 区間以上を含めるために使う。
+///
+/// # Errors
+///
+/// - [`plan_time_windows`] と同じ条件
+/// - `min_last_us <= 0` の場合
+pub fn plan_time_windows_with_min_last(
+    start: UtcTimestamp,
+    end: UtcTimestamp,
+    window_us: i64,
+    min_last_us: i64,
+) -> Result<Vec<(UtcTimestamp, UtcTimestamp)>, CoreError> {
+    if min_last_us <= 0 {
+        return Err(CoreError::InvalidArgument(
+            "min_last_window must be positive".to_owned(),
+        ));
+    }
+    let mut windows = plan_time_windows(start, end, window_us)?;
+    let min_last = u64::try_from(min_last_us).expect("min_last_us is positive");
+    while windows.len() >= 2 {
+        let (last_start, last_end) = windows[windows.len() - 1];
+        if last_start.as_micros().abs_diff(last_end.as_micros()) >= min_last {
+            break;
+        }
+        windows.pop();
+        let previous = windows.len() - 1;
+        windows[previous].1 = last_end;
+    }
+    Ok(windows)
+}
+
+/// サマリーの時間窓分割（`window`）の条件を検査し、最後の窓の最小幅を返す。
+///
+/// 区間ごとのサマリーは、正の間隔を早い方の端から、負の間隔を遅い方の端から刻む。
+/// 窓幅を間隔の整数倍にし、時間の向きを間隔の符号とそろえると、各窓の区間が分割しない
+/// 呼び出しの区間と一致する。イベント重み付けは区間が 1 つだけの呼び出しで規則が変わるため、
+/// 各窓に 2 区間以上を含める。
+///
+/// 戻り値は、イベント重み付けなら `Some(2 * |duration_us|)`（[`plan_time_windows_with_min_last`]
+/// に渡す最後の窓の最小幅）、それ以外は `None`。
+///
+/// # Errors
+///
+/// - `window_us <= 0` の場合
+/// - `duration_us == 0` の場合
+/// - 正の `duration_us` で `start > end`、負の `duration_us` で `start < end` の場合
+/// - `window_us` が `|duration_us|` の整数倍でない場合
+/// - イベント重み付けで `window_us < 2 * |duration_us|` の場合
+pub fn check_summary_window(
+    start: UtcTimestamp,
+    end: UtcTimestamp,
+    duration_us: i64,
+    window_us: i64,
+    basis: CalculationBasis,
+) -> Result<Option<i64>, CoreError> {
+    if window_us <= 0 {
+        return Err(CoreError::InvalidArgument(
+            "window must be positive".to_owned(),
+        ));
+    }
+    if duration_us == 0 {
+        return Err(CoreError::InvalidArgument(
+            "duration must not be zero".to_owned(),
+        ));
+    }
+    if duration_us > 0 && start.as_micros() > end.as_micros() {
+        return Err(CoreError::InvalidArgument(
+            "window with positive duration requires start <= end".to_owned(),
+        ));
+    }
+    if duration_us < 0 && start.as_micros() < end.as_micros() {
+        return Err(CoreError::InvalidArgument(
+            "window with negative duration requires start >= end".to_owned(),
+        ));
+    }
+    let step = duration_us.unsigned_abs();
+    let window = window_us.unsigned_abs();
+    if !window.is_multiple_of(step) {
+        return Err(CoreError::InvalidArgument(
+            "window must be an exact multiple of duration".to_owned(),
+        ));
+    }
+    if !basis.is_event_weighted() {
+        return Ok(None);
+    }
+    match step.checked_mul(2) {
+        Some(twice) if window >= twice => Ok(Some(
+            i64::try_from(twice).expect("twice the duration is at most the window"),
+        )),
+        _ => Err(CoreError::InvalidArgument(
+            "window must be at least twice duration for an event-weighted calculation basis"
+                .to_owned(),
+        )),
+    }
 }
 
 /// 1 チャンクのタイムスタンプ列に対して境界重複スキップ件数・次境界・継続判定を計算する。
@@ -267,6 +366,39 @@ mod tests {
             ])
         );
         assert_eq!(plan_time_windows(start, start, 4), Ok(vec![(start, start)]));
+    }
+
+    #[test]
+    fn merges_short_last_windows() {
+        let start = UtcTimestamp::from_micros(0);
+        let end = UtcTimestamp::from_micros(10);
+        // 窓 4: [0,4] [4,8] [8,10]。最後の幅 2 < 3 なので直前に結合する
+        assert_eq!(
+            plan_time_windows_with_min_last(start, end, 4, 3),
+            Ok(vec![
+                (UtcTimestamp::from_micros(0), UtcTimestamp::from_micros(4)),
+                (UtcTimestamp::from_micros(4), UtcTimestamp::from_micros(10)),
+            ])
+        );
+        // 降順でも同じ
+        assert_eq!(
+            plan_time_windows_with_min_last(end, start, 4, 3),
+            Ok(vec![
+                (UtcTimestamp::from_micros(10), UtcTimestamp::from_micros(6)),
+                (UtcTimestamp::from_micros(6), UtcTimestamp::from_micros(0)),
+            ])
+        );
+        // 最後の窓が十分な幅なら変えない
+        assert_eq!(
+            plan_time_windows_with_min_last(start, end, 4, 2),
+            plan_time_windows(start, end, 4)
+        );
+        // 窓幅より大きい最小幅は 1 窓になるまで結合を繰り返す
+        assert_eq!(
+            plan_time_windows_with_min_last(start, end, 4, 100),
+            Ok(vec![(start, end)])
+        );
+        assert!(plan_time_windows_with_min_last(start, end, 4, 0).is_err());
     }
 
     #[test]

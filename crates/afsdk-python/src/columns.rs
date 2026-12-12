@@ -6,13 +6,18 @@
 use afsdk_core::{
     COLUMN_FLAG_ANNOTATED, COLUMN_FLAG_NUMERIC, COLUMN_FLAG_SUBSTITUTED, COLUMN_QUALITY_BAD,
     COLUMN_QUALITY_GOOD, COLUMN_QUALITY_QUESTIONABLE, ColumnSlices, CoreError,
-    concat_column_slices, decode_le_batch_columns, pack_column_entry, point_columns_from_le_bytes,
+    check_summary_column_name, concat_column_slices, decode_le_batch_columns, pack_column_entry,
+    plan_summary_columns_concat, plan_summary_entry_groups, plan_summary_value_parts,
+    point_columns_from_le_bytes, point_summary_columns_from_value_parts,
+    summary_types_from_af_values,
 };
 use pyo3::exceptions::PyTypeError;
 use pyo3::ffi;
+use pyo3::intern;
 use pyo3::prelude::*;
-use pyo3::types::{PyBool, PyBytes, PyFloat, PyInt, PyList, PyString, PyTuple};
+use pyo3::types::{PyBool, PyBytes, PyDict, PyFloat, PyInt, PyList, PyString, PyTuple};
 
+use crate::enums::SummaryType;
 use crate::records::DigitalState;
 use crate::values::invalid_argument;
 
@@ -274,6 +279,42 @@ fn extract_numeric_value(value: &Bound<'_, PyAny>) -> PyResult<Option<f64>> {
     }
 }
 
+/// `PointColumns` の 4 本の列（時刻・値・品質・フラグ）。
+type PackedColumns = (Vec<i64>, Vec<f64>, Vec<u8>, Vec<u8>);
+
+/// Python のリストの要素（時刻・値・状態の組）を `count` 件まで 1 回の走査で列に詰める。
+///
+/// 要素の取り出しが Python のコードを呼んでリストが短くなった場合は、件数の不一致を
+/// `InvalidArgumentError` にする（`point_columns_from_parts` と同じ変換規則）。
+fn pack_list_entries<'py>(
+    py: Python<'py>,
+    entries: impl Iterator<Item = ((Bound<'py, PyAny>, Bound<'py, PyAny>), Bound<'py, PyAny>)>,
+    count: usize,
+) -> PyResult<PackedColumns> {
+    let mut timestamps_us = Vec::with_capacity(count);
+    let mut out_values = Vec::with_capacity(count);
+    let mut qualities = Vec::with_capacity(count);
+    let mut flags = Vec::with_capacity(count);
+    for ((sec_obj, val_obj), stat_obj) in entries.take(count) {
+        let seconds: f64 = sec_obj.extract()?;
+        let numeric = extract_numeric_value(&val_obj)?;
+        let status: i64 = stat_obj.extract()?;
+        let (ts, val, q, f) =
+            pack_column_entry(seconds, numeric, status).map_err(|err| core_error(py, err))?;
+        timestamps_us.push(ts);
+        out_values.push(val);
+        qualities.push(q);
+        flags.push(f);
+    }
+    if timestamps_us.len() != count {
+        return Err(invalid_argument(
+            py,
+            "utc_seconds, values and statuses changed during conversion",
+        ));
+    }
+    Ok((timestamps_us, out_values, qualities, flags))
+}
+
 /// 時刻（`UtcSeconds`）・値・状態（`AFValueStatus` のビット値）から `PointColumns` を組み立てる。
 #[pyfunction]
 pub fn point_columns_from_parts<'py>(
@@ -295,23 +336,11 @@ pub fn point_columns_from_parts<'py>(
                 "utc_seconds, values and statuses must have the same length",
             ));
         }
-        let mut timestamps_us = Vec::with_capacity(len);
-        let mut out_values = Vec::with_capacity(len);
-        let mut qualities = Vec::with_capacity(len);
-        let mut flags = Vec::with_capacity(len);
-        for ((sec_obj, val_obj), stat_obj) in
-            sec_list.iter().zip(val_list.iter()).zip(stat_list.iter())
-        {
-            let seconds: f64 = sec_obj.extract()?;
-            let numeric = extract_numeric_value(&val_obj)?;
-            let status: i64 = stat_obj.extract()?;
-            let (ts, val, q, f) =
-                pack_column_entry(seconds, numeric, status).map_err(|err| core_error(py, err))?;
-            timestamps_us.push(ts);
-            out_values.push(val);
-            qualities.push(q);
-            flags.push(f);
-        }
+        let (timestamps_us, out_values, qualities, flags) = pack_list_entries(
+            py,
+            sec_list.iter().zip(val_list.iter()).zip(stat_list.iter()),
+            len,
+        )?;
         return PointColumns::from_vecs(
             py,
             point_name,
@@ -416,17 +445,10 @@ pub fn point_columns_from_buffers<'py>(
     )
 }
 
-/// CSR 形式の複数タグ結合 C 連続バッファから `PointColumns` のタプルを一括構築する。
-#[pyfunction]
-pub fn point_columns_batch_from_buffers<'py>(
-    py: Python<'py>,
+/// `point_names`（`str` の列。`str` / `bytes` そのものは不可）を `PyString` の列にする。
+fn collect_point_names<'py>(
     point_names: &Bound<'py, PyAny>,
-    offsets: &Bound<'py, PyAny>,
-    timestamps_us: &Bound<'py, PyAny>,
-    values: &Bound<'py, PyAny>,
-    qualities: &Bound<'py, PyAny>,
-    flags: &Bound<'py, PyAny>,
-) -> PyResult<Bound<'py, PyTuple>> {
+) -> PyResult<Vec<Bound<'py, PyString>>> {
     if point_names.is_instance_of::<PyString>() || point_names.is_instance_of::<PyBytes>() {
         return Err(PyTypeError::new_err(
             "point_names must be a sequence of str, not str or bytes",
@@ -451,6 +473,21 @@ pub fn point_columns_batch_from_buffers<'py>(
         })?;
         names.push(text.clone());
     }
+    Ok(names)
+}
+
+/// CSR 形式の複数タグ結合 C 連続バッファから `PointColumns` のタプルを一括構築する。
+#[pyfunction]
+pub fn point_columns_batch_from_buffers<'py>(
+    py: Python<'py>,
+    point_names: &Bound<'py, PyAny>,
+    offsets: &Bound<'py, PyAny>,
+    timestamps_us: &Bound<'py, PyAny>,
+    values: &Bound<'py, PyAny>,
+    qualities: &Bound<'py, PyAny>,
+    flags: &Bound<'py, PyAny>,
+) -> PyResult<Bound<'py, PyTuple>> {
+    let names = collect_point_names(point_names)?;
 
     let offsets_view = ContiguousBytesView::acquire(offsets)?;
     let ts_view = ContiguousBytesView::acquire(timestamps_us)?;
@@ -604,9 +641,380 @@ pub fn concat_point_columns<'py>(
     Py::new(py, out)
 }
 
+/// 1 つの PI Point のサマリーを、サマリー種別ごとの `PointColumns` で保持する列指向表現。
+///
+/// `summaries` は種別をキー、`PointColumns` を値とする `dict`（AF SDK の結果の順）。
+/// 生成時に受け取った対応表を新しい `dict` に写して保持する。
+#[pyclass(frozen, get_all, module = "afsdk_wrapper.core")]
+pub struct PointSummaryColumns {
+    point_name: Py<PyString>,
+    summaries: Py<PyDict>,
+}
+
+impl PointSummaryColumns {
+    pub(crate) fn point_name_py(&self) -> &Py<PyString> {
+        &self.point_name
+    }
+}
+
+/// 種別ごとの列の `point_name` が結果の `point_name` と一致するか検査する。
+fn check_column_name(
+    py: Python<'_>,
+    point_name: &Bound<'_, PyString>,
+    column: &PointColumns,
+) -> PyResult<()> {
+    let column_name = column.point_name.bind(py);
+    if point_name.as_any().eq(column_name)? {
+        return Ok(());
+    }
+    check_summary_column_name(&point_name.to_cow()?, &column_name.to_cow()?)
+        .map_err(|err| core_error(py, err))
+}
+
+#[pymethods]
+impl PointSummaryColumns {
+    #[new]
+    fn py_new(point_name: Bound<'_, PyString>, summaries: &Bound<'_, PyAny>) -> PyResult<Self> {
+        let py = point_name.py();
+        let copied = PyDict::new(py);
+        for item in summaries.call_method0(intern!(py, "items"))?.try_iter()? {
+            let (key, value): (Bound<'_, PyAny>, Bound<'_, PyAny>) = item?.extract()?;
+            if key.cast::<SummaryType>().is_err() {
+                return Err(PyTypeError::new_err("summaries keys must be SummaryType"));
+            }
+            let column = value
+                .cast::<PointColumns>()
+                .map_err(|_| PyTypeError::new_err("summaries values must be PointColumns"))?;
+            check_column_name(py, &point_name, column.get())?;
+            copied.set_item(key, value)?;
+        }
+        Ok(Self {
+            point_name: point_name.unbind(),
+            summaries: copied.unbind(),
+        })
+    }
+
+    #[classattr]
+    fn __match_args__(py: Python<'_>) -> PyResult<Bound<'_, PyTuple>> {
+        PyTuple::new(py, ["point_name", "summaries"])
+    }
+
+    fn __eq__(&self, other: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+        let py = other.py();
+        match other.cast::<PointSummaryColumns>() {
+            Ok(other) => {
+                let rhs = other.get();
+                let equal = self
+                    .point_name
+                    .bind(py)
+                    .as_any()
+                    .eq(rhs.point_name.bind(py))?
+                    && self
+                        .summaries
+                        .bind(py)
+                        .as_any()
+                        .eq(rhs.summaries.bind(py))?;
+                Ok(equal.into_pyobject(py)?.to_owned().into_any().unbind())
+            }
+            Err(_) => Ok(py.NotImplemented()),
+        }
+    }
+
+    fn __repr__(&self, py: Python<'_>) -> PyResult<String> {
+        Ok(format!(
+            "PointSummaryColumns(point_name={}, summaries={})",
+            self.point_name.bind(py).repr()?,
+            self.summaries.bind(py).repr()?
+        ))
+    }
+}
+
+/// Python の列（`list` / `tuple` / 任意の反復可能）から `PointColumns` を取り出す。
+fn collect_point_columns<'py>(
+    columns: &Bound<'py, PyAny>,
+) -> PyResult<Vec<Bound<'py, PointColumns>>> {
+    let mut out = Vec::new();
+    for item in columns.try_iter()? {
+        let obj = item?;
+        let column = obj.cast::<PointColumns>().map_err(|_| {
+            PyTypeError::new_err(format!(
+                "expected PointColumns, got {}",
+                obj.get_type()
+                    .name()
+                    .map_or_else(|_| "unknown".to_owned(), |n| n.to_string())
+            ))
+        })?;
+        out.push(column.clone());
+    }
+    Ok(out)
+}
+
+/// サマリーの結果のキー（`AFSummaryTypes` の 1 つのフラグの値）と種別ごとの列から
+/// `PointSummaryColumns` を作る（`afsdk_core::point_summary_columns_from_parts` と同じ検査）。
+#[pyfunction]
+pub fn point_summary_columns_from_parts<'py>(
+    py: Python<'py>,
+    point_name: Bound<'py, PyString>,
+    summary_types: Vec<i64>,
+    columns: &Bound<'py, PyAny>,
+) -> PyResult<Py<PointSummaryColumns>> {
+    let columns = collect_point_columns(columns)?;
+    if summary_types.len() != columns.len() {
+        return Err(invalid_argument(
+            py,
+            "summary_types and columns must have the same length",
+        ));
+    }
+    let members =
+        summary_types_from_af_values(&summary_types).map_err(|err| core_error(py, err))?;
+    let summaries = PyDict::new(py);
+    for (member, column) in members.into_iter().zip(columns) {
+        check_column_name(py, &point_name, column.get())?;
+        summaries.set_item(SummaryType::from(member), column)?;
+    }
+    Py::new(
+        py,
+        PointSummaryColumns {
+            point_name: point_name.unbind(),
+            summaries: summaries.unbind(),
+        },
+    )
+}
+
+/// 同一 PI Point・同一サマリー種別の集合を持つ複数の `PointSummaryColumns` を、種別ごとに
+/// 1 本の連続配列へ結合する（種別の順は先頭チャンクの順。1 件ならそのまま返す）。
+#[pyfunction]
+pub fn concat_point_summary_columns<'py>(
+    py: Python<'py>,
+    chunks: &Bound<'py, PyAny>,
+) -> PyResult<Py<PointSummaryColumns>> {
+    let mut chunk_objs: Vec<Bound<'py, PointSummaryColumns>> = Vec::new();
+    for item in chunks.try_iter()? {
+        let obj = item?;
+        let chunk = obj.cast::<PointSummaryColumns>().map_err(|_| {
+            PyTypeError::new_err(format!(
+                "expected PointSummaryColumns, got {}",
+                obj.get_type()
+                    .name()
+                    .map_or_else(|_| "unknown".to_owned(), |n| n.to_string())
+            ))
+        })?;
+        chunk_objs.push(chunk.clone());
+    }
+    if chunk_objs.len() == 1 {
+        return Ok(chunk_objs.remove(0).unbind());
+    }
+
+    // 各チャンクの名前・種別・列を取り出す（種別の並びの検査と結合計画は afsdk-core）
+    let mut names: Vec<String> = Vec::with_capacity(chunk_objs.len());
+    let mut type_lists: Vec<Vec<afsdk_core::SummaryType>> = Vec::with_capacity(chunk_objs.len());
+    let mut column_lists: Vec<Vec<Bound<'py, PointColumns>>> = Vec::with_capacity(chunk_objs.len());
+    for chunk in &chunk_objs {
+        let slf = chunk.get();
+        names.push(slf.point_name.bind(py).to_cow()?.into_owned());
+        let mut types = Vec::new();
+        let mut cols = Vec::new();
+        for (key, value) in slf.summaries.bind(py).iter() {
+            types.push(afsdk_core::SummaryType::from(key.extract::<SummaryType>()?));
+            cols.push(value.cast_into::<PointColumns>().map_err(PyErr::from)?);
+        }
+        type_lists.push(types);
+        column_lists.push(cols);
+    }
+    let (types, positions) = plan_summary_columns_concat(
+        names
+            .iter()
+            .zip(&type_lists)
+            .map(|(name, list)| (name.as_str(), list.as_slice())),
+    )
+    .map_err(|err| core_error(py, err))?;
+
+    let point_name = chunk_objs[0].get().point_name.bind(py).clone();
+    let summaries = PyDict::new(py);
+    for (summary_type, slot_positions) in types.into_iter().zip(positions) {
+        let slices: Vec<ColumnSlices<'_>> = column_lists
+            .iter()
+            .zip(&slot_positions)
+            .map(|(cols, &index)| {
+                let slf = cols[index].get();
+                ColumnSlices {
+                    timestamps_us: slf.timestamps_us.bind(py).get().as_slice(),
+                    values: slf.values.bind(py).get().as_slice(),
+                    qualities: slf.qualities.bind(py).get().as_slice(),
+                    flags: slf.flags.bind(py).get().as_slice(),
+                }
+            })
+            .collect();
+        let combined = concat_column_slices("", &slices).map_err(|err| core_error(py, err))?;
+        let column = PointColumns::from_vecs(
+            py,
+            point_name.clone(),
+            combined.timestamps_us,
+            combined.values,
+            combined.qualities,
+            combined.flags,
+        )?;
+        summaries.set_item(SummaryType::from(summary_type), Py::new(py, column)?)?;
+    }
+    Py::new(
+        py,
+        PointSummaryColumns {
+            point_name: point_name.unbind(),
+            summaries: summaries.unbind(),
+        },
+    )
+}
+
 /// 列指向の型・定数・関数をモジュールに登録する。
+/// サマリーの CSR バッチ（エントリーごとのサマリー種別の値付き）を、1 タグ分ずつの
+/// `PointSummaryColumns` のタプルへ一括デコードする（C# ブリッジの `EntryKeys` の受け口）。
+#[pyfunction]
+#[allow(clippy::too_many_arguments)]
+pub fn point_summary_columns_batch_from_buffers<'py>(
+    py: Python<'py>,
+    point_names: &Bound<'py, PyAny>,
+    summary_types: Vec<i64>,
+    offsets: &Bound<'py, PyAny>,
+    timestamps_us: &Bound<'py, PyAny>,
+    values: &Bound<'py, PyAny>,
+    qualities: &Bound<'py, PyAny>,
+    flags: &Bound<'py, PyAny>,
+) -> PyResult<Bound<'py, PyTuple>> {
+    let names = collect_point_names(point_names)?;
+    let texts = names
+        .iter()
+        .map(|name| name.to_cow())
+        .collect::<PyResult<Vec<_>>>()?;
+    let groups =
+        plan_summary_entry_groups(&texts, &summary_types).map_err(|err| core_error(py, err))?;
+
+    let offsets_view = ContiguousBytesView::acquire(offsets)?;
+    let ts_view = ContiguousBytesView::acquire(timestamps_us)?;
+    let val_view = ContiguousBytesView::acquire(values)?;
+    let q_view = ContiguousBytesView::acquire(qualities)?;
+    let flag_view = ContiguousBytesView::acquire(flags)?;
+    let mut decoded = decode_le_batch_columns(
+        names.len(),
+        offsets_view.as_slice(),
+        ts_view.as_slice(),
+        val_view.as_slice(),
+        q_view.as_slice(),
+        flag_view.as_slice(),
+    )
+    .map_err(|err| core_error(py, err))?
+    .into_iter();
+
+    let mut items: Vec<Py<PointSummaryColumns>> = Vec::with_capacity(groups.len());
+    for group in groups {
+        let point_name = &names[group.start];
+        let summaries = PyDict::new(py);
+        for (member, col) in group.summary_types.into_iter().zip(decoded.by_ref()) {
+            let column = PointColumns::from_vecs(
+                py,
+                point_name.clone(),
+                col.timestamps_us,
+                col.values,
+                col.qualities,
+                col.flags,
+            )?;
+            summaries.set_item(SummaryType::from(member), Py::new(py, column)?)?;
+        }
+        items.push(Py::new(
+            py,
+            PointSummaryColumns {
+                point_name: point_name.clone().unbind(),
+                summaries: summaries.unbind(),
+            },
+        )?);
+    }
+    PyTuple::new(py, items)
+}
+
+/// サマリーの 1 タグ分の結果を、種別ごとの件数で区切った平らな列から `PointSummaryColumns` にする。
+///
+/// 3 つの列がリストなら、検査（[`plan_summary_value_parts`]）の後に要素を 1 回だけ走査して
+/// 種別ごとの列に詰める（中間の `Vec` を作らない）。それ以外の列は取り出してから変換する。
+#[pyfunction(name = "point_summary_columns_from_value_parts")]
+pub fn py_point_summary_columns_from_value_parts<'py>(
+    py: Python<'py>,
+    point_name: Bound<'py, PyString>,
+    summary_types: Vec<i64>,
+    counts: Vec<usize>,
+    utc_seconds: &Bound<'py, PyAny>,
+    values: &Bound<'py, PyAny>,
+    statuses: &Bound<'py, PyAny>,
+) -> PyResult<PointSummaryColumns> {
+    if let (Ok(sec_list), Ok(val_list), Ok(stat_list)) = (
+        utc_seconds.cast::<PyList>(),
+        values.cast::<PyList>(),
+        statuses.cast::<PyList>(),
+    ) {
+        let plan = plan_summary_value_parts(
+            &summary_types,
+            &counts,
+            sec_list.len(),
+            val_list.len(),
+            stat_list.len(),
+        )
+        .map_err(|err| core_error(py, err))?;
+        let mut entries = sec_list.iter().zip(val_list.iter()).zip(stat_list.iter());
+        let summaries = PyDict::new(py);
+        for (member, count) in plan {
+            let (timestamps_us, out_values, qualities, flags) =
+                pack_list_entries(py, entries.by_ref(), count)?;
+            let column = PointColumns::from_vecs(
+                py,
+                point_name.clone(),
+                timestamps_us,
+                out_values,
+                qualities,
+                flags,
+            )?;
+            summaries.set_item(SummaryType::from(member), Py::new(py, column)?)?;
+        }
+        return Ok(PointSummaryColumns {
+            point_name: point_name.unbind(),
+            summaries: summaries.unbind(),
+        });
+    }
+
+    let utc_seconds: Vec<f64> = utc_seconds.extract()?;
+    let values: Vec<Bound<'py, PyAny>> = values.extract()?;
+    let statuses: Vec<i64> = statuses.extract()?;
+    let numeric = values
+        .iter()
+        .map(extract_numeric_value)
+        .collect::<PyResult<Vec<_>>>()?;
+    let result = point_summary_columns_from_value_parts(
+        point_name.to_cow()?.into_owned(),
+        &summary_types,
+        &counts,
+        &utc_seconds,
+        &numeric,
+        &statuses,
+    )
+    .map_err(|err| core_error(py, err))?;
+    let summaries = PyDict::new(py);
+    for (member, column) in result.summaries {
+        let column = PointColumns::from_vecs(
+            py,
+            point_name.clone(),
+            column.timestamps_us,
+            column.values,
+            column.qualities,
+            column.flags,
+        )?;
+        summaries.set_item(SummaryType::from(member), Py::new(py, column)?)?;
+    }
+    Ok(PointSummaryColumns {
+        point_name: point_name.unbind(),
+        summaries: summaries.unbind(),
+    })
+}
+
 pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<PointColumns>()?;
+    module.add_class::<PointSummaryColumns>()?;
     module.add("COLUMN_QUALITY_BAD", COLUMN_QUALITY_BAD)?;
     module.add("COLUMN_QUALITY_QUESTIONABLE", COLUMN_QUALITY_QUESTIONABLE)?;
     module.add("COLUMN_QUALITY_GOOD", COLUMN_QUALITY_GOOD)?;
@@ -618,5 +1026,15 @@ pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(point_columns_batch_from_buffers, module)?)?;
     module.add_function(wrap_pyfunction!(slice_point_columns, module)?)?;
     module.add_function(wrap_pyfunction!(concat_point_columns, module)?)?;
+    module.add_function(wrap_pyfunction!(point_summary_columns_from_parts, module)?)?;
+    module.add_function(wrap_pyfunction!(concat_point_summary_columns, module)?)?;
+    module.add_function(wrap_pyfunction!(
+        point_summary_columns_batch_from_buffers,
+        module
+    )?)?;
+    module.add_function(wrap_pyfunction!(
+        py_point_summary_columns_from_value_parts,
+        module
+    )?)?;
     Ok(())
 }

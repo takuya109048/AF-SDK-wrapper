@@ -337,6 +337,50 @@ Plant.Missing NOT_FOUND
 - 遅延イテレータは要求順への並べ替えを行わず到着順に返す。見つからなかったタグは反復の末尾で 1 回ずつ `PointError(kind=NOT_FOUND)` として返る
 - 1 本の `PointColumns` に結合して受け取りたい場合は、`recorded_values_columns(..., window=..., chunk_max_count=...)` / `interpolated_values_columns(..., window=...)` を使うか、イテレータから受け取った同一タグのチャンクを `concat_point_columns` で結合する
 
+### サマリー・件数指定・指定時刻の値を列指向で取得する
+
+サマリー（`summaries_columns` / `summary_columns`）、件数指定の値（`recorded_values_by_count_columns` / `interpolated_values_by_count_columns`）、指定時刻の内挿値（`interpolated_values_at_times_columns`）にも、列指向版と `iter_*` 版がある。サマリーの結果は種別ごとの `PointColumns` を持つ `PointSummaryColumns` になる。
+
+```python
+summaries = client.summaries_columns(
+    resolved,
+    day,
+    day + timedelta(days=1),
+    timedelta(hours=6),
+    {SummaryType.AVERAGE, SummaryType.MAXIMUM},
+    window=timedelta(hours=12),
+)
+for result in summaries:
+    if isinstance(result, PointError):
+        print(result.point_name, result.kind.name)
+    else:
+        print(result.point_name, list(result.summaries[SummaryType.MAXIMUM].values))
+
+for chunk in client.iter_recorded_values_by_count_columns("Plant.Flow", day, 3, chunk_max_count=2):
+    print(list(chunk.values))
+
+times = [day + timedelta(hours=hour) for hour in (3, 9, 15, 21)]
+for result in client.interpolated_values_at_times_columns(
+    ["Plant.Flow", "Plant.Valve"], times, chunk_size=2
+):
+    print(result.point_name, list(result.values))
+```
+
+```text
+Plant.Flow [16.0, 22.0, 28.0, 28.0]
+Plant.Valve [0.0, 1.0, nan, 1.0]
+Plant.Missing NOT_FOUND
+[10.0, 16.0]
+[22.0]
+Plant.Flow [13.0, 19.0, 25.0, 28.0]
+Plant.Valve [0.0, 1.0, nan, 1.0]
+```
+
+- `summaries_columns` の `window` は区間の境界と窓の境界をそろえるため、`duration` を `timedelta` とし、`window` を `abs(duration)` の整数倍にする。区間は重ならないため、窓の結果は重複除去をせずに結合する。イベント重み付けの計算方法では `window` を `duration` の 2 倍以上にする
+- `recorded_values_by_count_columns` の `chunk_max_count` は 1 回の要求の件数の上限で、合計 `count` 件になるまで前回末尾の時刻から続けて取得する（`boundary=BoundaryType.INSIDE` に限る）
+- `interpolated_values_at_times_columns` の `chunk_size` は 1 回の要求の時刻の数で、時刻の列全体が単調（同じ時刻の連続は許す）であることを要求の前に検査する
+- 条件と制限の詳細は [公開 API](api.md) の「遅延ストリーミングとチャンク分割」を参照
+
 ## 描画向けに点数を絞って取得する（`plot_values`）
 
 トレンドグラフ描画のように生データ全件が不要な用途では、`plot_values` / `plot_values_columns` / `iter_plot_values_columns` を使う。期間を `intervals` 個の区間（代表的には描画ピクセル幅）に分け、各区間から最大 5 点（先頭・末尾・最大・最小・例外点最大 1 件）だけを PI Data Archive 側で抽出して返すため、転送量とメモリを大きく抑えられる。

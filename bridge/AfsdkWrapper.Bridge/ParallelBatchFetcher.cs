@@ -14,12 +14,15 @@ namespace AfsdkWrapper.Bridge
     /// <summary>
     /// .NET 側の有界並列ワーカーと有界キューを用いて、時間窓順を厳密に保ちながら
     /// BatchColumnPackResult を遅延読み出しするパイプラインリーダー。
+    /// 「時間窓」は要求の分割単位で、時間範囲（RecordedValues など）または時刻の列の部分
+    /// （InterpolatedValuesAtTimes）を表す。分割しない要求は時間窓 1 つとして扱う。
     /// </summary>
     public sealed class ParallelBatchReader : IDisposable
     {
-        internal delegate IEnumerable<AFValues> BulkQueryFunc(
+        /// <summary>タグのバケットと時間窓の番号から、一括取得の結果の反復を開く。</summary>
+        internal delegate IBatchSource BatchQueryFunc(
             PIPointList bucket,
-            AFTimeRange timeRange,
+            int windowIndex,
             PIPagingConfiguration pagingConfig);
 
         private sealed class WindowState
@@ -42,8 +45,8 @@ namespace AfsdkWrapper.Bridge
         }
 
         private readonly PIPointList[] _buckets;
-        private readonly AFTimeRange[] _timeRanges;
-        private readonly BulkQueryFunc _queryFunc;
+        private readonly int _windowCount;
+        private readonly BatchQueryFunc _queryFunc;
         private readonly PIPageType _pageType;
         private readonly int _pageSize;
         private readonly TimeSpan? _operationTimeout;
@@ -71,7 +74,7 @@ namespace AfsdkWrapper.Bridge
         private ParallelBatchReader()
         {
             _buckets = new PIPointList[0];
-            _timeRanges = new AFTimeRange[0];
+            _windowCount = 0;
             _activeWindows = new Dictionary<int, WindowState>();
             _workers = new Task[0];
             _currentWindow = 0;
@@ -82,8 +85,8 @@ namespace AfsdkWrapper.Bridge
 
         internal ParallelBatchReader(
             PIPointList[] buckets,
-            AFTimeRange[] timeRanges,
-            BulkQueryFunc queryFunc,
+            int windowCount,
+            BatchQueryFunc queryFunc,
             PIPageType pageType,
             int pageSize,
             TimeSpan? operationTimeout,
@@ -93,7 +96,7 @@ namespace AfsdkWrapper.Bridge
             int batchMaxEvents)
         {
             _buckets = buckets;
-            _timeRanges = timeRanges;
+            _windowCount = windowCount;
             _queryFunc = queryFunc;
             _pageType = pageType;
             _pageSize = pageSize;
@@ -101,7 +104,7 @@ namespace AfsdkWrapper.Bridge
             _batchMaxTags = batchMaxTags;
             _batchMaxEvents = batchMaxEvents;
 
-            int wCount = timeRanges.Length;
+            int wCount = windowCount;
             int bCount = buckets.Length;
             int activeWindows = (maxConcurrency + bCount - 1) / bCount;
             if (activeWindows < 1)
@@ -153,12 +156,12 @@ namespace AfsdkWrapper.Bridge
             {
                 throw new ObjectDisposedException("ParallelBatchReader");
             }
-            if (_timeRanges.Length == 0)
+            if (_windowCount == 0)
             {
                 return null;
             }
 
-            while (_currentWindow < _timeRanges.Length)
+            while (_currentWindow < _windowCount)
             {
                 Exception err = Volatile.Read(ref _fatalError);
                 if (err != null)
@@ -202,7 +205,7 @@ namespace AfsdkWrapper.Bridge
                 ws.Queue.Dispose();
                 _currentWindow++;
 
-                if (_nextAdmitWindow < _timeRanges.Length)
+                if (_nextAdmitWindow < _windowCount)
                 {
                     AdmitNextWindow();
                 }
@@ -231,7 +234,7 @@ namespace AfsdkWrapper.Bridge
                 item.State = ws;
                 _workQueue.Add(item);
             }
-            if (_nextAdmitWindow == _timeRanges.Length)
+            if (_nextAdmitWindow == _windowCount)
             {
                 _workQueue.CompleteAdding();
             }
@@ -274,28 +277,21 @@ namespace AfsdkWrapper.Bridge
             accumulator.Reset();
             try
             {
-                IEnumerable<AFValues> stream = _queryFunc(
+                using (IBatchSource source = _queryFunc(
                     _buckets[item.BucketIndex],
-                    _timeRanges[item.WindowIndex],
-                    paging);
-
-                using (IEnumerator<AFValues> enumerator = stream.GetEnumerator())
+                    item.WindowIndex,
+                    paging))
                 {
-                    while (enumerator.MoveNext())
+                    while (source.MoveNext())
                     {
                         token.ThrowIfCancellationRequested();
-                        AFValues current = enumerator.Current;
-                        if (current == null)
-                        {
-                            throw new ArgumentException("AFValues stream contains null entry");
-                        }
-                        if (accumulator.WouldExceedLimits(current.Count, _batchMaxTags, _batchMaxEvents))
+                        if (accumulator.WouldExceedLimits(
+                            source.CurrentEventCount, _batchMaxTags, _batchMaxEvents))
                         {
                             item.State.Queue.Add(accumulator.Flush(item.WindowIndex), token);
                         }
-                        accumulator.Append(current);
-                        if (accumulator.TotalItems >= _batchMaxTags
-                            || accumulator.TotalEventCount >= _batchMaxEvents)
+                        source.AppendCurrent(accumulator);
+                        if (accumulator.IsFull(_batchMaxTags, _batchMaxEvents))
                         {
                             item.State.Queue.Add(accumulator.Flush(item.WindowIndex), token);
                         }
@@ -449,18 +445,19 @@ namespace AfsdkWrapper.Bridge
             {
                 throw new ArgumentOutOfRangeException("maxCount", "maxCount must be non-negative");
             }
+            AFTimeRange[] ranges = CopyTimeRanges(timeRanges);
             return OpenParallelCore(
                 points,
-                timeRanges,
-                delegate(PIPointList bucket, AFTimeRange range, PIPagingConfiguration paging)
+                ranges.Length,
+                delegate(PIPointList bucket, int window, PIPagingConfiguration paging)
                 {
-                    return bucket.RecordedValues(
-                        range,
+                    return new ValuesBatchSource(bucket.RecordedValues(
+                        ranges[window],
                         boundaryType,
                         filterExpression,
                         includeFilteredValues,
                         paging,
-                        maxCount);
+                        maxCount));
                 },
                 pageType,
                 pageSize,
@@ -485,17 +482,18 @@ namespace AfsdkWrapper.Bridge
             int batchMaxTags,
             int batchMaxEvents)
         {
+            AFTimeRange[] ranges = CopyTimeRanges(timeRanges);
             return OpenParallelCore(
                 points,
-                timeRanges,
-                delegate(PIPointList bucket, AFTimeRange range, PIPagingConfiguration paging)
+                ranges.Length,
+                delegate(PIPointList bucket, int window, PIPagingConfiguration paging)
                 {
-                    return bucket.InterpolatedValues(
-                        range,
+                    return new ValuesBatchSource(bucket.InterpolatedValues(
+                        ranges[window],
                         interval,
                         filterExpression,
                         includeFilteredValues,
-                        paging);
+                        paging));
                 },
                 pageType,
                 pageSize,
@@ -522,12 +520,13 @@ namespace AfsdkWrapper.Bridge
             {
                 throw new ArgumentOutOfRangeException("intervals", "intervals must be positive");
             }
+            AFTimeRange[] ranges = CopyTimeRanges(timeRanges);
             return OpenParallelCore(
                 points,
-                timeRanges,
-                delegate(PIPointList bucket, AFTimeRange range, PIPagingConfiguration paging)
+                ranges.Length,
+                delegate(PIPointList bucket, int window, PIPagingConfiguration paging)
                 {
-                    return bucket.PlotValues(range, intervals, paging);
+                    return new ValuesBatchSource(bucket.PlotValues(ranges[window], intervals, paging));
                 },
                 pageType,
                 pageSize,
@@ -538,10 +537,269 @@ namespace AfsdkWrapper.Bridge
                 batchMaxEvents);
         }
 
-        private static ParallelBatchReader OpenParallelCore(
+        /// <summary>
+        /// PIPointList.Summaries を時間窓ごと・タグのバケットごとに並列で呼び、サマリーの CSR バッチ
+        /// （EntryKeys 付き。1 タグの結果は 1 つのバッチに収める）を時間窓の順に返す。
+        /// </summary>
+        public static ParallelBatchReader OpenSummariesParallel(
             PIPointList points,
             IList<AFTimeRange> timeRanges,
-            ParallelBatchReader.BulkQueryFunc queryFunc,
+            AFTimeSpan summaryDuration,
+            AFSummaryTypes summaryTypes,
+            AFCalculationBasis calculationBasis,
+            AFTimestampCalculation timeType,
+            PIPageType pageType,
+            int pageSize,
+            double operationTimeoutSeconds,
+            int maxConcurrency,
+            int queueCapacity,
+            int batchMaxTags,
+            int batchMaxEvents)
+        {
+            AFTimeRange[] ranges = CopyTimeRanges(timeRanges);
+            return OpenParallelCore(
+                points,
+                ranges.Length,
+                delegate(PIPointList bucket, int window, PIPagingConfiguration paging)
+                {
+                    return new SummariesBatchSource(bucket.Summaries(
+                        ranges[window],
+                        summaryDuration,
+                        summaryTypes,
+                        calculationBasis,
+                        timeType,
+                        paging));
+                },
+                pageType,
+                pageSize,
+                operationTimeoutSeconds,
+                maxConcurrency,
+                queueCapacity,
+                batchMaxTags,
+                batchMaxEvents);
+        }
+
+        /// <summary>
+        /// PIPointList.Summary（期間全体のサマリー）をタグのバケットごとに並列で呼び、
+        /// サマリーの CSR バッチ（EntryKeys 付き、各エントリー 1 件）を返す（時間窓は 1 つ）。
+        /// </summary>
+        public static ParallelBatchReader OpenSummaryParallel(
+            PIPointList points,
+            AFTimeRange timeRange,
+            AFSummaryTypes summaryTypes,
+            AFCalculationBasis calculationBasis,
+            AFTimestampCalculation timeType,
+            PIPageType pageType,
+            int pageSize,
+            double operationTimeoutSeconds,
+            int maxConcurrency,
+            int queueCapacity,
+            int batchMaxTags,
+            int batchMaxEvents)
+        {
+            return OpenParallelCore(
+                points,
+                1,
+                delegate(PIPointList bucket, int window, PIPagingConfiguration paging)
+                {
+                    return new SummaryBatchSource(bucket.Summary(
+                        timeRange,
+                        summaryTypes,
+                        calculationBasis,
+                        timeType,
+                        paging));
+                },
+                pageType,
+                pageSize,
+                operationTimeoutSeconds,
+                maxConcurrency,
+                queueCapacity,
+                batchMaxTags,
+                batchMaxEvents);
+        }
+
+        /// <summary>
+        /// PIPointList.RecordedValuesByCount をタグのバケットごとに並列で呼ぶ（時間窓は 1 つ）。
+        /// 件数を分けた続きの取得（カーソル）は呼び出し側が行う。
+        /// </summary>
+        public static ParallelBatchReader OpenRecordedByCountParallel(
+            PIPointList points,
+            AFTime startTime,
+            int count,
+            bool forward,
+            AFBoundaryType boundaryType,
+            string filterExpression,
+            bool includeFilteredValues,
+            PIPageType pageType,
+            int pageSize,
+            double operationTimeoutSeconds,
+            int maxConcurrency,
+            int queueCapacity,
+            int batchMaxTags,
+            int batchMaxEvents)
+        {
+            if (count <= 0)
+            {
+                throw new ArgumentOutOfRangeException("count", "count must be positive");
+            }
+            return OpenParallelCore(
+                points,
+                1,
+                delegate(PIPointList bucket, int window, PIPagingConfiguration paging)
+                {
+                    return new ValuesBatchSource(bucket.RecordedValuesByCount(
+                        startTime,
+                        count,
+                        forward,
+                        boundaryType,
+                        filterExpression,
+                        includeFilteredValues,
+                        paging));
+                },
+                pageType,
+                pageSize,
+                operationTimeoutSeconds,
+                maxConcurrency,
+                queueCapacity,
+                batchMaxTags,
+                batchMaxEvents);
+        }
+
+        /// <summary>
+        /// PIPointList.InterpolatedValuesByCount をタグのバケットごとに並列で呼ぶ（時間窓は 1 つ。
+        /// 等間隔の時刻は AF SDK が範囲と件数から決めるため、時間の分割は行わない）。
+        /// </summary>
+        public static ParallelBatchReader OpenInterpolatedByCountParallel(
+            PIPointList points,
+            AFTimeRange timeRange,
+            int numberOfValues,
+            string filterExpression,
+            bool includeFilteredValues,
+            PIPageType pageType,
+            int pageSize,
+            double operationTimeoutSeconds,
+            int maxConcurrency,
+            int queueCapacity,
+            int batchMaxTags,
+            int batchMaxEvents)
+        {
+            if (numberOfValues <= 0)
+            {
+                throw new ArgumentOutOfRangeException("numberOfValues", "numberOfValues must be positive");
+            }
+            return OpenParallelCore(
+                points,
+                1,
+                delegate(PIPointList bucket, int window, PIPagingConfiguration paging)
+                {
+                    return new ValuesBatchSource(bucket.InterpolatedValuesByCount(
+                        timeRange,
+                        numberOfValues,
+                        filterExpression,
+                        includeFilteredValues,
+                        paging));
+                },
+                pageType,
+                pageSize,
+                operationTimeoutSeconds,
+                maxConcurrency,
+                queueCapacity,
+                batchMaxTags,
+                batchMaxEvents);
+        }
+
+        /// <summary>
+        /// 時刻の列を timesPerChunk 件ずつの部分（時間窓）に分け、PIPointList.InterpolatedValuesAtTimes を
+        /// 部分ごと・タグのバケットごとに並列で呼ぶ。結果は部分の順に返す（単調性の検査は呼び出し側）。
+        /// </summary>
+        public static ParallelBatchReader OpenInterpolatedAtTimesParallel(
+            PIPointList points,
+            IList<AFTime> times,
+            int timesPerChunk,
+            string filterExpression,
+            bool includeFilteredValues,
+            PIPageType pageType,
+            int pageSize,
+            double operationTimeoutSeconds,
+            int maxConcurrency,
+            int queueCapacity,
+            int batchMaxTags,
+            int batchMaxEvents)
+        {
+            if (times == null)
+            {
+                throw new ArgumentNullException("times");
+            }
+            if (times.Count == 0)
+            {
+                throw new ArgumentException("times must not be empty", "times");
+            }
+            if (timesPerChunk <= 0)
+            {
+                throw new ArgumentOutOfRangeException("timesPerChunk", "timesPerChunk must be positive");
+            }
+            List<AFTime>[] chunks = SplitTimes(times, timesPerChunk);
+            return OpenParallelCore(
+                points,
+                chunks.Length,
+                delegate(PIPointList bucket, int window, PIPagingConfiguration paging)
+                {
+                    return new ValuesBatchSource(bucket.InterpolatedValuesAtTimes(
+                        chunks[window],
+                        filterExpression,
+                        includeFilteredValues,
+                        paging));
+                },
+                pageType,
+                pageSize,
+                operationTimeoutSeconds,
+                maxConcurrency,
+                queueCapacity,
+                batchMaxTags,
+                batchMaxEvents);
+        }
+
+        private static AFTimeRange[] CopyTimeRanges(IList<AFTimeRange> timeRanges)
+        {
+            if (timeRanges == null)
+            {
+                throw new ArgumentNullException("timeRanges");
+            }
+            if (timeRanges.Count == 0)
+            {
+                throw new ArgumentException("timeRanges must not be empty", "timeRanges");
+            }
+            AFTimeRange[] copy = new AFTimeRange[timeRanges.Count];
+            for (int i = 0; i < timeRanges.Count; i++)
+            {
+                copy[i] = timeRanges[i];
+            }
+            return copy;
+        }
+
+        internal static List<AFTime>[] SplitTimes(IList<AFTime> times, int timesPerChunk)
+        {
+            int total = times.Count;
+            int chunkCount = (int)(((long)total + timesPerChunk - 1) / timesPerChunk);
+            List<AFTime>[] chunks = new List<AFTime>[chunkCount];
+            int cursor = 0;
+            for (int c = 0; c < chunkCount; c++)
+            {
+                int size = total - cursor < timesPerChunk ? total - cursor : timesPerChunk;
+                List<AFTime> chunk = new List<AFTime>(size);
+                for (int k = 0; k < size; k++)
+                {
+                    chunk.Add(times[cursor++]);
+                }
+                chunks[c] = chunk;
+            }
+            return chunks;
+        }
+
+        private static ParallelBatchReader OpenParallelCore(
+            PIPointList points,
+            int windowCount,
+            ParallelBatchReader.BatchQueryFunc queryFunc,
             PIPageType pageType,
             int pageSize,
             double operationTimeoutSeconds,
@@ -554,14 +812,6 @@ namespace AfsdkWrapper.Bridge
             if (points == null)
             {
                 throw new ArgumentNullException("points");
-            }
-            if (timeRanges == null)
-            {
-                throw new ArgumentNullException("timeRanges");
-            }
-            if (timeRanges.Count == 0)
-            {
-                throw new ArgumentException("timeRanges must not be empty", "timeRanges");
             }
             if (pageSize <= 0)
             {
@@ -605,18 +855,12 @@ namespace AfsdkWrapper.Bridge
                 return ParallelBatchReader.Empty();
             }
 
-            AFTimeRange[] rangeCopy = new AFTimeRange[timeRanges.Count];
-            for (int i = 0; i < timeRanges.Count; i++)
-            {
-                rangeCopy[i] = timeRanges[i];
-            }
-
-            int bucketCount = ComputeBucketCount(points.Count, rangeCopy.Length, maxConcurrency);
+            int bucketCount = ComputeBucketCount(points.Count, windowCount, maxConcurrency);
             PIPointList[] buckets = SplitPointList(points, bucketCount);
 
             return new ParallelBatchReader(
                 buckets,
-                rangeCopy,
+                windowCount,
                 queryFunc,
                 pageType,
                 pageSize,

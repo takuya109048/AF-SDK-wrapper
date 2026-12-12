@@ -84,6 +84,72 @@
         [-4000000, 2000000],
         [2000000, 5000000]
       ]
+    },
+    {
+      "name": "min_last_merges_short_tail",
+      "input": {
+        "start_us": 0,
+        "end_us": 10,
+        "window_us": 4,
+        "min_last_us": 3
+      },
+      "expected": [
+        [0, 4],
+        [4, 10]
+      ]
+    },
+    {
+      "name": "min_last_descending_merges_short_tail",
+      "input": {
+        "start_us": 10,
+        "end_us": 0,
+        "window_us": 4,
+        "min_last_us": 3
+      },
+      "expected": [
+        [10, 6],
+        [6, 0]
+      ]
+    },
+    {
+      "name": "min_last_keeps_long_enough_tail",
+      "input": {
+        "start_us": 0,
+        "end_us": 10,
+        "window_us": 4,
+        "min_last_us": 2
+      },
+      "expected": [
+        [0, 4],
+        [4, 8],
+        [8, 10]
+      ]
+    },
+    {
+      "name": "min_last_exact_multiple_unchanged",
+      "input": {
+        "start_us": 0,
+        "end_us": 12,
+        "window_us": 4,
+        "min_last_us": 4
+      },
+      "expected": [
+        [0, 4],
+        [4, 8],
+        [8, 12]
+      ]
+    },
+    {
+      "name": "min_last_repeats_until_single_window",
+      "input": {
+        "start_us": 0,
+        "end_us": 10,
+        "window_us": 4,
+        "min_last_us": 100
+      },
+      "expected": [
+        [0, 10]
+      ]
     }
   ],
   "window_error_cases": [
@@ -109,6 +175,260 @@
         "start_us": 0,
         "end_us": 1000001,
         "window_us": 1
+      }
+    },
+    {
+      "name": "min_last_zero",
+      "input": {
+        "start_us": 0,
+        "end_us": 10,
+        "window_us": 4,
+        "min_last_us": 0
+      }
+    },
+    {
+      "name": "min_last_negative",
+      "input": {
+        "start_us": 0,
+        "end_us": 10,
+        "window_us": 4,
+        "min_last_us": -1
+      }
+    }
+  ],
+  "summary_window_cases": [
+    {
+      "name": "time_weighted_ascending",
+      "input": {
+        "start_us": 0,
+        "end_us": 100,
+        "duration_us": 10,
+        "window_us": 30,
+        "basis": "time_weighted"
+      },
+      "expected_min_last_us": null
+    },
+    {
+      "name": "time_weighted_descending_negative_duration",
+      "input": {
+        "start_us": 100,
+        "end_us": 0,
+        "duration_us": -10,
+        "window_us": 30,
+        "basis": "time_weighted"
+      },
+      "expected_min_last_us": null
+    },
+    {
+      "name": "time_weighted_window_equals_duration",
+      "input": {
+        "start_us": 0,
+        "end_us": 100,
+        "duration_us": 10,
+        "window_us": 10,
+        "basis": "time_weighted"
+      },
+      "expected_min_last_us": null
+    },
+    {
+      "name": "time_weighted_continuous",
+      "input": {
+        "start_us": 0,
+        "end_us": 100,
+        "duration_us": 10,
+        "window_us": 20,
+        "basis": "time_weighted_continuous"
+      },
+      "expected_min_last_us": null
+    },
+    {
+      "name": "time_weighted_discrete",
+      "input": {
+        "start_us": 0,
+        "end_us": 100,
+        "duration_us": 10,
+        "window_us": 20,
+        "basis": "time_weighted_discrete"
+      },
+      "expected_min_last_us": null
+    },
+    {
+      "name": "empty_range_positive_duration",
+      "input": {
+        "start_us": 50,
+        "end_us": 50,
+        "duration_us": 10,
+        "window_us": 20,
+        "basis": "time_weighted"
+      },
+      "expected_min_last_us": null
+    },
+    {
+      "name": "empty_range_negative_duration",
+      "input": {
+        "start_us": 50,
+        "end_us": 50,
+        "duration_us": -10,
+        "window_us": 20,
+        "basis": "time_weighted"
+      },
+      "expected_min_last_us": null
+    },
+    {
+      "name": "event_weighted_twice_duration",
+      "input": {
+        "start_us": 0,
+        "end_us": 100,
+        "duration_us": 10,
+        "window_us": 20,
+        "basis": "event_weighted"
+      },
+      "expected_min_last_us": 20
+    },
+    {
+      "name": "event_weighted_wider_window",
+      "input": {
+        "start_us": 0,
+        "end_us": 100,
+        "duration_us": 10,
+        "window_us": 50,
+        "basis": "event_weighted"
+      },
+      "expected_min_last_us": 20
+    },
+    {
+      "name": "event_weighted_exclude_most_recent_event",
+      "input": {
+        "start_us": 0,
+        "end_us": 100,
+        "duration_us": 10,
+        "window_us": 20,
+        "basis": "event_weighted_exclude_most_recent_event"
+      },
+      "expected_min_last_us": 20
+    },
+    {
+      "name": "event_weighted_exclude_earliest_event",
+      "input": {
+        "start_us": 0,
+        "end_us": 100,
+        "duration_us": 10,
+        "window_us": 20,
+        "basis": "event_weighted_exclude_earliest_event"
+      },
+      "expected_min_last_us": 20
+    },
+    {
+      "name": "event_weighted_include_both_ends_negative_duration",
+      "input": {
+        "start_us": 100,
+        "end_us": 0,
+        "duration_us": -10,
+        "window_us": 40,
+        "basis": "event_weighted_include_both_ends"
+      },
+      "expected_min_last_us": 20
+    }
+  ],
+  "summary_window_error_cases": [
+    {
+      "name": "zero_window",
+      "input": {
+        "start_us": 0,
+        "end_us": 100,
+        "duration_us": 10,
+        "window_us": 0,
+        "basis": "time_weighted"
+      }
+    },
+    {
+      "name": "negative_window",
+      "input": {
+        "start_us": 0,
+        "end_us": 100,
+        "duration_us": 10,
+        "window_us": -30,
+        "basis": "time_weighted"
+      }
+    },
+    {
+      "name": "zero_duration",
+      "input": {
+        "start_us": 0,
+        "end_us": 100,
+        "duration_us": 0,
+        "window_us": 30,
+        "basis": "time_weighted"
+      }
+    },
+    {
+      "name": "positive_duration_descending_range",
+      "input": {
+        "start_us": 100,
+        "end_us": 0,
+        "duration_us": 10,
+        "window_us": 30,
+        "basis": "time_weighted"
+      }
+    },
+    {
+      "name": "negative_duration_ascending_range",
+      "input": {
+        "start_us": 0,
+        "end_us": 100,
+        "duration_us": -10,
+        "window_us": 30,
+        "basis": "time_weighted"
+      }
+    },
+    {
+      "name": "window_not_multiple",
+      "input": {
+        "start_us": 0,
+        "end_us": 100,
+        "duration_us": 10,
+        "window_us": 25,
+        "basis": "time_weighted"
+      }
+    },
+    {
+      "name": "window_shorter_than_duration",
+      "input": {
+        "start_us": 0,
+        "end_us": 100,
+        "duration_us": 10,
+        "window_us": 5,
+        "basis": "time_weighted"
+      }
+    },
+    {
+      "name": "event_weighted_window_equals_duration",
+      "input": {
+        "start_us": 0,
+        "end_us": 100,
+        "duration_us": 10,
+        "window_us": 10,
+        "basis": "event_weighted"
+      }
+    },
+    {
+      "name": "event_weighted_include_both_ends_single_interval",
+      "input": {
+        "start_us": 100,
+        "end_us": 0,
+        "duration_us": -10,
+        "window_us": 10,
+        "basis": "event_weighted_include_both_ends"
+      }
+    },
+    {
+      "name": "minimum_duration_not_multiple",
+      "input": {
+        "start_us": 100,
+        "end_us": 0,
+        "duration_us": -9223372036854775808,
+        "window_us": 30,
+        "basis": "time_weighted"
       }
     }
   ],

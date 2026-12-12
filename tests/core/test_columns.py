@@ -151,6 +151,24 @@ def test_empty_and_non_list_and_non_numeric_inputs() -> None:
         point_columns_from_parts("A", [0.0], [[1.0]], [192])  # type: ignore[list-item]
 
 
+class _ShrinkingStatus:
+    """整数への変換（__index__）で値の列を空にする状態（変換中の列の変更を再現する）。"""
+
+    def __init__(self, target: list[object]) -> None:
+        self._target = target
+
+    def __index__(self) -> int:
+        self._target.clear()
+        return 192
+
+
+def test_point_columns_from_parts_rejects_lists_changed_during_conversion() -> None:
+    values: list[object] = [1.0, 2.0, 3.0]
+    statuses: list[object] = [_ShrinkingStatus(values), 192, 192]
+    with pytest.raises(InvalidArgumentError, match="changed during conversion"):
+        point_columns_from_parts("A", [0.0, 1.0, 2.0], values, statuses)  # type: ignore[arg-type]
+
+
 def test_equality_and_order_results_with_point_columns() -> None:
     a = point_columns_from_parts("A", [0.0, 1.0], [1.5, None], [192, 0])
     b = point_columns_from_parts("A", [0.0, 1.0], [1.5, DigitalState("No Data", 248)], [192, 0])

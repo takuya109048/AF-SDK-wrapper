@@ -29,9 +29,10 @@
 | `PointColumns` | `PointColumns` | `point_name`, `timestamps_us: Vec<i64>`, `values: Vec<f64>`, `qualities: Vec<u8>`, `flags: Vec<u8>`（`COLUMN_QUALITY_*` / `COLUMN_FLAG_*` 定数） |
 | `SummaryType` | `SummaryType` | `Ord` を実装し `BTreeMap` / `BTreeSet` のキーに使える |
 | `PointSummaries` | `PointSummaries` | `point_name`, `summaries: BTreeMap<SummaryType, Vec<PIValue>>` |
+| `PointSummaryColumns` | `PointSummaryColumns` | `point_name`, `summaries: Vec<(SummaryType, PointColumns)>`（AF SDK の結果の順を保つ。各列の `point_name` は外側と同じ） |
 | `PointErrorKind` | `PointErrorKind` | `NotFound` / `DataError` |
 | `PointError` | `PointError` | `point_name`, `kind`, `message` |
-| `ValueResult` / `ValuesResult` / `ColumnsResult` / `SummariesResult` | 同名型エイリアス | `Result<PointValue, PointError>` / `Result<PointValues, PointError>` / `Result<PointColumns, PointError>` / `Result<PointSummaries, PointError>` |
+| `ValueResult` / `ValuesResult` / `ColumnsResult` / `SummariesResult` / `SummaryColumnsResult` | 同名型エイリアス | `Result<PointValue, PointError>` / `Result<PointValues, PointError>` / `Result<PointColumns, PointError>` / `Result<PointSummaries, PointError>` / `Result<PointSummaryColumns, PointError>` |
 | `CalculationBasis` / `TimestampCalculation` / `BoundaryType` / `RetrievalMode` / `PageType` | 同名 `Enum` | メンバー構成は Python 版と同一 |
 | `CursorBoundary` / `ChunkCursorStep` | 同名データ型 | チャンク・カーソル境界重複除去の入力・結果（`src/chunking.rs`） |
 | `CoreError` | `AfsdkWrapperError` / `InvalidArgumentError` | `InvalidArgument(String)` |
@@ -44,14 +45,15 @@
 - `UtcTimestamp::to_civil(self) -> Result<CivilDateTime, CoreError>`（UTC の暦の日時（年・月・日・時・分・秒・マイクロ秒）に分解する。Python の `datetime` の範囲（1 年 1 月 1 日〜9999 年 12 月 31 日）の外は `CoreError`。`utc_timestamp.json` の `civil_cases` / `civil_error_cases`）
 - `PointType::from_af_value(value: i64) -> Result<PointType, CoreError>`、`SummaryType::from_af_value`、`summary_types_af_value(types) -> Result<i64, CoreError>`、各列挙型（`PageType` を含む）の `af_value(self) -> i64`（AF SDK の列挙型の値との対応。`src/af_codes.rs`、`tests/fixtures/core/af_enum_values.json` で Python 版と一致を確認）
 - `summary_types_from_af_values(values: &[i64]) -> Result<Vec<SummaryType>, CoreError>`（サマリーの結果のキー。重複は `CoreError`）
-- `check_positive`、`element_path`、`attribute_path`、`asset_path`（`AssetPath` を返す。`src/validation.rs`、`tests/fixtures/core/validation.json` で Python 版と一致を確認）
+- `check_positive`、`check_monotonic_times`（`AFTime.UtcSeconds` の列が単調（非減少または非増加）か。`src/validation.rs`）、`element_path`、`attribute_path`、`asset_path`（`AssetPath` を返す。`src/validation.rs`、`tests/fixtures/core/validation.json` で Python 版と一致を確認）
 - `pack_column_entry` / `point_columns_from_parts` / `point_columns_from_le_bytes` / `point_columns_batch_from_le_bytes` / `decode_le_batch_columns` / `slice_point_columns` / `concat_point_columns` / `concat_column_slices`（列指向 `PointColumns` の組み立て・リトルエンディアンバイト列および CSR 複数タグ結合バッファからの検証付きデコード・部分スライス・複数チャンクの連続結合。`src/columns.rs`、`tests/fixtures/core/point_columns.json`・`tests/fixtures/core/point_columns_batch.json`・`tests/fixtures/core/chunking.json` で Python 版と一致を確認）
-- `plan_time_windows` / `advance_chunk_cursor`（時間窓分割計画とカーソル境界の重複除去・進行停滞検出。`src/chunking.rs`、`tests/fixtures/core/chunking.json` で Python 版と一致を確認）
+- `point_summary_columns_from_parts` / `point_summary_columns_from_value_parts`（全種別の値を 1 本の列と種別ごとの件数で受け取る版。検査は `plan_summary_value_parts`）/ `concat_point_summary_columns` / `plan_summary_columns_concat` / `check_summary_column_name` / `plan_summary_entry_groups` / `point_summary_columns_batch_from_le_bytes`（サマリーの CSR バッチのエントリーを 1 タグ分ずつに分けてデコードする処理を含む。サマリーの列指向 `PointSummaryColumns` の組み立てと、時間窓ごとのチャンクの種別ごとの結合。時刻の重複除去はしない。`src/columns.rs`、`tests/fixtures/core/summary_columns.json` で Python 版と一致を確認）
+- `plan_time_windows` / `plan_time_windows_with_min_last` / `advance_chunk_cursor` / `check_summary_window`（時間窓分割計画（末尾の窓が指定幅より短ければ直前の窓に結合する版を含む）とカーソル境界の重複除去・進行停滞検出、サマリーの時間窓分割の条件の検査（イベント重み付けなら最後の窓の最小幅を返す。判定は `CalculationBasis::is_event_weighted`）。`src/chunking.rs`、`tests/fixtures/core/chunking.json` で Python 版と一致を確認）
 - `order_results<T: HasPointName + Clone, S: AsRef<str>>(requested: &[S], results: &[Result<T, PointError>]) -> Vec<Result<T, PointError>>`、`order_result_indices<S1: AsRef<str>, S2: AsRef<str>>(requested: &[S1], result_names: &[S2]) -> Vec<Result<usize, PointError>>`（照合は ASCII 大文字・小文字無視の借用キーで行い、キーの小文字化コピーを避ける）
 
 ## 大規模データ取得への対応状況
 
-Step 2 の純粋処理（`PageType`・`plan_time_windows`・`advance_chunk_cursor`・`slice_point_columns`・`concat_point_columns`）と Step 3 の純粋処理（複数タグ CSR 結合バッファの検証・デコード `point_columns_batch_from_le_bytes` / `decode_le_batch_columns`）はすべて外部依存ゼロで本クレートに実装済み。`tests/fixtures/core/` の言語非依存 JSON で Python 版との等価性を検証している。詳細は [src/afsdk_wrapper/core/README.md](../../src/afsdk_wrapper/core/README.md) と [docs/large-data-retrieval-design.md](../../docs/large-data-retrieval-design.md) を参照。
+Step 2 の純粋処理（`PageType`・`plan_time_windows`・`advance_chunk_cursor`・`slice_point_columns`・`concat_point_columns`）、Step 3 の純粋処理（複数タグ CSR 結合バッファの検証・デコード `point_columns_batch_from_le_bytes` / `decode_le_batch_columns`）、Step 5 の純粋処理（`PointSummaryColumns` の組み立て・結合・CSR バッチのデコード、`plan_time_windows_with_min_last`、`check_summary_window`、`check_monotonic_times`）はすべて外部依存ゼロで本クレートに実装済み。`tests/fixtures/core/` の言語非依存 JSON で Python 版との等価性を検証している。詳細は [src/afsdk_wrapper/core/README.md](../../src/afsdk_wrapper/core/README.md) と [docs/large-data-retrieval-design.md](../../docs/large-data-retrieval-design.md) を参照。
 
 ## 検証コマンド
 

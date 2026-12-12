@@ -3,10 +3,11 @@
 //! Python 側では Buffer Protocol（読み取り専用 1D `memoryview`）としてゼロコピー公開し、
 //! 将来の .NET / C# ブリッジからの一括転送の受け皿とも同一のメモリレイアウトにする。
 
+use crate::af_codes::summary_types_from_af_values;
 use crate::errors::CoreError;
 use crate::ordering::HasPointName;
 use crate::status::quality_from_status;
-use crate::types::{PointError, Quality, UtcTimestamp};
+use crate::types::{PointError, Quality, SummaryType, UtcTimestamp};
 
 /// `PointColumns.qualities` の品質コード: `Quality::Bad`。
 pub const COLUMN_QUALITY_BAD: u8 = 0;
@@ -526,9 +527,474 @@ pub fn concat_point_columns(chunks: &[PointColumns]) -> Result<PointColumns, Cor
     concat_column_slices(first.point_name.clone(), &slices)
 }
 
+/// 1 つの PI Point のサマリーを、サマリー種別ごとの [`PointColumns`] で保持する列指向表現。
+///
+/// `summaries` は AF SDK の結果の順を保つ（Python 側の `dict` の順と一致させる）。
+#[derive(Debug, Clone, PartialEq)]
+pub struct PointSummaryColumns {
+    pub point_name: String,
+    pub summaries: Vec<(SummaryType, PointColumns)>,
+}
+
+impl HasPointName for PointSummaryColumns {
+    fn point_name(&self) -> &str {
+        &self.point_name
+    }
+}
+
+/// 列指向のサマリーの取得結果（Python 版の `PointSummaryColumns | PointError` に対応）。
+pub type SummaryColumnsResult = Result<PointSummaryColumns, PointError>;
+
+/// サマリーの結果のキー（`AFSummaryTypes` の 1 つのフラグの値）と種別ごとの列から
+/// [`PointSummaryColumns`] を作る。
+///
+/// # Errors
+///
+/// - 2 つの列の長さが異なる場合
+/// - 対応しないキーの値、または重複したキーがある場合
+/// - いずれかの列の `point_name` が `point_name` と異なる場合
+pub fn point_summary_columns_from_parts(
+    point_name: impl Into<String>,
+    summary_types: &[i64],
+    columns: Vec<PointColumns>,
+) -> Result<PointSummaryColumns, CoreError> {
+    let point_name = point_name.into();
+    if summary_types.len() != columns.len() {
+        return Err(CoreError::InvalidArgument(
+            "summary_types and columns must have the same length".to_owned(),
+        ));
+    }
+    let members = summary_types_from_af_values(summary_types)?;
+    for column in &columns {
+        check_summary_column_name(&point_name, &column.point_name)?;
+    }
+    Ok(PointSummaryColumns {
+        point_name,
+        summaries: members.into_iter().zip(columns).collect(),
+    })
+}
+
+/// サマリーの 1 タグ分の平らな列（時刻・数値・状態）を種別ごとの件数 `counts` で区切る計画を立てる。
+///
+/// [`point_summary_columns_from_value_parts`] と、境界で値を 1 回だけ走査する PyO3 の受け口が
+/// 共有する検査。各種別とその件数を結果の順に返す。
+///
+/// # Errors
+///
+/// - `summary_types` と `counts` の長さが異なる場合、`counts` の合計が桁あふれする場合
+/// - 時刻・値・状態の列の長さが異なる場合、`counts` の合計が値の数と異なる場合
+/// - 対応しない種別の値・重複した種別
+pub fn plan_summary_value_parts(
+    summary_types: &[i64],
+    counts: &[usize],
+    seconds_len: usize,
+    values_len: usize,
+    statuses_len: usize,
+) -> Result<Vec<(SummaryType, usize)>, CoreError> {
+    if summary_types.len() != counts.len() {
+        return Err(CoreError::InvalidArgument(
+            "summary_types and counts must have the same length".to_owned(),
+        ));
+    }
+    let total = counts
+        .iter()
+        .try_fold(0_usize, |acc, &count| acc.checked_add(count))
+        .ok_or_else(|| CoreError::InvalidArgument("counts overflow".to_owned()))?;
+    if seconds_len != values_len || seconds_len != statuses_len {
+        return Err(CoreError::InvalidArgument(
+            "utc_seconds, values and statuses must have the same length".to_owned(),
+        ));
+    }
+    if total != seconds_len {
+        return Err(CoreError::InvalidArgument(format!(
+            "counts must sum to the number of values ({seconds_len}), got {total}"
+        )));
+    }
+    let members = summary_types_from_af_values(summary_types)?;
+    Ok(members.into_iter().zip(counts.iter().copied()).collect())
+}
+
+/// サマリーの 1 タグ分の結果を、種別ごとの件数 `counts` で区切った平らな列（時刻・数値・状態）から
+/// [`PointSummaryColumns`] にする（列の変換規則は [`point_columns_from_parts`] と同じ）。
+///
+/// AF SDK の結果の辞書を種別ごとに変換すると境界の呼び出しが種別の数だけ増えるため、
+/// 1 タグ分をまとめて 1 回で渡せるようにする。
+///
+/// # Errors
+///
+/// - [`plan_summary_value_parts`] の検査に失敗した場合
+/// - 時刻や状態が不正な場合
+pub fn point_summary_columns_from_value_parts(
+    point_name: impl Into<String>,
+    summary_types: &[i64],
+    counts: &[usize],
+    utc_seconds: &[f64],
+    numeric_values: &[Option<f64>],
+    statuses: &[i64],
+) -> Result<PointSummaryColumns, CoreError> {
+    let point_name = point_name.into();
+    let plan = plan_summary_value_parts(
+        summary_types,
+        counts,
+        utc_seconds.len(),
+        numeric_values.len(),
+        statuses.len(),
+    )?;
+    let mut start = 0;
+    let mut summaries = Vec::with_capacity(plan.len());
+    for (member, count) in plan {
+        let end = start + count;
+        let column = point_columns_from_parts(
+            point_name.clone(),
+            &utc_seconds[start..end],
+            &numeric_values[start..end],
+            &statuses[start..end],
+        )?;
+        summaries.push((member, column));
+        start = end;
+    }
+    Ok(PointSummaryColumns {
+        point_name,
+        summaries,
+    })
+}
+
+/// サマリーの CSR バッチの 1 タグ分のエントリーの範囲（`start..end`）と種別。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SummaryEntryGroup {
+    pub start: usize,
+    pub end: usize,
+    pub summary_types: Vec<SummaryType>,
+}
+
+/// サマリーの CSR バッチのエントリー（PI Point 名とサマリー種別の値の組）を 1 タグ分ずつに分ける。
+///
+/// C# ブリッジは 1 タグの結果を種別の数だけの連続したエントリーとして送る。PI Point 名が
+/// 変わるか、同じ種別が現在のグループに既にあれば、新しいタグの結果が始まったとみなす
+/// （同じ PI Point が続けて現れても、種別の重複で区切れる）。
+///
+/// # Errors
+///
+/// - `point_names` と `summary_types` の長さが異なる場合
+/// - 対応するサマリー種別がない値がある場合
+pub fn plan_summary_entry_groups<S: AsRef<str>>(
+    point_names: &[S],
+    summary_types: &[i64],
+) -> Result<Vec<SummaryEntryGroup>, CoreError> {
+    if point_names.len() != summary_types.len() {
+        return Err(CoreError::InvalidArgument(
+            "point_names and summary_types must have the same length".to_owned(),
+        ));
+    }
+    let mut groups = Vec::new();
+    let mut start = 0;
+    let mut members: Vec<SummaryType> = Vec::new();
+    for (index, (name, &raw)) in point_names.iter().zip(summary_types).enumerate() {
+        let member = SummaryType::from_af_value(raw)?;
+        if index > start
+            && (name.as_ref() != point_names[start].as_ref() || members.contains(&member))
+        {
+            groups.push(SummaryEntryGroup {
+                start,
+                end: index,
+                summary_types: std::mem::take(&mut members),
+            });
+            start = index;
+        }
+        members.push(member);
+    }
+    if start < point_names.len() {
+        groups.push(SummaryEntryGroup {
+            start,
+            end: point_names.len(),
+            summary_types: members,
+        });
+    }
+    Ok(groups)
+}
+
+/// サマリーの CSR バッチ（[`decode_le_batch_columns`] と同じレイアウトにエントリーごとの
+/// サマリー種別の値を加えたもの）を検証し、1 タグ分ずつの [`PointSummaryColumns`] へデコードする。
+///
+/// # Errors
+///
+/// [`plan_summary_entry_groups`] と [`decode_le_batch_columns`] のエラー。
+pub fn point_summary_columns_batch_from_le_bytes<S: AsRef<str>>(
+    point_names: &[S],
+    summary_types: &[i64],
+    offsets_bytes: &[u8],
+    timestamps_us_bytes: &[u8],
+    values_bytes: &[u8],
+    qualities_bytes: &[u8],
+    flags_bytes: &[u8],
+) -> Result<Vec<PointSummaryColumns>, CoreError> {
+    let groups = plan_summary_entry_groups(point_names, summary_types)?;
+    let mut decoded = decode_le_batch_columns(
+        point_names.len(),
+        offsets_bytes,
+        timestamps_us_bytes,
+        values_bytes,
+        qualities_bytes,
+        flags_bytes,
+    )?
+    .into_iter();
+    Ok(groups
+        .into_iter()
+        .map(|group| {
+            let point_name = point_names[group.start].as_ref().to_owned();
+            let summaries = group
+                .summary_types
+                .into_iter()
+                .zip(decoded.by_ref())
+                .map(|(member, col)| {
+                    (
+                        member,
+                        PointColumns {
+                            point_name: point_name.clone(),
+                            timestamps_us: col.timestamps_us,
+                            values: col.values,
+                            qualities: col.qualities,
+                            flags: col.flags,
+                        },
+                    )
+                })
+                .collect();
+            PointSummaryColumns {
+                point_name,
+                summaries,
+            }
+        })
+        .collect())
+}
+
+/// サマリー種別ごとの列の `point_name` が結果の `point_name` と一致するか検査する。
+///
+/// # Errors
+///
+/// 一致しない場合に [`CoreError::InvalidArgument`] を返す。
+pub fn check_summary_column_name(point_name: &str, column_name: &str) -> Result<(), CoreError> {
+    if point_name == column_name {
+        Ok(())
+    } else {
+        Err(CoreError::InvalidArgument(format!(
+            "point_name mismatch in summary columns: expected '{point_name}', got '{column_name}'"
+        )))
+    }
+}
+
+/// 複数チャンクの [`PointSummaryColumns`] のサマリー種別の並びを検査し、先頭チャンクの順で返す。
+///
+/// 各チャンクは同じ `point_name` と同じサマリー種別の集合を持たなければならない（順は問わない）。
+/// 戻り値の `i` 番目の要素は、先頭チャンクの `i` 番目の種別が各チャンクで何番目にあるかの列。
+///
+/// # Errors
+///
+/// - `chunks` が空の場合
+/// - `point_name` またはサマリー種別の集合が先頭チャンクと異なるチャンクがある場合
+pub fn plan_summary_columns_concat<'a, I>(
+    chunks: I,
+) -> Result<(Vec<SummaryType>, Vec<Vec<usize>>), CoreError>
+where
+    I: IntoIterator<Item = (&'a str, &'a [SummaryType])>,
+{
+    let mut iter = chunks.into_iter();
+    let Some((first_name, first_types)) = iter.next() else {
+        return Err(CoreError::InvalidArgument(
+            "chunks must not be empty".to_owned(),
+        ));
+    };
+    let mut positions: Vec<Vec<usize>> = (0..first_types.len()).map(|i| vec![i]).collect();
+    for (name, types) in iter {
+        if name != first_name {
+            return Err(CoreError::InvalidArgument(format!(
+                "point_name mismatch in concat_point_summary_columns: expected '{first_name}', got '{name}'"
+            )));
+        }
+        if types.len() != first_types.len() {
+            return Err(CoreError::InvalidArgument(
+                "summary types mismatch in concat_point_summary_columns".to_owned(),
+            ));
+        }
+        for (slot, summary_type) in first_types.iter().enumerate() {
+            let Some(index) = types.iter().position(|t| t == summary_type) else {
+                return Err(CoreError::InvalidArgument(
+                    "summary types mismatch in concat_point_summary_columns".to_owned(),
+                ));
+            };
+            positions[slot].push(index);
+        }
+    }
+    Ok((first_types.to_vec(), positions))
+}
+
+/// 同一 PI Point・同一サマリー種別の集合を持つ複数の [`PointSummaryColumns`] を、
+/// 種別ごとに 1 本の連続配列へ結合する（種別の順は先頭チャンクの順）。
+///
+/// # Errors
+///
+/// - `chunks` が空の場合
+/// - `point_name` またはサマリー種別の集合が先頭チャンクと異なるチャンクがある場合
+pub fn concat_point_summary_columns(
+    chunks: &[PointSummaryColumns],
+) -> Result<PointSummaryColumns, CoreError> {
+    let type_lists: Vec<Vec<SummaryType>> = chunks
+        .iter()
+        .map(|chunk| chunk.summaries.iter().map(|(t, _)| *t).collect())
+        .collect();
+    let (types, positions) = plan_summary_columns_concat(
+        chunks
+            .iter()
+            .zip(&type_lists)
+            .map(|(chunk, list)| (chunk.point_name.as_str(), list.as_slice())),
+    )?;
+    let point_name = chunks[0].point_name.clone();
+    let mut summaries = Vec::with_capacity(types.len());
+    for (summary_type, slot_positions) in types.into_iter().zip(positions) {
+        let slices: Vec<ColumnSlices<'_>> = chunks
+            .iter()
+            .zip(slot_positions)
+            .map(|(chunk, index)| {
+                let column = &chunk.summaries[index].1;
+                ColumnSlices {
+                    timestamps_us: &column.timestamps_us,
+                    values: &column.values,
+                    qualities: &column.qualities,
+                    flags: &column.flags,
+                }
+            })
+            .collect();
+        summaries.push((
+            summary_type,
+            concat_column_slices(point_name.clone(), &slices)?,
+        ));
+    }
+    Ok(PointSummaryColumns {
+        point_name,
+        summaries,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn column(name: &str, timestamps: &[i64], values: &[f64]) -> PointColumns {
+        PointColumns {
+            point_name: name.to_owned(),
+            timestamps_us: timestamps.to_vec(),
+            values: values.to_vec(),
+            qualities: vec![COLUMN_QUALITY_GOOD; timestamps.len()],
+            flags: vec![COLUMN_FLAG_NUMERIC; timestamps.len()],
+        }
+    }
+
+    #[test]
+    fn builds_and_concatenates_summary_columns() {
+        let first = point_summary_columns_from_parts(
+            "A",
+            &[2, 128],
+            vec![
+                column("A", &[0, 10], &[1.0, 2.0]),
+                column("A", &[0, 10], &[5.0, 6.0]),
+            ],
+        )
+        .expect("valid summary columns");
+        assert_eq!(
+            first.summaries.iter().map(|(t, _)| *t).collect::<Vec<_>>(),
+            vec![SummaryType::Average, SummaryType::Count]
+        );
+        // 2 番目のチャンクは種別の順が異なってもよい
+        let second = point_summary_columns_from_parts(
+            "A",
+            &[128, 2],
+            vec![column("A", &[20], &[7.0]), column("A", &[20], &[3.0])],
+        )
+        .expect("valid summary columns");
+        let combined = concat_point_summary_columns(&[first, second]).expect("concat");
+        assert_eq!(combined.point_name, "A");
+        assert_eq!(combined.summaries[0].0, SummaryType::Average);
+        assert_eq!(combined.summaries[0].1.timestamps_us, vec![0, 10, 20]);
+        assert_eq!(combined.summaries[0].1.values, vec![1.0, 2.0, 3.0]);
+        assert_eq!(combined.summaries[1].0, SummaryType::Count);
+        assert_eq!(combined.summaries[1].1.values, vec![5.0, 6.0, 7.0]);
+    }
+
+    #[test]
+    fn groups_summary_batch_entries() {
+        let names = ["A", "A", "B", "B", "B", "B"];
+        let keys = [2, 8, 2, 8, 2, 8];
+        let groups = plan_summary_entry_groups(&names, &keys).expect("valid entries");
+        assert_eq!(
+            groups
+                .iter()
+                .map(|group| (group.start, group.end))
+                .collect::<Vec<_>>(),
+            vec![(0, 2), (2, 4), (4, 6)]
+        );
+        assert_eq!(
+            groups[0].summary_types,
+            vec![SummaryType::Average, SummaryType::Maximum]
+        );
+        assert!(plan_summary_entry_groups(&names, &keys[..5]).is_err());
+        assert!(plan_summary_entry_groups(&["A"], &[3]).is_err());
+        assert!(
+            plan_summary_entry_groups::<&str>(&[], &[])
+                .expect("empty")
+                .is_empty()
+        );
+
+        let mut offsets = Vec::new();
+        for offset in [0_i64, 1, 3, 3] {
+            offsets.extend_from_slice(&offset.to_le_bytes());
+        }
+        let mut timestamps = Vec::new();
+        let mut values = Vec::new();
+        for (ts, value) in [(0_i64, 1.0_f64), (10, 2.0), (20, 3.0)] {
+            timestamps.extend_from_slice(&ts.to_le_bytes());
+            values.extend_from_slice(&value.to_le_bytes());
+        }
+        let decoded = point_summary_columns_batch_from_le_bytes(
+            &["A", "A", "B"],
+            &[2, 128, 2],
+            &offsets,
+            &timestamps,
+            &values,
+            &[COLUMN_QUALITY_GOOD; 3],
+            &[COLUMN_FLAG_NUMERIC; 3],
+        )
+        .expect("valid batch");
+        assert_eq!(decoded.len(), 2);
+        assert_eq!(decoded[0].point_name, "A");
+        assert_eq!(decoded[0].summaries[1].0, SummaryType::Count);
+        assert_eq!(decoded[0].summaries[1].1.timestamps_us, vec![10, 20]);
+        assert_eq!(decoded[1].summaries[0].1.point_name, "B");
+        assert!(decoded[1].summaries[0].1.timestamps_us.is_empty());
+    }
+
+    #[test]
+    fn rejects_invalid_summary_columns() {
+        assert!(point_summary_columns_from_parts("A", &[2], vec![]).is_err());
+        assert!(point_summary_columns_from_parts("A", &[3], vec![column("A", &[], &[])]).is_err());
+        assert!(
+            point_summary_columns_from_parts(
+                "A",
+                &[2, 2],
+                vec![column("A", &[], &[]), column("A", &[], &[])]
+            )
+            .is_err()
+        );
+        assert!(point_summary_columns_from_parts("A", &[2], vec![column("B", &[], &[])]).is_err());
+        assert!(concat_point_summary_columns(&[]).is_err());
+        let a = point_summary_columns_from_parts("A", &[2], vec![column("A", &[0], &[1.0])])
+            .expect("valid");
+        let b = point_summary_columns_from_parts("B", &[2], vec![column("B", &[0], &[1.0])])
+            .expect("valid");
+        let a_count =
+            point_summary_columns_from_parts("A", &[128], vec![column("A", &[0], &[1.0])])
+                .expect("valid");
+        assert!(concat_point_summary_columns(&[a.clone(), b]).is_err());
+        assert!(concat_point_summary_columns(&[a, a_count]).is_err());
+    }
 
     #[test]
     fn packs_numeric_and_non_numeric_entries() {
