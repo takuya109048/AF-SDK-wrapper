@@ -7,8 +7,9 @@ use afsdk_core::{
     COLUMN_FLAG_ANNOTATED, COLUMN_FLAG_NUMERIC, COLUMN_FLAG_SUBSTITUTED, COLUMN_QUALITY_BAD,
     COLUMN_QUALITY_GOOD, COLUMN_QUALITY_QUESTIONABLE, ColumnSlices, CoreError,
     check_summary_column_name, concat_column_slices, decode_le_batch_columns, pack_column_entry,
-    plan_summary_columns_concat, plan_summary_entry_groups, point_columns_from_le_bytes,
-    point_summary_columns_from_value_parts, summary_types_from_af_values,
+    plan_summary_columns_concat, plan_summary_entry_groups, plan_summary_value_parts,
+    point_columns_from_le_bytes, point_summary_columns_from_value_parts,
+    summary_types_from_af_values,
 };
 use pyo3::exceptions::PyTypeError;
 use pyo3::ffi;
@@ -278,6 +279,42 @@ fn extract_numeric_value(value: &Bound<'_, PyAny>) -> PyResult<Option<f64>> {
     }
 }
 
+/// `PointColumns` の 4 本の列（時刻・値・品質・フラグ）。
+type PackedColumns = (Vec<i64>, Vec<f64>, Vec<u8>, Vec<u8>);
+
+/// Python のリストの要素（時刻・値・状態の組）を `count` 件まで 1 回の走査で列に詰める。
+///
+/// 要素の取り出しが Python のコードを呼んでリストが短くなった場合は、件数の不一致を
+/// `InvalidArgumentError` にする（`point_columns_from_parts` と同じ変換規則）。
+fn pack_list_entries<'py>(
+    py: Python<'py>,
+    entries: impl Iterator<Item = ((Bound<'py, PyAny>, Bound<'py, PyAny>), Bound<'py, PyAny>)>,
+    count: usize,
+) -> PyResult<PackedColumns> {
+    let mut timestamps_us = Vec::with_capacity(count);
+    let mut out_values = Vec::with_capacity(count);
+    let mut qualities = Vec::with_capacity(count);
+    let mut flags = Vec::with_capacity(count);
+    for ((sec_obj, val_obj), stat_obj) in entries.take(count) {
+        let seconds: f64 = sec_obj.extract()?;
+        let numeric = extract_numeric_value(&val_obj)?;
+        let status: i64 = stat_obj.extract()?;
+        let (ts, val, q, f) =
+            pack_column_entry(seconds, numeric, status).map_err(|err| core_error(py, err))?;
+        timestamps_us.push(ts);
+        out_values.push(val);
+        qualities.push(q);
+        flags.push(f);
+    }
+    if timestamps_us.len() != count {
+        return Err(invalid_argument(
+            py,
+            "utc_seconds, values and statuses changed during conversion",
+        ));
+    }
+    Ok((timestamps_us, out_values, qualities, flags))
+}
+
 /// 時刻（`UtcSeconds`）・値・状態（`AFValueStatus` のビット値）から `PointColumns` を組み立てる。
 #[pyfunction]
 pub fn point_columns_from_parts<'py>(
@@ -299,23 +336,11 @@ pub fn point_columns_from_parts<'py>(
                 "utc_seconds, values and statuses must have the same length",
             ));
         }
-        let mut timestamps_us = Vec::with_capacity(len);
-        let mut out_values = Vec::with_capacity(len);
-        let mut qualities = Vec::with_capacity(len);
-        let mut flags = Vec::with_capacity(len);
-        for ((sec_obj, val_obj), stat_obj) in
-            sec_list.iter().zip(val_list.iter()).zip(stat_list.iter())
-        {
-            let seconds: f64 = sec_obj.extract()?;
-            let numeric = extract_numeric_value(&val_obj)?;
-            let status: i64 = stat_obj.extract()?;
-            let (ts, val, q, f) =
-                pack_column_entry(seconds, numeric, status).map_err(|err| core_error(py, err))?;
-            timestamps_us.push(ts);
-            out_values.push(val);
-            qualities.push(q);
-            flags.push(f);
-        }
+        let (timestamps_us, out_values, qualities, flags) = pack_list_entries(
+            py,
+            sec_list.iter().zip(val_list.iter()).zip(stat_list.iter()),
+            len,
+        )?;
         return PointColumns::from_vecs(
             py,
             point_name,
@@ -906,16 +931,56 @@ pub fn point_summary_columns_batch_from_buffers<'py>(
 }
 
 /// サマリーの 1 タグ分の結果を、種別ごとの件数で区切った平らな列から `PointSummaryColumns` にする。
+///
+/// 3 つの列がリストなら、検査（[`plan_summary_value_parts`]）の後に要素を 1 回だけ走査して
+/// 種別ごとの列に詰める（中間の `Vec` を作らない）。それ以外の列は取り出してから変換する。
 #[pyfunction(name = "point_summary_columns_from_value_parts")]
 pub fn py_point_summary_columns_from_value_parts<'py>(
     py: Python<'py>,
     point_name: Bound<'py, PyString>,
     summary_types: Vec<i64>,
     counts: Vec<usize>,
-    utc_seconds: Vec<f64>,
-    values: Vec<Bound<'py, PyAny>>,
-    statuses: Vec<i64>,
+    utc_seconds: &Bound<'py, PyAny>,
+    values: &Bound<'py, PyAny>,
+    statuses: &Bound<'py, PyAny>,
 ) -> PyResult<PointSummaryColumns> {
+    if let (Ok(sec_list), Ok(val_list), Ok(stat_list)) = (
+        utc_seconds.cast::<PyList>(),
+        values.cast::<PyList>(),
+        statuses.cast::<PyList>(),
+    ) {
+        let plan = plan_summary_value_parts(
+            &summary_types,
+            &counts,
+            sec_list.len(),
+            val_list.len(),
+            stat_list.len(),
+        )
+        .map_err(|err| core_error(py, err))?;
+        let mut entries = sec_list.iter().zip(val_list.iter()).zip(stat_list.iter());
+        let summaries = PyDict::new(py);
+        for (member, count) in plan {
+            let (timestamps_us, out_values, qualities, flags) =
+                pack_list_entries(py, entries.by_ref(), count)?;
+            let column = PointColumns::from_vecs(
+                py,
+                point_name.clone(),
+                timestamps_us,
+                out_values,
+                qualities,
+                flags,
+            )?;
+            summaries.set_item(SummaryType::from(member), Py::new(py, column)?)?;
+        }
+        return Ok(PointSummaryColumns {
+            point_name: point_name.unbind(),
+            summaries: summaries.unbind(),
+        });
+    }
+
+    let utc_seconds: Vec<f64> = utc_seconds.extract()?;
+    let values: Vec<Bound<'py, PyAny>> = values.extract()?;
+    let statuses: Vec<i64> = statuses.extract()?;
     let numeric = values
         .iter()
         .map(extract_numeric_value)

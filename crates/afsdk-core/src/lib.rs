@@ -23,8 +23,8 @@ pub use columns::{
     PointColumns, PointSummaryColumns, SummaryColumnsResult, SummaryEntryGroup,
     check_summary_column_name, concat_column_slices, concat_point_columns,
     concat_point_summary_columns, decode_le_batch_columns, pack_column_entry,
-    plan_summary_columns_concat, plan_summary_entry_groups, point_columns_batch_from_le_bytes,
-    point_columns_from_le_bytes, point_columns_from_parts,
+    plan_summary_columns_concat, plan_summary_entry_groups, plan_summary_value_parts,
+    point_columns_batch_from_le_bytes, point_columns_from_le_bytes, point_columns_from_parts,
     point_summary_columns_batch_from_le_bytes, point_summary_columns_from_parts,
     point_summary_columns_from_value_parts, slice_point_columns,
 };

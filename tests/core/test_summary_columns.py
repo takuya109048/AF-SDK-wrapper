@@ -190,6 +190,45 @@ def test_value_parts_errors_match_fixture(case: dict) -> None:
         _value_parts(case["input"])
 
 
+def test_value_parts_accept_non_list_sequences() -> None:
+    # リスト以外の列（タプル）は取り出してから変換する経路になるが、結果は同じ
+    inp = FIXTURE["value_parts_cases"][0]["input"]
+    as_tuples = point_summary_columns_from_value_parts(
+        inp["point_name"],
+        tuple(inp["summary_types"]),
+        tuple(inp["counts"]),
+        tuple(inp["utc_seconds"]),
+        tuple(inp["values"]),
+        tuple(inp["statuses"]),
+    )
+    assert as_tuples == _value_parts(inp)
+
+
+class _ShrinkingStatus:
+    """整数への変換（__index__）で値の列を空にする状態（変換中の列の変更を再現する）。"""
+
+    def __init__(self, target: list[object]) -> None:
+        self._target = target
+
+    def __index__(self) -> int:
+        self._target.clear()
+        return 192
+
+
+def test_value_parts_reject_lists_changed_during_conversion() -> None:
+    values: list[object] = [1.0, 2.0, 3.0]
+    statuses: list[object] = [_ShrinkingStatus(values), 192, 192]
+    with pytest.raises(InvalidArgumentError, match="changed during conversion"):
+        point_summary_columns_from_value_parts(
+            "A",
+            [2],
+            [3],
+            [0.0, 1.0, 2.0],
+            values,
+            statuses,  # type: ignore[arg-type]
+        )
+
+
 class TestPointSummaryColumns:
     def test_constructor_copies_mapping_and_supports_match(self) -> None:
         average = _column("A", {"timestamps_us": [0], "values": [1.0]})

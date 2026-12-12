@@ -574,26 +574,23 @@ pub fn point_summary_columns_from_parts(
     })
 }
 
-/// サマリーの 1 タグ分の結果を、種別ごとの件数 `counts` で区切った平らな列（時刻・数値・状態）から
-/// [`PointSummaryColumns`] にする（列の変換規則は [`point_columns_from_parts`] と同じ）。
+/// サマリーの 1 タグ分の平らな列（時刻・数値・状態）を種別ごとの件数 `counts` で区切る計画を立てる。
 ///
-/// AF SDK の結果の辞書を種別ごとに変換すると境界の呼び出しが種別の数だけ増えるため、
-/// 1 タグ分をまとめて 1 回で渡せるようにする。
+/// [`point_summary_columns_from_value_parts`] と、境界で値を 1 回だけ走査する PyO3 の受け口が
+/// 共有する検査。各種別とその件数を結果の順に返す。
 ///
 /// # Errors
 ///
-/// - `summary_types` と `counts` の長さが異なる場合
-/// - `counts` の合計が値の数と異なる場合
-/// - 対応しない種別の値・重複した種別・時刻や状態が不正な場合
-pub fn point_summary_columns_from_value_parts(
-    point_name: impl Into<String>,
+/// - `summary_types` と `counts` の長さが異なる場合、`counts` の合計が桁あふれする場合
+/// - 時刻・値・状態の列の長さが異なる場合、`counts` の合計が値の数と異なる場合
+/// - 対応しない種別の値・重複した種別
+pub fn plan_summary_value_parts(
     summary_types: &[i64],
     counts: &[usize],
-    utc_seconds: &[f64],
-    numeric_values: &[Option<f64>],
-    statuses: &[i64],
-) -> Result<PointSummaryColumns, CoreError> {
-    let point_name = point_name.into();
+    seconds_len: usize,
+    values_len: usize,
+    statuses_len: usize,
+) -> Result<Vec<(SummaryType, usize)>, CoreError> {
     if summary_types.len() != counts.len() {
         return Err(CoreError::InvalidArgument(
             "summary_types and counts must have the same length".to_owned(),
@@ -603,21 +600,49 @@ pub fn point_summary_columns_from_value_parts(
         .iter()
         .try_fold(0_usize, |acc, &count| acc.checked_add(count))
         .ok_or_else(|| CoreError::InvalidArgument("counts overflow".to_owned()))?;
-    if utc_seconds.len() != numeric_values.len() || utc_seconds.len() != statuses.len() {
+    if seconds_len != values_len || seconds_len != statuses_len {
         return Err(CoreError::InvalidArgument(
             "utc_seconds, values and statuses must have the same length".to_owned(),
         ));
     }
-    if total != utc_seconds.len() {
+    if total != seconds_len {
         return Err(CoreError::InvalidArgument(format!(
-            "counts must sum to the number of values ({}), got {total}",
-            utc_seconds.len()
+            "counts must sum to the number of values ({seconds_len}), got {total}"
         )));
     }
     let members = summary_types_from_af_values(summary_types)?;
+    Ok(members.into_iter().zip(counts.iter().copied()).collect())
+}
+
+/// サマリーの 1 タグ分の結果を、種別ごとの件数 `counts` で区切った平らな列（時刻・数値・状態）から
+/// [`PointSummaryColumns`] にする（列の変換規則は [`point_columns_from_parts`] と同じ）。
+///
+/// AF SDK の結果の辞書を種別ごとに変換すると境界の呼び出しが種別の数だけ増えるため、
+/// 1 タグ分をまとめて 1 回で渡せるようにする。
+///
+/// # Errors
+///
+/// - [`plan_summary_value_parts`] の検査に失敗した場合
+/// - 時刻や状態が不正な場合
+pub fn point_summary_columns_from_value_parts(
+    point_name: impl Into<String>,
+    summary_types: &[i64],
+    counts: &[usize],
+    utc_seconds: &[f64],
+    numeric_values: &[Option<f64>],
+    statuses: &[i64],
+) -> Result<PointSummaryColumns, CoreError> {
+    let point_name = point_name.into();
+    let plan = plan_summary_value_parts(
+        summary_types,
+        counts,
+        utc_seconds.len(),
+        numeric_values.len(),
+        statuses.len(),
+    )?;
     let mut start = 0;
-    let mut summaries = Vec::with_capacity(members.len());
-    for (member, &count) in members.into_iter().zip(counts) {
+    let mut summaries = Vec::with_capacity(plan.len());
+    for (member, count) in plan {
         let end = start + count;
         let column = point_columns_from_parts(
             point_name.clone(),
