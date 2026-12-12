@@ -949,6 +949,35 @@ class PIPointList:
 
         return self._bulk_stream(unique, config, summarize_point)
 
+    def Summary(
+        self,
+        timeRange: AFTimeRange,
+        summaryTypes: AFSummaryTypes,
+        calculationBasis: AFCalculationBasis,
+        timeType: AFTimestampCalculation,
+        pagingConfig: PIPagingConfiguration | None,
+    ) -> OneShotEnumerable[Dictionary[AFSummaryTypes, AFValue]]:
+        """各 PI Point の期間全体のサマリー（遅延評価・1 回限り反復可能）。
+
+        PI Point 単位のエラーは、要求した各サマリー種別の結果をエラーの AFValue にして返す
+        （Data Call Error Handling の Summary の規則）。
+        """
+        from afsdk_fake.summary import requested_types
+
+        unique, config = self._prepare_bulk(pagingConfig)
+        types = requested_types(summaryTypes)
+
+        def summarize_point(point: PIPoint) -> Dictionary[AFSummaryTypes, AFValue]:
+            try:
+                return point.Summary(timeRange, summaryTypes, calculationBasis, timeType)
+            except PIException as error:
+                errors: Dictionary[AFSummaryTypes, AFValue] = Dictionary()
+                for summary_type in types:
+                    errors.Add(summary_type, _error_value(point, error))
+                return errors
+
+        return self._bulk_stream(unique, config, summarize_point)
+
     def _prepare_bulk(
         self, pagingConfig: PIPagingConfiguration | None
     ) -> tuple[list[PIPoint], PIPagingConfiguration]:
