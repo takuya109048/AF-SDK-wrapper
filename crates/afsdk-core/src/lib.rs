@@ -26,7 +26,7 @@ pub use columns::{
     plan_summary_columns_concat, plan_summary_entry_groups, point_columns_batch_from_le_bytes,
     point_columns_from_le_bytes, point_columns_from_parts,
     point_summary_columns_batch_from_le_bytes, point_summary_columns_from_parts,
-    slice_point_columns,
+    point_summary_columns_from_value_parts, slice_point_columns,
 };
 pub use errors::CoreError;
 pub use ordering::{HasPointName, order_result_indices, order_results};

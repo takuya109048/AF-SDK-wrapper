@@ -633,5 +633,190 @@
         "values": []
       }
     }
+  ],
+  "value_parts_cases": [
+    {
+      "name": "種別ごとの件数で区切る（Summary のように各 1 件・Summaries のように複数件・0 件）",
+      "input": {
+        "point_name": "Plant.Flow",
+        "summary_types": [
+          8,
+          2,
+          128
+        ],
+        "counts": [
+          1,
+          2,
+          0
+        ],
+        "utc_seconds": [
+          30.5,
+          0.0,
+          60.0
+        ],
+        "values": [
+          12.0,
+          1.5,
+          null
+        ],
+        "statuses": [
+          192,
+          192,
+          0
+        ]
+      },
+      "expected": {
+        "summary_types": [
+          "maximum",
+          "average",
+          "count"
+        ],
+        "columns": [
+          {
+            "timestamps_us": [
+              30500000
+            ],
+            "values": [
+              12.0
+            ],
+            "qualities": [
+              2
+            ],
+            "flags": [
+              4
+            ]
+          },
+          {
+            "timestamps_us": [
+              0,
+              60000000
+            ],
+            "values": [
+              1.5,
+              "nan"
+            ],
+            "qualities": [
+              2,
+              0
+            ],
+            "flags": [
+              4,
+              0
+            ]
+          },
+          {
+            "timestamps_us": [],
+            "values": [],
+            "qualities": [],
+            "flags": []
+          }
+        ]
+      }
+    }
+  ],
+  "value_parts_error_cases": [
+    {
+      "name": "種別と件数の長さの違い",
+      "input": {
+        "point_name": "A",
+        "summary_types": [
+          2,
+          8
+        ],
+        "counts": [
+          1
+        ],
+        "utc_seconds": [
+          0.0
+        ],
+        "values": [
+          1.0
+        ],
+        "statuses": [
+          192
+        ]
+      }
+    },
+    {
+      "name": "件数の合計と値の数の違い",
+      "input": {
+        "point_name": "A",
+        "summary_types": [
+          2
+        ],
+        "counts": [
+          2
+        ],
+        "utc_seconds": [
+          0.0
+        ],
+        "values": [
+          1.0
+        ],
+        "statuses": [
+          192
+        ]
+      }
+    },
+    {
+      "name": "時刻・値・状態の長さの違い",
+      "input": {
+        "point_name": "A",
+        "summary_types": [
+          2
+        ],
+        "counts": [
+          1
+        ],
+        "utc_seconds": [
+          0.0
+        ],
+        "values": [
+          1.0,
+          2.0
+        ],
+        "statuses": [
+          192
+        ]
+      }
+    },
+    {
+      "name": "重複した種別",
+      "input": {
+        "point_name": "A",
+        "summary_types": [
+          2,
+          2
+        ],
+        "counts": [
+          0,
+          0
+        ],
+        "utc_seconds": [],
+        "values": [],
+        "statuses": []
+      }
+    },
+    {
+      "name": "負の状態",
+      "input": {
+        "point_name": "A",
+        "summary_types": [
+          2
+        ],
+        "counts": [
+          1
+        ],
+        "utc_seconds": [
+          0.0
+        ],
+        "values": [
+          1.0
+        ],
+        "statuses": [
+          -1
+        ]
+      }
+    }
   ]
 }

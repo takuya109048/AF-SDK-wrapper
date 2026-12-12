@@ -574,6 +574,66 @@ pub fn point_summary_columns_from_parts(
     })
 }
 
+/// サマリーの 1 タグ分の結果を、種別ごとの件数 `counts` で区切った平らな列（時刻・数値・状態）から
+/// [`PointSummaryColumns`] にする（列の変換規則は [`point_columns_from_parts`] と同じ）。
+///
+/// AF SDK の結果の辞書を種別ごとに変換すると境界の呼び出しが種別の数だけ増えるため、
+/// 1 タグ分をまとめて 1 回で渡せるようにする。
+///
+/// # Errors
+///
+/// - `summary_types` と `counts` の長さが異なる場合
+/// - `counts` の合計が値の数と異なる場合
+/// - 対応しない種別の値・重複した種別・時刻や状態が不正な場合
+pub fn point_summary_columns_from_value_parts(
+    point_name: impl Into<String>,
+    summary_types: &[i64],
+    counts: &[usize],
+    utc_seconds: &[f64],
+    numeric_values: &[Option<f64>],
+    statuses: &[i64],
+) -> Result<PointSummaryColumns, CoreError> {
+    let point_name = point_name.into();
+    if summary_types.len() != counts.len() {
+        return Err(CoreError::InvalidArgument(
+            "summary_types and counts must have the same length".to_owned(),
+        ));
+    }
+    let total = counts
+        .iter()
+        .try_fold(0_usize, |acc, &count| acc.checked_add(count))
+        .ok_or_else(|| CoreError::InvalidArgument("counts overflow".to_owned()))?;
+    if utc_seconds.len() != numeric_values.len() || utc_seconds.len() != statuses.len() {
+        return Err(CoreError::InvalidArgument(
+            "utc_seconds, values and statuses must have the same length".to_owned(),
+        ));
+    }
+    if total != utc_seconds.len() {
+        return Err(CoreError::InvalidArgument(format!(
+            "counts must sum to the number of values ({}), got {total}",
+            utc_seconds.len()
+        )));
+    }
+    let members = summary_types_from_af_values(summary_types)?;
+    let mut start = 0;
+    let mut summaries = Vec::with_capacity(members.len());
+    for (member, &count) in members.into_iter().zip(counts) {
+        let end = start + count;
+        let column = point_columns_from_parts(
+            point_name.clone(),
+            &utc_seconds[start..end],
+            &numeric_values[start..end],
+            &statuses[start..end],
+        )?;
+        summaries.push((member, column));
+        start = end;
+    }
+    Ok(PointSummaryColumns {
+        point_name,
+        summaries,
+    })
+}
+
 /// サマリーの CSR バッチの 1 タグ分のエントリーの範囲（`start..end`）と種別。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SummaryEntryGroup {

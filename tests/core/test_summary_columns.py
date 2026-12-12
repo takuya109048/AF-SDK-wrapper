@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import array
+import math
 import struct
 
 import pytest
@@ -25,6 +26,7 @@ from afsdk_wrapper.core import (
     point_columns_from_buffers,
     point_summary_columns_batch_from_buffers,
     point_summary_columns_from_parts,
+    point_summary_columns_from_value_parts,
 )
 
 FIXTURE = load_fixture("summary_columns")
@@ -143,6 +145,49 @@ def test_batch_errors_match_fixture(case: dict) -> None:
 def test_batch_rejects_str_point_names() -> None:
     with pytest.raises(TypeError):
         point_summary_columns_batch_from_buffers("A", [2], b"\0" * 16, b"", b"", b"", b"")
+
+
+def _value_parts(inp: dict) -> PointSummaryColumns:
+    return point_summary_columns_from_value_parts(
+        inp["point_name"],
+        inp["summary_types"],
+        inp["counts"],
+        inp["utc_seconds"],
+        inp["values"],
+        inp["statuses"],
+    )
+
+
+@pytest.mark.parametrize(
+    "case",
+    FIXTURE["value_parts_cases"],
+    ids=[str(case["name"]) for case in FIXTURE["value_parts_cases"]],
+)
+def test_value_parts_match_fixture(case: dict) -> None:
+    inp = case["input"]
+    result = _value_parts(inp)
+    expected = case["expected"]
+    assert result.point_name == inp["point_name"]
+    assert [member.value for member in result.summaries] == expected["summary_types"]
+    for column, want in zip(result.summaries.values(), expected["columns"], strict=True):
+        assert column.point_name == inp["point_name"]
+        assert column.timestamps_us.tolist() == want["timestamps_us"]
+        values = column.values.tolist()
+        assert len(values) == len(want["values"])
+        for actual, raw in zip(values, want["values"], strict=True):
+            assert (math.isnan(actual) and raw == "nan") or actual == raw
+        assert column.qualities.tolist() == want["qualities"]
+        assert column.flags.tolist() == want["flags"]
+
+
+@pytest.mark.parametrize(
+    "case",
+    FIXTURE["value_parts_error_cases"],
+    ids=[str(case["name"]) for case in FIXTURE["value_parts_error_cases"]],
+)
+def test_value_parts_errors_match_fixture(case: dict) -> None:
+    with pytest.raises(InvalidArgumentError):
+        _value_parts(case["input"])
 
 
 class TestPointSummaryColumns:

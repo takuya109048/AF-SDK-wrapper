@@ -13,7 +13,8 @@ use afsdk_core::{
     plan_time_windows_with_min_last, point_columns_batch_from_le_bytes,
     point_columns_from_le_bytes, point_columns_from_parts,
     point_summary_columns_batch_from_le_bytes, point_summary_columns_from_parts,
-    quality_from_status, summary_types_af_value, summary_types_from_af_values,
+    point_summary_columns_from_value_parts, quality_from_status, summary_types_af_value,
+    summary_types_from_af_values,
 };
 use serde::Deserialize;
 
@@ -920,6 +921,106 @@ fn summary_columns_matches_shared_fixtures() {
                     )
                     .collect();
             assert_eq!(group.summaries, want_summaries, "summaries in '{name}'");
+        }
+    }
+
+    for case in list("value_parts_cases")
+        .into_iter()
+        .chain(list("value_parts_error_cases"))
+    {
+        let name = case["name"].as_str().expect("name must be a string");
+        let input = &case["input"];
+        let array = |key: &str| -> Vec<serde_json::Value> {
+            input[key]
+                .as_array()
+                .unwrap_or_else(|| panic!("{key} must be an array"))
+                .clone()
+        };
+        let summary_types: Vec<i64> = array("summary_types")
+            .iter()
+            .map(|v| v.as_i64().expect("integer"))
+            .collect();
+        let counts: Vec<usize> = array("counts")
+            .iter()
+            .map(|v| usize::try_from(v.as_u64().expect("count")).expect("count fits usize"))
+            .collect();
+        let seconds: Vec<f64> = array("utc_seconds").iter().map(special_seconds).collect();
+        let values: Vec<Option<f64>> = array("values")
+            .iter()
+            .map(serde_json::Value::as_f64)
+            .collect();
+        let statuses: Vec<i64> = array("statuses")
+            .iter()
+            .map(|v| v.as_i64().expect("integer"))
+            .collect();
+        let point_name = input["point_name"].as_str().expect("point_name");
+        let result = point_summary_columns_from_value_parts(
+            point_name,
+            &summary_types,
+            &counts,
+            &seconds,
+            &values,
+            &statuses,
+        );
+        let Some(expected) = case.get("expected") else {
+            assert!(result.is_err(), "value parts error case '{name}' must fail");
+            continue;
+        };
+        let actual = result
+            .unwrap_or_else(|err| panic!("value parts case '{name}' failed unexpectedly: {err}"));
+        let names: Vec<&str> = actual
+            .summaries
+            .iter()
+            .map(|(member, _)| summary_type_name(*member))
+            .collect();
+        let expected_names: Vec<&str> = expected["summary_types"]
+            .as_array()
+            .expect("summary_types")
+            .iter()
+            .map(|v| v.as_str().expect("name"))
+            .collect();
+        assert_eq!(names, expected_names, "types in '{name}'");
+        for ((_, column), want) in actual.summaries.iter().zip(
+            expected["columns"]
+                .as_array()
+                .expect("columns must be an array"),
+        ) {
+            assert_eq!(column.point_name, point_name, "point name in '{name}'");
+            let ints = |key: &str| -> Vec<i64> {
+                want[key]
+                    .as_array()
+                    .expect("array")
+                    .iter()
+                    .map(|v| v.as_i64().expect("integer"))
+                    .collect()
+            };
+            assert_eq!(
+                column.timestamps_us,
+                ints("timestamps_us"),
+                "ts in '{name}'"
+            );
+            let want_values: Vec<f64> = want["values"]
+                .as_array()
+                .expect("values")
+                .iter()
+                .map(special_seconds)
+                .collect();
+            assert_eq!(column.values.len(), want_values.len(), "len in '{name}'");
+            for (a, b) in column.values.iter().zip(&want_values) {
+                assert!(a == b || (a.is_nan() && b.is_nan()), "value in '{name}'");
+            }
+            let bytes = |key: &str| -> Vec<u8> {
+                ints(key)
+                    .into_iter()
+                    .map(|v| u8::try_from(v).expect("u8"))
+                    .collect()
+            };
+            assert_eq!(
+                column.qualities,
+                bytes("qualities"),
+                "qualities in '{name}'"
+            );
+            assert_eq!(column.flags, bytes("flags"), "flags in '{name}'");
         }
     }
 

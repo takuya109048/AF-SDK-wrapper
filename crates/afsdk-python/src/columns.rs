@@ -8,7 +8,7 @@ use afsdk_core::{
     COLUMN_QUALITY_GOOD, COLUMN_QUALITY_QUESTIONABLE, ColumnSlices, CoreError,
     check_summary_column_name, concat_column_slices, decode_le_batch_columns, pack_column_entry,
     plan_summary_columns_concat, plan_summary_entry_groups, point_columns_from_le_bytes,
-    summary_types_from_af_values,
+    point_summary_columns_from_value_parts, summary_types_from_af_values,
 };
 use pyo3::exceptions::PyTypeError;
 use pyo3::ffi;
@@ -905,6 +905,48 @@ pub fn point_summary_columns_batch_from_buffers<'py>(
     PyTuple::new(py, items)
 }
 
+/// サマリーの 1 タグ分の結果を、種別ごとの件数で区切った平らな列から `PointSummaryColumns` にする。
+#[pyfunction(name = "point_summary_columns_from_value_parts")]
+pub fn py_point_summary_columns_from_value_parts<'py>(
+    py: Python<'py>,
+    point_name: Bound<'py, PyString>,
+    summary_types: Vec<i64>,
+    counts: Vec<usize>,
+    utc_seconds: Vec<f64>,
+    values: Vec<Bound<'py, PyAny>>,
+    statuses: Vec<i64>,
+) -> PyResult<PointSummaryColumns> {
+    let numeric = values
+        .iter()
+        .map(extract_numeric_value)
+        .collect::<PyResult<Vec<_>>>()?;
+    let result = point_summary_columns_from_value_parts(
+        point_name.to_cow()?.into_owned(),
+        &summary_types,
+        &counts,
+        &utc_seconds,
+        &numeric,
+        &statuses,
+    )
+    .map_err(|err| core_error(py, err))?;
+    let summaries = PyDict::new(py);
+    for (member, column) in result.summaries {
+        let column = PointColumns::from_vecs(
+            py,
+            point_name.clone(),
+            column.timestamps_us,
+            column.values,
+            column.qualities,
+            column.flags,
+        )?;
+        summaries.set_item(SummaryType::from(member), Py::new(py, column)?)?;
+    }
+    Ok(PointSummaryColumns {
+        point_name: point_name.unbind(),
+        summaries: summaries.unbind(),
+    })
+}
+
 pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<PointColumns>()?;
     module.add_class::<PointSummaryColumns>()?;
@@ -923,6 +965,10 @@ pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(concat_point_summary_columns, module)?)?;
     module.add_function(wrap_pyfunction!(
         point_summary_columns_batch_from_buffers,
+        module
+    )?)?;
+    module.add_function(wrap_pyfunction!(
+        py_point_summary_columns_from_value_parts,
         module
     )?)?;
     Ok(())
