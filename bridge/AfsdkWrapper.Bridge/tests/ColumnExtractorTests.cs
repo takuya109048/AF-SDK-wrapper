@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Threading;
 using AfsdkWrapper.Bridge;
@@ -32,6 +33,14 @@ internal static class ColumnExtractorTests
         TestSummaryBatchStream();
         TestParallelSummariesAndSummary();
         TestParallelByCountAndAtTimes();
+        TestErrorTagCountsAsOneItem();
+        TestParallelUsesDistinctPointListInstances();
+        TestParallelWindowTransitionStressNoUseAfterDispose();
+        TestBatchAccumulatorReleasesOversizedBuffer();
+        TestOperationTimeoutBoundsAndSubMillisecond();
+        TestParallelCancellationChecksBeforeMoveNext();
+        TestSummaryPartialErrorPointNameFallback();
+        TestBatchCopyToValidatesAllPointersBeforeCopying();
         Benchmark100kAndParallel();
         Console.WriteLine("ALL C# BRIDGE TESTS PASSED");
         return 0;
@@ -1121,6 +1130,498 @@ internal static class ColumnExtractorTests
             ParallelBatchFetcher.OpenInterpolatedAtTimesParallel(
                 points, new List<AFTime>(), 3, null, false, PIPageType.TagCount, 100, 0.0, 2, 4, 10, 1000);
         }, "at times empty times");
+    }
+
+    private static void TestErrorTagCountsAsOneItem()
+    {
+        PIPoint err1 = new PIPoint("Err1");
+        PIPoint err2 = new PIPoint("Err2");
+        PIPoint tagA = new PIPoint("TagA");
+        PIPoint tagB = new PIPoint("TagB");
+
+        AFValues errVals1 = new AFValues();
+        errVals1.PIPoint = err1;
+        errVals1.Add(new AFValue(new PIException("bad 1"), new AFTime(0.0), AFValueStatus.Bad));
+
+        AFValues errVals2 = new AFValues();
+        errVals2.PIPoint = err2;
+        errVals2.Add(new AFValue(new PIException("bad 2"), new AFTime(0.0), AFValueStatus.Bad));
+
+        AFValues okA = new AFValues();
+        okA.PIPoint = tagA;
+        okA.Add(new AFValue(1.0, new AFTime(1.0), AFValueStatus.Good));
+
+        AFValues okB = new AFValues();
+        okB.PIPoint = tagB;
+        okB.Add(new AFValue(2.0, new AFTime(2.0), AFValueStatus.Good));
+
+        // [Err1, TagA, TagB] with maxTags=2 -> batch0=[Err1, TagA], batch1=[TagB]
+        List<AFValues> stream1 = new List<AFValues> { errVals1, okA, okB };
+        List<BatchColumnPackResult> batches1 = new List<BatchColumnPackResult>();
+        using (BatchColumnReader reader = ColumnExtractor.OpenBatchStream(stream1, 2, 1000))
+        {
+            BatchColumnPackResult batch;
+            while ((batch = reader.ReadNextBatch()) != null)
+            {
+                batches1.Add(batch);
+            }
+        }
+        Assert(batches1.Count == 2, "err+ok maxTags=2 batches == 2, got " + batches1.Count);
+        Assert(batches1[0].ErrorPointNames.Length == 1 && batches1[0].TagCount == 1,
+            "batch0 must contain both Err1 and TagA (1 error + 1 tag == maxTags 2)");
+        Assert(batches1[1].ErrorPointNames.Length == 0 && batches1[1].TagCount == 1,
+            "batch1 must contain TagB");
+
+        // [Err1, Err2, TagA] with maxTags=2 -> batch0=[Err1, Err2], batch1=[TagA]
+        List<AFValues> stream2 = new List<AFValues> { errVals1, errVals2, okA };
+        List<BatchColumnPackResult> batches2 = new List<BatchColumnPackResult>();
+        using (BatchColumnReader reader = ColumnExtractor.OpenBatchStream(stream2, 2, 1000))
+        {
+            BatchColumnPackResult batch;
+            while ((batch = reader.ReadNextBatch()) != null)
+            {
+                batches2.Add(batch);
+            }
+        }
+        Assert(batches2.Count == 2, "2 errors + ok maxTags=2 batches == 2, got " + batches2.Count);
+        Assert(batches2[0].ErrorPointNames.Length == 2 && batches2[0].TagCount == 0,
+            "batch0 must hold 2 error tags when maxTags=2");
+        Assert(batches2[1].ErrorPointNames.Length == 0 && batches2[1].TagCount == 1,
+            "batch1 must hold TagA");
+    }
+
+    private static void TestParallelUsesDistinctPointListInstances()
+    {
+        object sync = new object();
+        List<PIPointList> seenLists = new List<PIPointList>();
+        List<PIPointList> activeLists = new List<PIPointList>();
+        bool sharedConcurrently = false;
+        bool reusedAcrossCalls = false;
+
+        StubQueryHooks hooks = new StubQueryHooks();
+        hooks.RecordedHandler = delegate(PIPointList bucket, AFTimeRange range, PIPagingConfiguration paging)
+        {
+            lock (sync)
+            {
+                for (int i = 0; i < activeLists.Count; i++)
+                {
+                    if (object.ReferenceEquals(activeLists[i], bucket))
+                    {
+                        sharedConcurrently = true;
+                    }
+                }
+                for (int i = 0; i < seenLists.Count; i++)
+                {
+                    if (object.ReferenceEquals(seenLists[i], bucket))
+                    {
+                        reusedAcrossCalls = true;
+                    }
+                }
+                activeLists.Add(bucket);
+                seenLists.Add(bucket);
+            }
+            try
+            {
+                Thread.Sleep(15);
+                List<AFValues> res = new List<AFValues>();
+                for (int i = 0; i < bucket.Count; i++)
+                {
+                    AFValues v = new AFValues();
+                    v.PIPoint = bucket[i];
+                    v.Add(new AFValue(1.0, range.StartTime, AFValueStatus.Good));
+                    res.Add(v);
+                }
+                return res;
+            }
+            finally
+            {
+                lock (sync)
+                {
+                    activeLists.Remove(bucket);
+                }
+            }
+        };
+
+        PIPointList points = new PIPointList();
+        for (int t = 0; t < 2; t++)
+        {
+            PIPoint p = new PIPoint("Iso_" + t);
+            p.StubHooks = hooks;
+            points.Add(p);
+        }
+        List<AFTimeRange> ranges = new List<AFTimeRange>();
+        for (int w = 0; w < 8; w++)
+        {
+            ranges.Add(new AFTimeRange(new AFTime(w * 10.0), new AFTime((w + 1) * 10.0)));
+        }
+
+        int totalEvents = 0;
+        using (ParallelBatchReader reader = ParallelBatchFetcher.OpenRecordedParallel(
+            points, ranges, AFBoundaryType.Inside, null, false, 0,
+            PIPageType.TagCount, 100, 0.0, 4, 8, 10, 1000))
+        {
+            BatchColumnPackResult batch;
+            while ((batch = reader.ReadNextBatch()) != null)
+            {
+                totalEvents += batch.TotalEventCount;
+            }
+        }
+        Assert(totalEvents == 16, "distinct PIPointList total events == 16");
+        Assert(seenLists.Count == 8, "8 invocations observed, got " + seenLists.Count);
+        Assert(!sharedConcurrently, "PIPointList instance must never be shared concurrently across workers");
+        Assert(!reusedAcrossCalls, "each work item must construct its own PIPointList instance");
+    }
+
+    private static void TestParallelWindowTransitionStressNoUseAfterDispose()
+    {
+        PIPointList points = new PIPointList();
+        for (int t = 0; t < 4; t++)
+        {
+            PIPoint p = new PIPoint("Stress_" + t);
+            for (int w = 0; w < 200; w++)
+            {
+                p.StubEvents.Add(new AFValue(w * 1.0, new AFTime(w * 10.0), AFValueStatus.Good));
+            }
+            points.Add(p);
+        }
+        List<AFTimeRange> ranges = new List<AFTimeRange>();
+        for (int w = 0; w < 200; w++)
+        {
+            ranges.Add(new AFTimeRange(new AFTime(w * 10.0), new AFTime(w * 10.0 + 5.0)));
+        }
+
+        int lastWindow = -1;
+        int totalEvents = 0;
+        using (ParallelBatchReader reader = ParallelBatchFetcher.OpenRecordedParallel(
+            points, ranges, AFBoundaryType.Inside, null, false, 0,
+            PIPageType.TagCount, 100, 0.0, 4, 4, 2, 1000))
+        {
+            BatchColumnPackResult batch;
+            while ((batch = reader.ReadNextBatch()) != null)
+            {
+                Assert(batch.WindowIndex >= lastWindow, "stress window order");
+                lastWindow = batch.WindowIndex;
+                totalEvents += batch.TotalEventCount;
+            }
+        }
+        Assert(lastWindow == 199, "stress lastWindow == 199, got " + lastWindow);
+        Assert(totalEvents == 200 * 4, "stress totalEvents == 800, got " + totalEvents);
+    }
+
+    private static int GetReaderBufferCapacity(BatchColumnReader reader)
+    {
+        FieldInfo accField = typeof(BatchColumnReader).GetField(
+            "_accumulator", BindingFlags.NonPublic | BindingFlags.Instance);
+        Assert(accField != null, "_accumulator field exists");
+        object acc = accField.GetValue(reader);
+        FieldInfo qBufField = acc.GetType().GetField(
+            "_qBuf", BindingFlags.NonPublic | BindingFlags.Instance);
+        Assert(qBufField != null, "_qBuf field exists");
+        byte[] qBuf = (byte[])qBufField.GetValue(acc);
+        return qBuf.Length;
+    }
+
+    private static void TestBatchAccumulatorReleasesOversizedBuffer()
+    {
+        PIPoint big = new PIPoint("BigTag");
+        PIPoint small = new PIPoint("SmallTag");
+        AFValues bigVals = new AFValues();
+        bigVals.PIPoint = big;
+        for (int i = 0; i < 5000; i++)
+        {
+            bigVals.Add(new AFValue(i * 1.0, new AFTime(i * 1.0), AFValueStatus.Good));
+        }
+        AFValues smallVals = new AFValues();
+        smallVals.PIPoint = small;
+        smallVals.Add(new AFValue(1.0, new AFTime(1.0), AFValueStatus.Good));
+        smallVals.Add(new AFValue(2.0, new AFTime(2.0), AFValueStatus.Good));
+
+        List<AFValues> stream = new List<AFValues> { bigVals, smallVals };
+        BatchColumnReader reader = ColumnExtractor.OpenBatchStream(stream, 10, 100);
+        try
+        {
+            BatchColumnPackResult b0 = reader.ReadNextBatch();
+            Assert(b0 != null && b0.TotalEventCount == 5000, "oversized batch0 count == 5000");
+            int capAfterBig = GetReaderBufferCapacity(reader);
+            Assert(capAfterBig == 0,
+                "oversized accumulator buffer must be released after flush, got capacity " + capAfterBig);
+
+            BatchColumnPackResult b1 = reader.ReadNextBatch();
+            Assert(b1 != null && b1.TotalEventCount == 2, "small batch1 count == 2");
+            Assert(reader.ReadNextBatch() == null, "stream exhausted");
+        }
+        finally
+        {
+            reader.Dispose();
+        }
+        Assert(GetReaderBufferCapacity(reader) == 0, "disposed reader releases accumulator buffers");
+    }
+
+    private static void TestOperationTimeoutBoundsAndSubMillisecond()
+    {
+        TimeSpan? observedTimeout = null;
+        StubQueryHooks hooks = new StubQueryHooks();
+        hooks.RecordedHandler = delegate(PIPointList bucket, AFTimeRange range, PIPagingConfiguration paging)
+        {
+            observedTimeout = paging.OperationTimeoutOverride;
+            List<AFValues> res = new List<AFValues>();
+            AFValues v = new AFValues();
+            v.PIPoint = bucket[0];
+            res.Add(v);
+            return res;
+        };
+
+        PIPointList points = new PIPointList();
+        PIPoint pt = new PIPoint("TimeoutTag");
+        pt.StubHooks = hooks;
+        points.Add(pt);
+        List<AFTimeRange> ranges = new List<AFTimeRange>
+        {
+            new AFTimeRange(new AFTime(0.0), new AFTime(10.0))
+        };
+
+        // 0.0001s (100us) must not truncate to TimeSpan.Zero
+        using (ParallelBatchReader reader = ParallelBatchFetcher.OpenRecordedParallel(
+            points, ranges, AFBoundaryType.Inside, null, false, 0,
+            PIPageType.TagCount, 100, 0.0001, 1, 2, 10, 1000))
+        {
+            while (reader.ReadNextBatch() != null)
+            {
+            }
+        }
+        Assert(observedTimeout.HasValue && observedTimeout.Value == TimeSpan.FromTicks(1000),
+            "sub-ms timeout 0.0001s must preserve 100us (1000 ticks), got " + observedTimeout);
+
+        // Smaller than 1 tick (would round to TimeSpan.Zero) must throw ArgumentOutOfRangeException
+        AssertThrows<ArgumentOutOfRangeException>(delegate
+        {
+            ParallelBatchFetcher.OpenRecordedParallel(
+                points, ranges, AFBoundaryType.Inside, null, false, 0,
+                PIPageType.TagCount, 100, 1e-10, 1, 2, 10, 1000);
+        }, "sub-tick operationTimeoutSeconds");
+
+        // Overflowing TimeSpan.MaxValue must throw ArgumentOutOfRangeException (not OverflowException)
+        AssertThrows<ArgumentOutOfRangeException>(delegate
+        {
+            ParallelBatchFetcher.OpenRecordedParallel(
+                points, ranges, AFBoundaryType.Inside, null, false, 0,
+                PIPageType.TagCount, 100, 1e20, 1, 2, 10, 1000);
+        }, "overflow operationTimeoutSeconds");
+    }
+
+    private sealed class CountingValuesEnumerable : IEnumerable<AFValues>
+    {
+        private readonly AFValues _item;
+        private readonly int[] _counter;
+
+        public CountingValuesEnumerable(AFValues item, int[] counter)
+        {
+            _item = item;
+            _counter = counter;
+        }
+
+        public IEnumerator<AFValues> GetEnumerator()
+        {
+            return new CountingEnumerator(_item, _counter);
+        }
+
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator()
+        {
+            return GetEnumerator();
+        }
+
+        private sealed class CountingEnumerator : IEnumerator<AFValues>
+        {
+            private readonly AFValues _item;
+            private readonly int[] _counter;
+            private int _state;
+
+            public CountingEnumerator(AFValues item, int[] counter)
+            {
+                _item = item;
+                _counter = counter;
+                _state = 0;
+            }
+
+            public AFValues Current { get { return _state == 1 ? _item : null; } }
+            object System.Collections.IEnumerator.Current { get { return Current; } }
+
+            public bool MoveNext()
+            {
+                Interlocked.Increment(ref _counter[0]);
+                if (_state == 0)
+                {
+                    _state = 1;
+                    return true;
+                }
+                _state = 2;
+                return false;
+            }
+
+            public void Reset() { throw new NotSupportedException(); }
+            public void Dispose() { }
+        }
+    }
+
+    private static void TestParallelCancellationChecksBeforeMoveNext()
+    {
+        ManualResetEventSlim bucket0Entered = new ManualResetEventSlim(false);
+        ManualResetEventSlim cancelTriggered = new ManualResetEventSlim(false);
+        int[] moveNextCalls = new int[1];
+
+        StubQueryHooks hooks = new StubQueryHooks();
+        hooks.RecordedHandler = delegate(PIPointList bucket, AFTimeRange range, PIPagingConfiguration paging)
+        {
+            if (bucket[0].Name == "CancelSlow")
+            {
+                bucket0Entered.Set();
+                cancelTriggered.Wait(5000);
+                // Allow RecordFatalError -> _cts.Cancel() to complete on sibling worker
+                Thread.Sleep(30);
+                AFValues v = new AFValues();
+                v.PIPoint = bucket[0];
+                v.Add(new AFValue(1.0, new AFTime(0.0), AFValueStatus.Good));
+                return new CountingValuesEnumerable(v, moveNextCalls);
+            }
+            bucket0Entered.Wait(5000);
+            cancelTriggered.Set();
+            throw new PIException("sibling failure");
+        };
+
+        PIPointList points = new PIPointList();
+        PIPoint p0 = new PIPoint("CancelSlow");
+        p0.StubHooks = hooks;
+        PIPoint p1 = new PIPoint("CancelFail");
+        p1.StubHooks = hooks;
+        points.Add(p0);
+        points.Add(p1);
+
+        List<AFTimeRange> ranges = new List<AFTimeRange>
+        {
+            new AFTimeRange(new AFTime(0.0), new AFTime(10.0))
+        };
+
+        AssertThrows<PIException>(delegate
+        {
+            using (ParallelBatchReader reader = ParallelBatchFetcher.OpenRecordedParallel(
+                points, ranges, AFBoundaryType.Inside, null, false, 0,
+                PIPageType.TagCount, 100, 0.0, 2, 4, 10, 1000))
+            {
+                while (reader.ReadNextBatch() != null)
+                {
+                }
+            }
+        }, "sibling failure propagates PIException");
+
+        Assert(Volatile.Read(ref moveNextCalls[0]) == 0,
+            "canceled worker must not call source.MoveNext(), called " + moveNextCalls[0]);
+    }
+
+    private static void TestSummaryPartialErrorPointNameFallback()
+    {
+        PIPoint tagA = new PIPoint("SumFallbackA");
+        PIPoint tagB = new PIPoint("SumFallbackB");
+
+        // Summaries Case A: valid first, error with null PIPoint second
+        Dictionary<AFSummaryTypes, AFValues> sA = new Dictionary<AFSummaryTypes, AFValues>();
+        sA.Add(AFSummaryTypes.Average, MakeSummaryValues(tagA, 0.0, 1.0));
+        AFValues errNoPointA = new AFValues();
+        errNoPointA.Add(new AFValue(new PIException("partial err A"), new AFTime(0.0), AFValueStatus.Bad));
+        sA.Add(AFSummaryTypes.Maximum, errNoPointA);
+
+        // Summaries Case B: error with null PIPoint first, valid second
+        Dictionary<AFSummaryTypes, AFValues> sB = new Dictionary<AFSummaryTypes, AFValues>();
+        AFValues errNoPointB = new AFValues();
+        errNoPointB.Add(new AFValue(new PIException("partial err B"), new AFTime(0.0), AFValueStatus.Bad));
+        sB.Add(AFSummaryTypes.Average, errNoPointB);
+        sB.Add(AFSummaryTypes.Maximum, MakeSummaryValues(tagB, 0.0, 2.0));
+
+        List<IDictionary<AFSummaryTypes, AFValues>> sStream = new List<IDictionary<AFSummaryTypes, AFValues>> { sA, sB };
+        using (BatchColumnReader reader = ColumnExtractor.OpenSummariesBatchStream(sStream, 10, 100))
+        {
+            BatchColumnPackResult batch = reader.ReadNextBatch();
+            Assert(batch != null && batch.ErrorPointNames.Length == 2, "2 partial summary errors");
+            Assert(batch.ErrorPointNames[0] == "SumFallbackA",
+                "Summaries partial error fallback A, got '" + batch.ErrorPointNames[0] + "'");
+            Assert(batch.ErrorPointNames[1] == "SumFallbackB",
+                "Summaries partial error fallback B, got '" + batch.ErrorPointNames[1] + "'");
+        }
+
+        // Summaries null value after error must still throw ArgumentException
+        Dictionary<AFSummaryTypes, AFValues> sNullAfterErr = new Dictionary<AFSummaryTypes, AFValues>();
+        sNullAfterErr.Add(AFSummaryTypes.Average, errNoPointB);
+        sNullAfterErr.Add(AFSummaryTypes.Maximum, null);
+        AssertThrows<ArgumentException>(delegate
+        {
+            using (BatchColumnReader reader = ColumnExtractor.OpenSummariesBatchStream(
+                new List<IDictionary<AFSummaryTypes, AFValues>> { sNullAfterErr }, 10, 100))
+            {
+                reader.ReadNextBatch();
+            }
+        }, "Summaries null value after error");
+
+        // Summary (single AFValue per type) Case A & B
+        Dictionary<AFSummaryTypes, AFValue> oneA = new Dictionary<AFSummaryTypes, AFValue>();
+        AFValue okOneA = new AFValue(1.0, new AFTime(0.0), AFValueStatus.Good);
+        okOneA.PIPoint = tagA;
+        oneA.Add(AFSummaryTypes.Average, okOneA);
+        oneA.Add(AFSummaryTypes.Maximum, new AFValue(new PIException("one err A"), new AFTime(0.0), AFValueStatus.Bad));
+
+        Dictionary<AFSummaryTypes, AFValue> oneB = new Dictionary<AFSummaryTypes, AFValue>();
+        oneB.Add(AFSummaryTypes.Average, new AFValue(new PIException("one err B"), new AFTime(0.0), AFValueStatus.Bad));
+        AFValue okOneB = new AFValue(2.0, new AFTime(0.0), AFValueStatus.Good);
+        okOneB.PIPoint = tagB;
+        oneB.Add(AFSummaryTypes.Maximum, okOneB);
+
+        List<IDictionary<AFSummaryTypes, AFValue>> oneStream = new List<IDictionary<AFSummaryTypes, AFValue>> { oneA, oneB };
+        using (BatchColumnReader reader = ColumnExtractor.OpenSummaryBatchStream(oneStream, 10, 100))
+        {
+            BatchColumnPackResult batch = reader.ReadNextBatch();
+            Assert(batch != null && batch.ErrorPointNames.Length == 2, "2 partial single-summary errors");
+            Assert(batch.ErrorPointNames[0] == "SumFallbackA",
+                "Summary partial error fallback A, got '" + batch.ErrorPointNames[0] + "'");
+            Assert(batch.ErrorPointNames[1] == "SumFallbackB",
+                "Summary partial error fallback B, got '" + batch.ErrorPointNames[1] + "'");
+        }
+    }
+
+    private static void TestBatchCopyToValidatesAllPointersBeforeCopying()
+    {
+        PIPoint p = new PIPoint("CopyOrder");
+        AFValues vals = new AFValues();
+        vals.PIPoint = p;
+        vals.Add(new AFValue(1.5, new AFTime(10.0), AFValueStatus.Good));
+        List<AFValues> stream = new List<AFValues> { vals };
+
+        BatchColumnPackResult batch;
+        using (BatchColumnReader reader = ColumnExtractor.OpenBatchStream(stream, 10, 100))
+        {
+            batch = reader.ReadNextBatch();
+        }
+        Assert(batch != null && batch.TotalEventCount == 1, "CopyTo order test batch");
+
+        byte[] offsetsOut = new byte[batch.OffsetsBytes.Length];
+        for (int i = 0; i < offsetsOut.Length; i++)
+        {
+            offsetsOut[i] = 0x5A;
+        }
+        GCHandle hOff = GCHandle.Alloc(offsetsOut, GCHandleType.Pinned);
+        try
+        {
+            AssertThrows<ArgumentException>(delegate
+            {
+                batch.CopyTo(hOff.AddrOfPinnedObject().ToInt64(), 0, 0, 0, 0);
+            }, "CopyTo missing column pointers");
+        }
+        finally
+        {
+            hOff.Free();
+        }
+        for (int i = 0; i < offsetsOut.Length; i++)
+        {
+            Assert(offsetsOut[i] == 0x5A,
+                "offsetsOut[" + i + "] must remain untouched when column pointer validation fails");
+        }
     }
 
     private static void Benchmark100kAndParallel()

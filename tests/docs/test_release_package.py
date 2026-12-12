@@ -104,3 +104,25 @@ def test_links_in_packaged_documents_resolve_in_package() -> None:
     for document in sorted(path for path in files if path.endswith(".md")):
         for target in relative_link_targets(document):
             assert target in files or target in directories, f"{document} -> {target}"
+
+
+def test_bridge_powershell_scripts_have_utf8_bom_and_codepage() -> None:
+    for rel in (
+        "bridge/AfsdkWrapper.Bridge/build.ps1",
+        "bridge/AfsdkWrapper.Bridge/tests/run_tests.ps1",
+    ):
+        raw = (ROOT / rel).read_bytes()
+        assert raw.startswith(b"\xef\xbb\xbf"), f"{rel} must have UTF-8 BOM for PowerShell 5.1"
+        text = raw.decode("utf-8-sig")
+        assert "/codepage:65001" in text, f"{rel} must pass /codepage:65001 to csc.exe"
+
+
+def test_workflows_verify_csharp_bridge_and_release_guards() -> None:
+    ci_text = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    assert "run_tests.ps1" in ci_text
+    assert "mypy src/ fakes/afsdk/ scripts/" in ci_text
+
+    release_text = WORKFLOW.read_text(encoding="utf-8")
+    assert "run_tests.ps1" in release_text
+    assert "needs.prepare.outputs.tag" in release_text
+    assert "GITHUB_REF" in release_text

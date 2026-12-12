@@ -27,18 +27,21 @@ $env:AFSDK_ASSEMBLY_DIR = "C:\Program Files (x86)\PIPC\AF\PublicAssemblies\4.0"
 powershell -ExecutionPolicy Bypass -File .\bridge\AfsdkWrapper.Bridge\build.ps1
 ```
 
-既定では `bridge/AfsdkWrapper.Bridge/bin/Release/AfsdkWrapper.Bridge.dll` に出力される。出力先は `-OutDir` で変更できる。
+既定では `bridge/AfsdkWrapper.Bridge/bin/Release/AfsdkWrapper.Bridge.dll` に出力される。出力先は `-OutDir` で変更できる。`build.ps1` は `-AfsdkDll`・`AFSDK_ASSEMBLY_DIR`・`PIHOME64`・`PIHOME`・標準の `PIPC` パス・GAC（アセンブリバージョン降順）の順で `OSIsoft.AFSDK.dll` を探す。
 
 ### 方法 2: `dotnet build` を使う（.NET SDK 導入済み環境）
 
 ```powershell
+# 標準パスにない場合のみ指定
 $env:AFSDK_ASSEMBLY_DIR = "C:\Program Files (x86)\PIPC\AF\PublicAssemblies\4.0"
 dotnet build bridge/AfsdkWrapper.Bridge/AfsdkWrapper.Bridge.csproj -c Release
 ```
 
+`dotnet build` でも同様に `bridge/AfsdkWrapper.Bridge/bin/Release/AfsdkWrapper.Bridge.dll` に出力される。
+
 ## 開発環境でのローカル検証（スタブ参照テスト）
 
-本物の `OSIsoft.AFSDK.dll` がない Windows 環境でも、公式リファレンスと同一シグネチャの最小スタブ（`tests/StubAfsdk.cs`）に対して `ColumnExtractor.cs` を `/warnaserror+` でコンパイルし、.NET Framework CLR 上で単体テストを実行できる。
+本物の `OSIsoft.AFSDK.dll` がない Windows 環境でも、公式リファレンスと同一シグネチャの最小スタブ（`tests/StubAfsdk.cs`）に対して `ColumnExtractor.cs` と `ParallelBatchFetcher.cs` を `/warnaserror+` でコンパイルし、.NET Framework CLR 上で単体テストを実行できる。
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\bridge\AfsdkWrapper.Bridge\tests\run_tests.ps1
@@ -50,6 +53,6 @@ Linux では Mono（`mcs` と `mono`）で同じテストを実行できる（`-
 B=bridge/AfsdkWrapper.Bridge; OUT=$(mktemp -d)
 mcs -nologo -langversion:5 -target:library -warnaserror+ -out:$OUT/OSIsoft.AFSDK.dll $B/tests/StubAfsdk.cs
 mcs -nologo -langversion:5 -target:library -warnaserror+ -r:$OUT/OSIsoft.AFSDK.dll -out:$OUT/AfsdkWrapper.Bridge.dll $B/ColumnExtractor.cs $B/ParallelBatchFetcher.cs
-mcs -nologo -langversion:5 -target:exe -warnaserror+ -r:$OUT/OSIsoft.AFSDK.dll -r:$OUT/AfsdkWrapper.Bridge.dll -out:$OUT/tests.exe $B/tests/ColumnExtractorTests.cs
+mcs -nologo -langversion:5 -target:exe -warnaserror+ -r:$OUT/OSIsoft.AFSDK.dll -r:$OUT/AfsdkWrapper.Bridge.dll -r:System.Core.dll -out:$OUT/tests.exe $B/tests/ColumnExtractorTests.cs
 (cd $OUT && mono tests.exe)
 ```

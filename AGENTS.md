@@ -57,7 +57,7 @@ python -m ruff check --fix .
 python -m ruff format .
 
 # 型チェック
-python -m mypy src/ fakes/afsdk/
+python -m mypy src/ fakes/afsdk/ scripts/
 
 # Rust（crates/）
 cargo test
@@ -89,7 +89,7 @@ cargo fmt --check
 - バグ修正時は、先にバグを再現する失敗テストを書いてから修正する
 - 単体テストでは外部ネットワークや実ファイルに依存させず、`tmp_path` や `monkeypatch` で分離する
 - 既存テストが失敗した場合、仕様変更でない限りテスト側を緩めず実装を修正する
-- PR 作成前に `python -m pytest`・`python -m ruff check .`・`python -m ruff format --check .`・`python -m mypy src/ fakes/afsdk/`・`cargo test`・`cargo clippy --all-targets -- -D warnings`・`cargo fmt --check` がすべて通ることを確認する
+- PR 作成前に `python -m pytest`・`python -m ruff check .`・`python -m ruff format --check .`・`python -m mypy src/ fakes/afsdk/ scripts/`・`cargo test`・`cargo clippy --all-targets -- -D warnings`・`cargo fmt --check` がすべて通ることを確認する
 
 ## Git・PR・リリース運用
 - ブランチ: GitHub Flow（`main` への直接コミット禁止）。作業開始前に `feat/`・`fix/`・`refactor/`・`docs/`・`chore/` でブランチを切る

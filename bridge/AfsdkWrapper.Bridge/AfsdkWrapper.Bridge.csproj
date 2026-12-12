@@ -1,12 +1,18 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <TargetFramework>net472</TargetFramework>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
     <AssemblyName>AfsdkWrapper.Bridge</AssemblyName>
     <RootNamespace>AfsdkWrapper.Bridge</RootNamespace>
     <LangVersion>5</LangVersion>
     <Optimize>true</Optimize>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <AfsdkAssemblyDir Condition="'$(AFSDK_ASSEMBLY_DIR)' != ''">$(AFSDK_ASSEMBLY_DIR)</AfsdkAssemblyDir>
+    <AfsdkAssemblyDir Condition="'$(AfsdkAssemblyDir)' == '' and '$(PIHOME64)' != '' and Exists('$(PIHOME64)\AF\PublicAssemblies\4.0\OSIsoft.AFSDK.dll')">$(PIHOME64)\AF\PublicAssemblies\4.0</AfsdkAssemblyDir>
+    <AfsdkAssemblyDir Condition="'$(AfsdkAssemblyDir)' == '' and '$(PIHOME)' != '' and Exists('$(PIHOME)\AF\PublicAssemblies\4.0\OSIsoft.AFSDK.dll')">$(PIHOME)\AF\PublicAssemblies\4.0</AfsdkAssemblyDir>
+    <AfsdkAssemblyDir Condition="'$(AfsdkAssemblyDir)' == '' and Exists('$(ProgramFiles(x86))\PIPC\AF\PublicAssemblies\4.0\OSIsoft.AFSDK.dll')">$(ProgramFiles(x86))\PIPC\AF\PublicAssemblies\4.0</AfsdkAssemblyDir>
+    <AfsdkAssemblyDir Condition="'$(AfsdkAssemblyDir)' == '' and Exists('$(ProgramFiles)\PIPC\AF\PublicAssemblies\4.0\OSIsoft.AFSDK.dll')">$(ProgramFiles)\PIPC\AF\PublicAssemblies\4.0</AfsdkAssemblyDir>
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="ColumnExtractor.cs" />
@@ -14,7 +20,7 @@
   </ItemGroup>
   <ItemGroup>
     <Reference Include="OSIsoft.AFSDK">
-      <HintPath>$(AFSDK_ASSEMBLY_DIR)\OSIsoft.AFSDK.dll</HintPath>
+      <HintPath Condition="'$(AfsdkAssemblyDir)' != ''">$(AfsdkAssemblyDir)\OSIsoft.AFSDK.dll</HintPath>
       <Private>false</Private>
     </Reference>
   </ItemGroup>

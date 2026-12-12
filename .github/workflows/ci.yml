@@ -32,7 +32,7 @@ jobs:
       - name: Format
         run: python -m ruff format --check .
       - name: Type check
-        run: python -m mypy src/ fakes/afsdk/
+        run: python -m mypy src/ fakes/afsdk/ scripts/
 
   rust:
     runs-on: ubuntu-latest
@@ -50,3 +50,11 @@ jobs:
         run: cargo clippy --all-targets -- -D warnings
       - name: Test
         run: cargo test
+
+  csharp-bridge:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and test C# bridge against stub
+        shell: cmd
+        run: powershell -ExecutionPolicy Bypass -File .\bridge\AfsdkWrapper.Bridge\tests\run_tests.ps1

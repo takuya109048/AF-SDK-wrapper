@@ -168,15 +168,16 @@ namespace AfsdkWrapper.Bridge
             {
                 throw new ArgumentException("offsetsPtr must be non-zero.", "offsetsPtr");
             }
+            if (_totalEventCount > 0
+                && (timestampsPtr == 0 || valuesPtr == 0 || qualitiesPtr == 0 || flagsPtr == 0))
+            {
+                throw new ArgumentException(
+                    "Column destination pointers must be non-zero when TotalEventCount > 0.");
+            }
             Marshal.Copy(_offsetsBytes, 0, new IntPtr(offsetsPtr), _offsetsBytes.Length);
             if (_totalEventCount == 0)
             {
                 return;
-            }
-            if (timestampsPtr == 0 || valuesPtr == 0 || qualitiesPtr == 0 || flagsPtr == 0)
-            {
-                throw new ArgumentException(
-                    "Column destination pointers must be non-zero when TotalEventCount > 0.");
             }
             Marshal.Copy(_timestampsUsBytes, 0, new IntPtr(timestampsPtr), _timestampsUsBytes.Length);
             Marshal.Copy(_valuesBytes, 0, new IntPtr(valuesPtr), _valuesBytes.Length);
@@ -204,6 +205,7 @@ namespace AfsdkWrapper.Bridge
         private readonly List<string> _errorPointNames;
         private readonly List<string> _errorMessages;
         private readonly List<int> _entryKeys;
+        private readonly int _maxRetainedEvents;
 
         private byte[] _tsBuf;
         private byte[] _valBuf;
@@ -212,7 +214,7 @@ namespace AfsdkWrapper.Bridge
         private int _eventCount;
         private int _groupCount;
 
-        public BatchAccumulator()
+        public BatchAccumulator(int maxRetainedEvents)
         {
             _tsScratch = new long[ColumnExtractor.ScratchChunkLength];
             _valScratch = new double[ColumnExtractor.ScratchChunkLength];
@@ -222,6 +224,9 @@ namespace AfsdkWrapper.Bridge
             _errorPointNames = new List<string>();
             _errorMessages = new List<string>();
             _entryKeys = new List<int>();
+            _maxRetainedEvents = maxRetainedEvents > 0
+                ? maxRetainedEvents
+                : ColumnExtractor.ScratchChunkLength;
             _tsBuf = EmptyBytes;
             _valBuf = EmptyBytes;
             _qBuf = EmptyBytes;
@@ -265,7 +270,7 @@ namespace AfsdkWrapper.Bridge
                 throw new ArgumentNullException("values");
             }
 
-            if (TryAppendWrappedError(values))
+            if (TryAppendWrappedError(values, null))
             {
                 return;
             }
@@ -288,22 +293,40 @@ namespace AfsdkWrapper.Bridge
             {
                 throw new ArgumentException("summary result must not be empty", "summaries");
             }
-            string pointName = null;
+            PIPoint fallbackPoint = null;
+            AFValue firstError = null;
+            PIPoint firstErrorOwner = null;
             foreach (KeyValuePair<AFSummaryTypes, AFValues> pair in summaries)
             {
-                if (pair.Value == null)
+                AFValues vals = pair.Value;
+                if (vals == null)
                 {
                     throw new ArgumentException("summary result contains null AFValues", "summaries");
                 }
-                if (TryAppendWrappedError(pair.Value))
+                if (fallbackPoint == null && vals.PIPoint != null)
                 {
-                    return;
+                    fallbackPoint = vals.PIPoint;
                 }
-                if (pointName == null)
+                if (firstError == null && vals.Count == 1)
                 {
-                    pointName = RequirePointName(pair.Value);
+                    AFValue candidate = vals[0];
+                    if (candidate != null && IsErrorValue(candidate))
+                    {
+                        firstError = candidate;
+                        firstErrorOwner = vals.PIPoint;
+                    }
                 }
             }
+            if (firstError != null)
+            {
+                AppendErrorValue(firstError, firstErrorOwner, fallbackPoint);
+                return;
+            }
+            if (fallbackPoint == null)
+            {
+                throw new ArgumentException("AFValues is not linked to a PI Point", "summaries");
+            }
+            string pointName = fallbackPoint.Name ?? string.Empty;
             EnsureCapacity(ColumnExtractor.CountSummaryEvents(summaries));
             foreach (KeyValuePair<AFSummaryTypes, AFValues> pair in summaries)
             {
@@ -327,7 +350,8 @@ namespace AfsdkWrapper.Bridge
             {
                 throw new ArgumentException("summary result must not be empty", "summary");
             }
-            string pointName = null;
+            PIPoint fallbackPoint = null;
+            AFValue firstError = null;
             foreach (KeyValuePair<AFSummaryTypes, AFValue> pair in summary)
             {
                 AFValue value = pair.Value;
@@ -335,19 +359,25 @@ namespace AfsdkWrapper.Bridge
                 {
                     throw new ArgumentException("summary result contains null AFValue", "summary");
                 }
-                if (TryAppendErrorValue(value, null))
+                if (fallbackPoint == null && value.PIPoint != null)
                 {
-                    return;
+                    fallbackPoint = value.PIPoint;
                 }
-                if (pointName == null)
+                if (firstError == null && IsErrorValue(value))
                 {
-                    if (value.PIPoint == null)
-                    {
-                        throw new ArgumentException("AFValue is not linked to a PI Point", "summary");
-                    }
-                    pointName = value.PIPoint.Name ?? string.Empty;
+                    firstError = value;
                 }
             }
+            if (firstError != null)
+            {
+                AppendErrorValue(firstError, null, fallbackPoint);
+                return;
+            }
+            if (fallbackPoint == null)
+            {
+                throw new ArgumentException("AFValue is not linked to a PI Point", "summary");
+            }
+            string pointName = fallbackPoint.Name ?? string.Empty;
             EnsureCapacity(summary.Count);
             foreach (KeyValuePair<AFSummaryTypes, AFValue> pair in summary)
             {
@@ -368,30 +398,34 @@ namespace AfsdkWrapper.Bridge
             _groupCount++;
         }
 
-        private bool TryAppendWrappedError(AFValues values)
+        private static bool IsErrorValue(AFValue value)
+        {
+            return (value.Value is Exception) && !value.IsGood;
+        }
+
+        private bool TryAppendWrappedError(AFValues values, PIPoint fallbackPoint)
         {
             if (values.Count != 1)
             {
                 return false;
             }
             AFValue first = values[0];
-            return first != null && TryAppendErrorValue(first, values.PIPoint);
-        }
-
-        private bool TryAppendErrorValue(AFValue value, PIPoint owner)
-        {
-            if (!(value.Value is Exception) || value.IsGood)
+            if (first == null || !IsErrorValue(first))
             {
                 return false;
             }
-            PIPoint point = owner != null ? owner : value.PIPoint;
+            AppendErrorValue(first, values.PIPoint, fallbackPoint);
+            return true;
+        }
+
+        private void AppendErrorValue(AFValue value, PIPoint owner, PIPoint fallbackPoint)
+        {
+            PIPoint point = owner != null ? owner : (value.PIPoint != null ? value.PIPoint : fallbackPoint);
             string errName = (point != null && point.Name != null) ? point.Name : string.Empty;
             Exception ex = (Exception)value.Value;
             string msg = !string.IsNullOrEmpty(ex.Message) ? ex.Message : ex.ToString();
             _errorPointNames.Add(errName);
             _errorMessages.Add(msg);
-            _groupCount++;
-            return true;
         }
 
         private static string RequirePointName(AFValues values)
@@ -487,6 +521,22 @@ namespace AfsdkWrapper.Bridge
             _entryKeys.Clear();
             _eventCount = 0;
             _groupCount = 0;
+            if (_qBuf.Length > _maxRetainedEvents)
+            {
+                _tsBuf = EmptyBytes;
+                _valBuf = EmptyBytes;
+                _qBuf = EmptyBytes;
+                _fBuf = EmptyBytes;
+            }
+        }
+
+        public void ReleaseBuffers()
+        {
+            Reset();
+            _tsBuf = EmptyBytes;
+            _valBuf = EmptyBytes;
+            _qBuf = EmptyBytes;
+            _fBuf = EmptyBytes;
         }
 
         private int EnsureCapacity(int additional)
@@ -678,7 +728,7 @@ namespace AfsdkWrapper.Bridge
             _source = source;
             _maxTags = maxTags;
             _maxEvents = maxEvents;
-            _accumulator = new BatchAccumulator();
+            _accumulator = new BatchAccumulator(ColumnExtractor.ComputeMaxRetainedEvents(maxEvents));
             _hasPending = false;
             _exhausted = false;
             _disposed = false;
@@ -737,6 +787,7 @@ namespace AfsdkWrapper.Bridge
             if (!_disposed)
             {
                 _disposed = true;
+                _accumulator.ReleaseBuffers();
                 _source.Dispose();
             }
         }
@@ -749,7 +800,22 @@ namespace AfsdkWrapper.Bridge
     public static class ColumnExtractor
     {
         internal const int ScratchChunkLength = 1024;
+        internal const int MaxRetainedBatchEvents = 262144;
         internal const int MaxEventsPerBuffer = int.MaxValue / sizeof(long);
+
+        internal static int ComputeMaxRetainedEvents(int maxEvents)
+        {
+            long desired = (long)maxEvents * 2L;
+            if (desired < ScratchChunkLength)
+            {
+                return ScratchChunkLength;
+            }
+            if (desired > MaxRetainedBatchEvents)
+            {
+                return MaxRetainedBatchEvents;
+            }
+            return (int)desired;
+        }
 
         private static readonly byte[] EmptyBytes = new byte[0];
 

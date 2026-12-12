@@ -15,7 +15,7 @@
 
 `v0.3.2`＋列指向 API（`PointColumns`）により Rust 側の組み立ては 10 万件あたり約 3 ms まで短縮されたが、本物環境では上記 O(N) の pythonnet 境界往復が律速になり得る。
 
-完全な脱 pythonnet（Rust からの直接 CLR ホスティング）は .NET Framework のバージョン解決・GAC・アパートメント管理など実機固有の保守コストが大きいため、**pythonnet はそのまま活かし、10 万件ループだけを極小の C# クラス（1 ファイル・外部依存なし）に逃がすハイブリッド方式**を採用する。
+完全な脱 pythonnet（Rust からの直接 CLR ホスティング）は .NET Framework のバージョン解決・GAC・アパートメント管理など実機固有の保守コストが大きいため、**pythonnet はそのまま活かし、10 万件ループと並列一括取得だけを極小の C# アセンブリ（2 ファイル・外部依存なし）に逃がすハイブリッド方式**を採用する。
 
 ```text
 AF SDK (.NET) ── C# 1パス JIT ループ（AfsdkWrapper.Bridge.dll）
@@ -68,8 +68,8 @@ C# ブリッジが返す 4 本の連続バイト配列は、Rust の `crates/afs
 
 - `ColumnExtractor.OpenBatchStream(IEnumerable<AFValues> stream, int maxTags, int maxEvents) -> BatchColumnReader`（`IDisposable`）: `IEnumerator<AFValues>` を遅延反復しながら作業配列を再利用し、`ReadNextBatch()` で `BatchColumnPackResult`（終端時は `null`）を返す。
 - `ColumnExtractor.OpenSummariesBatchStream(IEnumerable<IDictionary<AFSummaryTypes, AFValues>>, int maxTags, int maxEvents)` / `OpenSummaryBatchStream(IEnumerable<IDictionary<AFSummaryTypes, AFValue>>, int maxTags, int maxEvents)`: `PIPointList.Summaries` / `PIPointList.Summary` の結果を、1 タグにつき種別の数だけのエントリー（`EntryKeys` 付き。`Summary` は各エントリー 1 件）としてパックする。Python は `afsdk_wrapper.core.point_summary_columns_batch_from_buffers`（Rust）で `PointSummaryColumns` へ一括デコードする。
-- `maxTags` は 1 タグの結果（サマリーでは種別の数だけのエントリー、エラーは 1 件）を 1 件として数え、1 タグの結果を複数のバッチに分けない（上限を超える 1 タグの結果は単独のバッチにする）。
-- `BatchColumnPackResult.CopyTo(long offsetsPtr, long tsPtr, long valPtr, long qPtr, long fPtr)`: 5 本のバッファを `Marshal.Copy` で一括転送する。
+- `maxTags` は 1 タグの結果（サマリーでは種別の数だけのエントリー、エラーは 1 件）を 1 件として数え、1 タグの結果を複数のバッチに分けない（上限を超える 1 タグの結果は単独のバッチにし、フラッシュ後の作業バッファは保持上限を超えている場合は解放して LOH 肥大化の居残りを防ぐ）。
+- `BatchColumnPackResult.CopyTo(long offsetsPtr, long tsPtr, long valPtr, long qPtr, long fPtr)`: 必要なポインタをすべて非ゼロ検証してから 5 本のバッファを `Marshal.Copy` で一括転送する。
 
 ### 3.2 有界並列取得＋有界キューパイプライン（`ParallelBatchFetcher` / `ParallelBatchReader`）
 
@@ -77,9 +77,9 @@ Python GIL や pythonnet のスレッド制約を避けるため、並列バル�
 
 - **公開 API**: `ParallelBatchFetcher.OpenRecordedParallel` / `OpenInterpolatedParallel` / `OpenPlotParallel` / `OpenSummariesParallel`（時間窓ごと）、`OpenSummaryParallel` / `OpenRecordedByCountParallel` / `OpenInterpolatedByCountParallel`（時間窓 1 つ、タグのバケットごと）、`OpenInterpolatedAtTimesParallel`（時刻の列を `timesPerChunk` 件ずつの部分に分け、部分を時間窓として扱う）。いずれも `ParallelBatchReader : IDisposable` を返す。
 - **追加したメソッドがない旧版の DLL**: Python は各メソッドの有無を呼び出しごとに確かめ、ないメソッドだけ直列の経路へ透過的にフォールバックする（`EntryKeys` がない旧版の `BatchColumnPackResult` も同様に、サマリーでは CSR 一括パックを使わない）。
-- **タグバケット × 時間窓分割と並列度上限**: `maxConcurrency`（`1..=64` に制限、無制限並列を禁止）に応じて `PIPointList` のバケット分割と時間窓 `IList<AFTimeRange>` を割り当て、各ワーカーが独立した `PIPagingConfiguration`（`PageType`・`PageSize`・任意 `OperationTimeoutOverride`）を生成して呼び出す。
-- **時間窓順の厳密保持と有界バックプレッシャー**: 同時に走らせる時間窓数を `activeWindows` に制限し、窓ごとの有界 `BlockingCollection`（容量は `queueCapacity` に基づく）へ書き込む。消費者（`ReadNextBatch()`）は常に最古の時間窓から順に読み切るため、**デッドロックなし・ピークメモリ O(`queueCapacity` × `batchMaxEvents`) 一定・チェックポイント互換の厳密な時間窓順**を両立する。
-- **例外伝播と安全な中断**: バルク呼び出しで `OperationCanceledException` が発生した場合は `pagingConfig.Error`（`AggregateException` は平坦化し、単一内部例外は展開）を取り出して全ワーカーをキャンセルし、`ReadNextBatch()` から元の例外型を保持して再送出する。利用者が途中で `Dispose()` した場合も全ワーカーをキャンセル・待機して解放する。
+- **タグバケット × 時間窓分割と並列度上限**: `maxConcurrency`（`1..=64` に制限、無制限並列を禁止）に応じてタグ配列をバケット分割し、時間窓 `IList<AFTimeRange>` と組み合わせて割り当てる。`PIPointList` のスレッドセーフティを保つため、同一の `PIPointList` インスタンスを複数ワーカーで共有せず、各作業実行ごとに独立した `PIPointList` と `PIPagingConfiguration`（`PageType`・`PageSize`・任意 `OperationTimeoutOverride`〔1 tick 以上・`TimeSpan.MaxValue` 以下に検証〕）を生成して呼び出す。
+- **時間窓順の厳密保持と有界バックプレッシャー**: 同時に走らせる時間窓数を `activeWindows` に制限し、窓ごとの有界 `BlockingCollection`（容量は `queueCapacity` に基づく）へ書き込む。消費者（`ReadNextBatch()`）は常に最古の時間窓から順に読み切り、窓ごとの `CompleteAdding()` と `Dispose()` はロックで排他する。これにより、**デッドロック・解放競合なし・ピークメモリ O(`queueCapacity` × `batchMaxEvents`) 一定・チェックポイント互換の厳密な時間窓順**を両立する。
+- **例外伝播と安全な中断**: バルク呼び出しで `OperationCanceledException` が発生した場合は `pagingConfig.Error`（`AggregateException` は平坦化し、単一内部例外は展開）を取り出して全ワーカーをキャンセルし、`ReadNextBatch()` から元の例外型を保持して再送出する。ワーカーは各ページの `MoveNext()` 前後でキャンセルを確認し、利用者が途中で `Dispose()` した場合も全ワーカーをキャンセル・待機して解放する。
 
 ## 4. リファレンス実装（C#）
 
