@@ -101,7 +101,7 @@
 | 内挿値取得（指定時刻） | `PIPoint.InterpolatedValuesAtTimes(times, filterExpression, includeFilteredValues)` → `AFValues` | [InterpolatedValuesAtTimes](https://docs.aveva.com/bundle/af-sdk/page/html/M_OSIsoft_AF_PI_PIPoint_InterpolatedValuesAtTimes.htm) |
 | プロット値取得 | `PIPoint.PlotValues(timeRange, intervals)` → `AFValues` | [PlotValues](https://docs.aveva.com/bundle/af-sdk/page/html/M_OSIsoft_AF_PI_PIPoint_PlotValues.htm) |
 | 一括取得（単一値） | `PIPointList` の `CurrentValue()` / `RecordedValue(requestedTime, mode=AFRetrievalMode.Auto)` / `InterpolatedValue(requestedTime)` → `AFListResults<PIPoint, AFValue>`（`PIPointList` と同じ順で結果を返し、PI Point 単位のエラーは `Errors` と `Results` の Bad 値の両方に記録する） | [AFListResults](https://docs.aveva.com/bundle/af-sdk/page/html/T_OSIsoft_AF_AFListResults_2.htm) |
-| 一括取得（複数値） | `PIPointList` の `RecordedValues` / `RecordedValuesByCount` / `Summaries` / `InterpolatedValues` / `InterpolatedValuesByCount` / `InterpolatedValuesAtTimes` / `PlotValues`。引数は単一版に `pagingConfig: PIPagingConfiguration` を加えたもので、戻り値は PI Point ごとの結果の `IEnumerable` | [PIPointList](https://docs.aveva.com/bundle/af-sdk/page/html/T_OSIsoft_AF_PI_PIPointList.htm) |
+| 一括取得（複数値） | `PIPointList` の `RecordedValues` / `RecordedValuesByCount` / `Summary` / `Summaries` / `InterpolatedValues` / `InterpolatedValuesByCount` / `InterpolatedValuesAtTimes` / `PlotValues`。引数は単一版に `pagingConfig: PIPagingConfiguration` を加えたもので、戻り値は PI Point ごとの結果の `IEnumerable`（`Summary` は `IEnumerable<IDictionary<AFSummaryTypes, AFValue>>`、`Summaries` は `IEnumerable<IDictionary<AFSummaryTypes, AFValues>>`） | [PIPointList](https://docs.aveva.com/bundle/af-sdk/page/html/T_OSIsoft_AF_PI_PIPointList.htm)、[PIPointList.Summary](https://docs.aveva.com/bundle/af-sdk/page/html/M_OSIsoft_AF_PI_PIPointList_Summary.htm) |
 
 ### 列挙型（リファレンス記載の値）
 
@@ -131,10 +131,10 @@
 - **サマリーの区間**: 正の間隔は早い方の端から、負の間隔は遅い方の端から刻み、範囲に収まらない端数の区間は返さない。返す順序は `timeRange` の向きに従う（Summaries のリファレンスの表: `Y`〜`T` を `5h` 間隔なら `Y`〜`Y+5h`, …, `Y+15h`〜`Y+20h`）。`h` 以下は UTC で等間隔、`d` 以上は現地時刻の暦
 - **一括取得**:
   - 単一値（`CurrentValue` / `RecordedValue` / `InterpolatedValue`）は `AFListResults<PIPoint, AFValue>` を返し、`Results` の順序は `PIPointList` と一致する。PI Point 単位のエラー（`PIException`）は `HasErrors=True` として `Errors` に記録し、`Results` の対応位置にもエラーを包んだ Bad 値の `AFValue` を入れる（Data Call Error Handling の「PIPointList」の規則）
-  - 複数値（`RecordedValues` / `RecordedValuesByCount` / `InterpolatedValues` / `InterpolatedValuesByCount` / `InterpolatedValuesAtTimes` / `PlotValues` / `Summaries`）は結果の順序が `PIPointList` と一致する保証がなく、重複した PI Point は1回分しか返さない。各結果の `PIPoint` プロパティで対応づける。`pagingConfig` が `None` の場合は `ArgumentNullException`
+  - 複数値（`RecordedValues` / `RecordedValuesByCount` / `InterpolatedValues` / `InterpolatedValuesByCount` / `InterpolatedValuesAtTimes` / `PlotValues` / `Summary` / `Summaries`）は結果の順序が `PIPointList` と一致する保証がなく、重複した PI Point は1回分しか返さない。各結果の `PIPoint` プロパティで対応づける。`pagingConfig` が `None` の場合は `ArgumentNullException`
   - 複数値の結果の順序は、`PIPointList` で最初に現れた順とする（リファレンスの Remarks の例では PI Data Archive ごとにまとめた順で、その中はリストで最初に現れた順。複数 PI Server にまたがる一括取得は当面の非対応のため `FakeNotSupportedError`）
   - 引数の不正（間隔が 0、`times` が単調でない、`count <= 0`、`numberOfValues <= 0`、`intervals <= 0` など）は呼び出し全体の例外にする。PI Point 単位のエラー（`PIException`）だけを、その PI Point の結果として Bad 値に包む（Data Call Error Handling の「Invalid request: Affects the entire method call」）
-  - 包み方は Data Call Error Handling の規則に従う: 単一値はエラーの `AFValue`、複数値はエラーの値 1 件だけの `AFValues`、`Summaries` は要求した各サマリー種別にエラーの値 1 件だけの `AFValues`
+  - 包み方は Data Call Error Handling の規則に従う: 単一値はエラーの `AFValue`、複数値はエラーの値 1 件だけの `AFValues`、`Summary` は要求した各サマリー種別にエラーの `AFValue`、`Summaries` は要求した各サマリー種別にエラーの値 1 件だけの `AFValues`
   - 複数値の一括取得が返す `IEnumerable` は遅延評価で **1 回限りしか反復できない**（[List / Bulk Data Methods Overview](https://docs.aveva.com/bundle/af-sdk/page/html/bulk-data-methods-overview.htm)）。引数の不正は呼び出し時に即座に送出し、各 PI Point のデータ取得は反復時に 1 件ずつ行う。2 回目の反復を試みると `InvalidOperationException` を送出する
   - `PIPagingConfiguration` はリファレンスの 3 つのコンストラクターとプロパティ（`PageType`・`PageSize`・`MaximumRetries`〔既定 5、非負整数〕・`OperationTimeoutOverride`・`KeepAliveTimeout`・`BulkPayloadPercentThreshold`・読み取り専用の `Error`）を再現する（[PIPagingConfiguration](https://docs.aveva.com/bundle/af-sdk/page/html/T_OSIsoft_AF_PI_PIPagingConfiguration.htm)）。ページング設定自体は性能のための指定であり、疑似では返すデータの順序・内容には影響しない。バルク操作全体が失敗した場合（`bulk_error` 設定時）は `Error` に真の例外を格納し、`OperationCanceledException` を送出する
 
@@ -147,7 +147,7 @@
 
 ## 大規模データ取得向けの拡張
 
-大規模データ取得機能（[docs/large-data-retrieval-design.md](../../docs/large-data-retrieval-design.md)）の仕様テストに向けた疑似 AF SDK 側の拡張（`PIPagingConfiguration` の全コンストラクター・プロパティ・`OperationCanceledException` と `Error`、`ArcMaxCollect` 上限模擬、一括取得の遅延評価 1 回限りイテレーター、`PIPoint.PlotValues` / `PIPointList.PlotValues`）はすべて実装済み。
+大規模データ取得機能（[docs/large-data-retrieval-design.md](../../docs/large-data-retrieval-design.md)）の仕様テストに向けた疑似 AF SDK 側の拡張（`PIPagingConfiguration` の全コンストラクター・プロパティ・`OperationCanceledException` と `Error`、`ArcMaxCollect` 上限模擬、一括取得の遅延評価 1 回限りイテレーター、`PIPoint.PlotValues` / `PIPointList.PlotValues`、Step 5 向けの期間全体のサマリーの一括取得 `PIPointList.Summary`）はすべて実装済み。
 
 ## 時刻文字列（AFTime / AFTimeRange / AFTimeSpan）
 

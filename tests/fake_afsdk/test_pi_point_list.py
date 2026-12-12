@@ -10,7 +10,7 @@ from afsdk_fake.exceptions import (
 )
 from afsdk_fake.server import FakeEvent, FakePoint, register_server
 from OSIsoft.AF import AFListResults
-from OSIsoft.AF.Asset import AFValues, AFValueStatus
+from OSIsoft.AF.Asset import AFValue, AFValues, AFValueStatus
 from OSIsoft.AF.Data import (
     AFBoundaryType,
     AFCalculationBasis,
@@ -446,6 +446,13 @@ class TestBulkLazyAndErrors:
                 AFTimestampCalculation.Auto,
                 make_paging(),
             ),
+            plist.Summary(
+                RANGE,
+                AFSummaryTypes.Average,
+                AFCalculationBasis.TimeWeighted,
+                AFTimestampCalculation.Auto,
+                make_paging(),
+            ),
             PIPointList().RecordedValues(RANGE, AFBoundaryType.Inside, None, False, make_paging()),
         ]
         for stream in streams:
@@ -612,6 +619,113 @@ class TestBulkSummaries:
                 AFTimestampCalculation.Auto,
                 make_paging(),
             )
+
+
+class TestBulkSummary:
+    TYPES = AFSummaryTypes.Average | AFSummaryTypes.Count
+
+    def summary(self, point_list: PIPointList) -> list[Dictionary[AFSummaryTypes, AFValue]]:
+        return list(
+            point_list.Summary(
+                RANGE,
+                self.TYPES,
+                AFCalculationBasis.TimeWeighted,
+                AFTimestampCalculation.Auto,
+                make_paging(),
+            )
+        )
+
+    def test_summary_matches_single_point_call_without_duplicates(self) -> None:
+        results = self.summary(points("A", "B", "A"))
+        assert len(results) == 2
+        first = results[0]
+        assert list(first.Keys) == [AFSummaryTypes.Average, AFSummaryTypes.Count]
+        average = first[AFSummaryTypes.Average]
+        assert average.PIPoint is not None and average.PIPoint.Name == "A"
+        (a,) = points("A")
+        expected = a.Summary(
+            RANGE, self.TYPES, AFCalculationBasis.TimeWeighted, AFTimestampCalculation.Auto
+        )
+        for summary_type in (AFSummaryTypes.Average, AFSummaryTypes.Count):
+            assert first[summary_type].Value == expected[summary_type].Value
+            assert first[summary_type].Timestamp == expected[summary_type].Timestamp
+        assert results[1][AFSummaryTypes.Average].Value == 10.0
+
+    def test_point_error_is_wrapped_for_each_summary_type(self) -> None:
+        broken, a = self.summary(points("Broken", "A"))
+        assert list(broken.Keys) == [AFSummaryTypes.Average, AFSummaryTypes.Count]
+        for value in broken.Values:
+            assert isinstance(value.Value, PIException)
+            assert str(value.Value) == "point is not available"
+            assert value.Status == AFValueStatus.Bad
+            assert value.PIPoint is not None and value.PIPoint.Name == "Broken"
+        assert a[AFSummaryTypes.Count].IsGood
+
+    def test_invalid_arguments_raise_eagerly(self) -> None:
+        with pytest.raises(ArgumentOutOfRangeException):
+            points("Broken").Summary(
+                RANGE,
+                getattr(AFSummaryTypes, "None"),
+                AFCalculationBasis.TimeWeighted,
+                AFTimestampCalculation.Auto,
+                make_paging(),
+            )
+        with pytest.raises(ArgumentNullException):
+            points("A").Summary(
+                RANGE,
+                self.TYPES,
+                AFCalculationBasis.TimeWeighted,
+                AFTimestampCalculation.Auto,
+                None,
+            )
+
+    def test_lazy_evaluation_and_bulk_error(self) -> None:
+        reads: list[str] = []
+        register_server(
+            "LazySummary",
+            (
+                FakePoint("A", events=(FakeEvent(t(1), 1.0),)),
+                FakePoint("B", events=(FakeEvent(t(1), 2.0),)),
+            ),
+            on_point_read=reads.append,
+        )
+        stream = points("A", "B", server="LazySummary").Summary(
+            RANGE,
+            self.TYPES,
+            AFCalculationBasis.TimeWeighted,
+            AFTimestampCalculation.Auto,
+            make_paging(),
+        )
+        assert reads == []
+        iterator = iter(stream)
+        next(iterator)
+        assert reads[-1:] == ["A"]
+        register_server("FailingSummary", (FakePoint("A"),), bulk_error="server is down")
+        paging = make_paging()
+        failing = points("A", server="FailingSummary").Summary(
+            RANGE,
+            self.TYPES,
+            AFCalculationBasis.TimeWeighted,
+            AFTimestampCalculation.Auto,
+            paging,
+        )
+        with pytest.raises(OperationCanceledException):
+            list(failing)
+        assert isinstance(paging.Error, PIException)
+
+    def test_empty_list(self) -> None:
+        assert (
+            list(
+                PIPointList().Summary(
+                    RANGE,
+                    self.TYPES,
+                    AFCalculationBasis.TimeWeighted,
+                    AFTimestampCalculation.Auto,
+                    make_paging(),
+                )
+            )
+            == []
+        )
 
 
 class TestBulkSingleValues:
