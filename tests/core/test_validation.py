@@ -5,6 +5,7 @@ from fixture_data import load_fixture
 
 from afsdk_wrapper.core import (
     InvalidArgumentError,
+    check_monotonic_times,
     check_positive,
     parse_asset_path,
     parse_attribute_path,
@@ -53,3 +54,27 @@ def test_check_positive_matches_fixture(case: dict) -> None:
     else:
         with pytest.raises(InvalidArgumentError, match=case["expected"]["message"]):
             check_positive(name, value)
+
+
+def _seconds(raw: float | str) -> float:
+    return float(raw)  # "nan" / "inf" の文字列も float に変換できる
+
+
+@pytest.mark.parametrize(
+    "case",
+    FIXTURE["monotonic_times_cases"],
+    ids=[str(case["name"]) for case in FIXTURE["monotonic_times_cases"]],
+)
+def test_check_monotonic_times_matches_fixture(case: dict) -> None:
+    seconds = [_seconds(raw) for raw in case["input"]["utc_seconds"]]
+    if case["expected"]["valid"]:
+        check_monotonic_times(seconds)
+    else:
+        with pytest.raises(InvalidArgumentError, match=case["expected"]["message"]):
+            check_monotonic_times(seconds)
+
+
+def test_check_monotonic_times_accepts_tuple_and_negative_zero() -> None:
+    check_monotonic_times((0.0, -0.0, 1.0))
+    with pytest.raises(TypeError):
+        check_monotonic_times(["a"])  # type: ignore[list-item]

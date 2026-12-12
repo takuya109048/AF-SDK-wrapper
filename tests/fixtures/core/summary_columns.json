@@ -1,0 +1,443 @@
+{
+  "cases": [
+    {
+      "name": "種別ごとの列を AF SDK の結果の順に組み立てる",
+      "input": {
+        "point_name": "Plant.Flow",
+        "summary_types": [
+          128,
+          2
+        ],
+        "columns": [
+          {
+            "timestamps_us": [
+              0,
+              3600000000
+            ],
+            "values": [
+              10.0,
+              12.0
+            ]
+          },
+          {
+            "timestamps_us": [
+              0,
+              3600000000
+            ],
+            "values": [
+              1.5,
+              2.5
+            ]
+          }
+        ]
+      },
+      "expected": {
+        "summary_types": [
+          "count",
+          "average"
+        ]
+      }
+    },
+    {
+      "name": "空の結果（種別なし）",
+      "input": {
+        "point_name": "Plant.Flow",
+        "summary_types": [],
+        "columns": []
+      },
+      "expected": {
+        "summary_types": []
+      }
+    }
+  ],
+  "error_cases": [
+    {
+      "name": "長さの違い",
+      "input": {
+        "point_name": "A",
+        "summary_types": [
+          2
+        ],
+        "columns": []
+      }
+    },
+    {
+      "name": "対応しないキー（2 つのフラグの合成）",
+      "input": {
+        "point_name": "A",
+        "summary_types": [
+          3
+        ],
+        "columns": [
+          {
+            "timestamps_us": [],
+            "values": []
+          }
+        ]
+      }
+    },
+    {
+      "name": "TotalWithUOM",
+      "input": {
+        "point_name": "A",
+        "summary_types": [
+          16384
+        ],
+        "columns": [
+          {
+            "timestamps_us": [],
+            "values": []
+          }
+        ]
+      }
+    },
+    {
+      "name": "重複したキー",
+      "input": {
+        "point_name": "A",
+        "summary_types": [
+          2,
+          2
+        ],
+        "columns": [
+          {
+            "timestamps_us": [],
+            "values": []
+          },
+          {
+            "timestamps_us": [],
+            "values": []
+          }
+        ]
+      }
+    },
+    {
+      "name": "列の PI Point 名の違い",
+      "input": {
+        "point_name": "A",
+        "summary_types": [
+          2
+        ],
+        "columns": [
+          {
+            "point_name": "B",
+            "timestamps_us": [],
+            "values": []
+          }
+        ]
+      }
+    }
+  ],
+  "concat_cases": [
+    {
+      "name": "種別ごとに窓の順で結合する（2 番目のチャンクは種別の順が異なる）",
+      "input": {
+        "chunks": [
+          {
+            "point_name": "A",
+            "summary_types": [
+              2,
+              128
+            ],
+            "columns": [
+              {
+                "timestamps_us": [
+                  0,
+                  10
+                ],
+                "values": [
+                  1.0,
+                  2.0
+                ]
+              },
+              {
+                "timestamps_us": [
+                  0,
+                  10
+                ],
+                "values": [
+                  5.0,
+                  6.0
+                ]
+              }
+            ]
+          },
+          {
+            "point_name": "A",
+            "summary_types": [
+              128,
+              2
+            ],
+            "columns": [
+              {
+                "timestamps_us": [
+                  20
+                ],
+                "values": [
+                  7.0
+                ]
+              },
+              {
+                "timestamps_us": [
+                  20
+                ],
+                "values": [
+                  3.0
+                ]
+              }
+            ]
+          },
+          {
+            "point_name": "A",
+            "summary_types": [
+              2,
+              128
+            ],
+            "columns": [
+              {
+                "timestamps_us": [],
+                "values": []
+              },
+              {
+                "timestamps_us": [],
+                "values": []
+              }
+            ]
+          }
+        ]
+      },
+      "expected": {
+        "point_name": "A",
+        "summary_types": [
+          "average",
+          "count"
+        ],
+        "columns": [
+          {
+            "timestamps_us": [
+              0,
+              10,
+              20
+            ],
+            "values": [
+              1.0,
+              2.0,
+              3.0
+            ]
+          },
+          {
+            "timestamps_us": [
+              0,
+              10,
+              20
+            ],
+            "values": [
+              5.0,
+              6.0,
+              7.0
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "同じ時刻のサマリーは重複除去しない（隣り合う区間の Minimum / Maximum）",
+      "input": {
+        "chunks": [
+          {
+            "point_name": "A",
+            "summary_types": [
+              8
+            ],
+            "columns": [
+              {
+                "timestamps_us": [
+                  5,
+                  10
+                ],
+                "values": [
+                  4.0,
+                  9.0
+                ]
+              }
+            ]
+          },
+          {
+            "point_name": "A",
+            "summary_types": [
+              8
+            ],
+            "columns": [
+              {
+                "timestamps_us": [
+                  10,
+                  15
+                ],
+                "values": [
+                  9.0,
+                  3.0
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "expected": {
+        "point_name": "A",
+        "summary_types": [
+          "maximum"
+        ],
+        "columns": [
+          {
+            "timestamps_us": [
+              5,
+              10,
+              10,
+              15
+            ],
+            "values": [
+              4.0,
+              9.0,
+              9.0,
+              3.0
+            ]
+          }
+        ]
+      }
+    }
+  ],
+  "concat_error_cases": [
+    {
+      "name": "空",
+      "input": {
+        "chunks": []
+      }
+    },
+    {
+      "name": "PI Point 名の違い",
+      "input": {
+        "chunks": [
+          {
+            "point_name": "A",
+            "summary_types": [
+              2
+            ],
+            "columns": [
+              {
+                "timestamps_us": [
+                  0
+                ],
+                "values": [
+                  1.0
+                ]
+              }
+            ]
+          },
+          {
+            "point_name": "B",
+            "summary_types": [
+              2
+            ],
+            "columns": [
+              {
+                "timestamps_us": [
+                  1
+                ],
+                "values": [
+                  1.0
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "種別の違い",
+      "input": {
+        "chunks": [
+          {
+            "point_name": "A",
+            "summary_types": [
+              2
+            ],
+            "columns": [
+              {
+                "timestamps_us": [
+                  0
+                ],
+                "values": [
+                  1.0
+                ]
+              }
+            ]
+          },
+          {
+            "point_name": "A",
+            "summary_types": [
+              128
+            ],
+            "columns": [
+              {
+                "timestamps_us": [
+                  1
+                ],
+                "values": [
+                  1.0
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "種別の数の違い",
+      "input": {
+        "chunks": [
+          {
+            "point_name": "A",
+            "summary_types": [
+              2,
+              128
+            ],
+            "columns": [
+              {
+                "timestamps_us": [
+                  0
+                ],
+                "values": [
+                  1.0
+                ]
+              },
+              {
+                "timestamps_us": [
+                  0
+                ],
+                "values": [
+                  1.0
+                ]
+              }
+            ]
+          },
+          {
+            "point_name": "A",
+            "summary_types": [
+              2
+            ],
+            "columns": [
+              {
+                "timestamps_us": [
+                  1
+                ],
+                "values": [
+                  1.0
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}

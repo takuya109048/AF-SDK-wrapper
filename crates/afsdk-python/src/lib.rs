@@ -83,6 +83,10 @@ fn extract_result_name<'a, 'py>(
         Ok(ExtractedName::PyStr(
             value.get().point_name_py().bind(py).clone(),
         ))
+    } else if let Ok(summary_cols) = item.cast_exact::<columns::PointSummaryColumns>() {
+        Ok(ExtractedName::PyStr(
+            summary_cols.get().point_name_py().bind(py).clone(),
+        ))
     } else if let Ok(summaries) = item.cast_exact::<values::PointSummaries>() {
         Ok(ExtractedName::PyStr(
             summaries.get().point_name_py().bind(py).clone(),

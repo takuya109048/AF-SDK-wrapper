@@ -134,6 +134,40 @@ pub fn plan_time_windows(
     Ok(windows)
 }
 
+/// [`plan_time_windows`] と同じ分割を行い、最後の窓の幅が `min_last_us` 未満なら直前の窓に結合する。
+///
+/// 結合後も最後の窓が `min_last_us` 未満で窓が 2 つ以上ある間は結合を繰り返す。
+/// サマリーのイベント重み付けで各窓に 2 区間以上を含めるために使う。
+///
+/// # Errors
+///
+/// - [`plan_time_windows`] と同じ条件
+/// - `min_last_us <= 0` の場合
+pub fn plan_time_windows_with_min_last(
+    start: UtcTimestamp,
+    end: UtcTimestamp,
+    window_us: i64,
+    min_last_us: i64,
+) -> Result<Vec<(UtcTimestamp, UtcTimestamp)>, CoreError> {
+    if min_last_us <= 0 {
+        return Err(CoreError::InvalidArgument(
+            "min_last_window must be positive".to_owned(),
+        ));
+    }
+    let mut windows = plan_time_windows(start, end, window_us)?;
+    let min_last = u64::try_from(min_last_us).expect("min_last_us is positive");
+    while windows.len() >= 2 {
+        let (last_start, last_end) = windows[windows.len() - 1];
+        if last_start.as_micros().abs_diff(last_end.as_micros()) >= min_last {
+            break;
+        }
+        windows.pop();
+        let previous = windows.len() - 1;
+        windows[previous].1 = last_end;
+    }
+    Ok(windows)
+}
+
 /// 1 チャンクのタイムスタンプ列に対して境界重複スキップ件数・次境界・継続判定を計算する。
 ///
 /// - `previous` が `Some(prev)` の場合、前回境界より過去（`descending=true` なら未来）の要素と、
@@ -267,6 +301,39 @@ mod tests {
             ])
         );
         assert_eq!(plan_time_windows(start, start, 4), Ok(vec![(start, start)]));
+    }
+
+    #[test]
+    fn merges_short_last_windows() {
+        let start = UtcTimestamp::from_micros(0);
+        let end = UtcTimestamp::from_micros(10);
+        // 窓 4: [0,4] [4,8] [8,10]。最後の幅 2 < 3 なので直前に結合する
+        assert_eq!(
+            plan_time_windows_with_min_last(start, end, 4, 3),
+            Ok(vec![
+                (UtcTimestamp::from_micros(0), UtcTimestamp::from_micros(4)),
+                (UtcTimestamp::from_micros(4), UtcTimestamp::from_micros(10)),
+            ])
+        );
+        // 降順でも同じ
+        assert_eq!(
+            plan_time_windows_with_min_last(end, start, 4, 3),
+            Ok(vec![
+                (UtcTimestamp::from_micros(10), UtcTimestamp::from_micros(6)),
+                (UtcTimestamp::from_micros(6), UtcTimestamp::from_micros(0)),
+            ])
+        );
+        // 最後の窓が十分な幅なら変えない
+        assert_eq!(
+            plan_time_windows_with_min_last(start, end, 4, 2),
+            plan_time_windows(start, end, 4)
+        );
+        // 窓幅より大きい最小幅は 1 窓になるまで結合を繰り返す
+        assert_eq!(
+            plan_time_windows_with_min_last(start, end, 4, 100),
+            Ok(vec![(start, end)])
+        );
+        assert!(plan_time_windows_with_min_last(start, end, 4, 0).is_err());
     }
 
     #[test]

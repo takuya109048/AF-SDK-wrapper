@@ -84,6 +84,72 @@
         [-4000000, 2000000],
         [2000000, 5000000]
       ]
+    },
+    {
+      "name": "min_last_merges_short_tail",
+      "input": {
+        "start_us": 0,
+        "end_us": 10,
+        "window_us": 4,
+        "min_last_us": 3
+      },
+      "expected": [
+        [0, 4],
+        [4, 10]
+      ]
+    },
+    {
+      "name": "min_last_descending_merges_short_tail",
+      "input": {
+        "start_us": 10,
+        "end_us": 0,
+        "window_us": 4,
+        "min_last_us": 3
+      },
+      "expected": [
+        [10, 6],
+        [6, 0]
+      ]
+    },
+    {
+      "name": "min_last_keeps_long_enough_tail",
+      "input": {
+        "start_us": 0,
+        "end_us": 10,
+        "window_us": 4,
+        "min_last_us": 2
+      },
+      "expected": [
+        [0, 4],
+        [4, 8],
+        [8, 10]
+      ]
+    },
+    {
+      "name": "min_last_exact_multiple_unchanged",
+      "input": {
+        "start_us": 0,
+        "end_us": 12,
+        "window_us": 4,
+        "min_last_us": 4
+      },
+      "expected": [
+        [0, 4],
+        [4, 8],
+        [8, 12]
+      ]
+    },
+    {
+      "name": "min_last_repeats_until_single_window",
+      "input": {
+        "start_us": 0,
+        "end_us": 10,
+        "window_us": 4,
+        "min_last_us": 100
+      },
+      "expected": [
+        [0, 10]
+      ]
     }
   ],
   "window_error_cases": [
@@ -109,6 +175,24 @@
         "start_us": 0,
         "end_us": 1000001,
         "window_us": 1
+      }
+    },
+    {
+      "name": "min_last_zero",
+      "input": {
+        "start_us": 0,
+        "end_us": 10,
+        "window_us": 4,
+        "min_last_us": 0
+      }
+    },
+    {
+      "name": "min_last_negative",
+      "input": {
+        "start_us": 0,
+        "end_us": 10,
+        "window_us": 4,
+        "min_last_us": -1
       }
     }
   ],

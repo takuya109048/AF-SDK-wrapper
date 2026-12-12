@@ -6,6 +6,7 @@
 from afsdk_wrapper._rust import (
     advance_chunk_cursor,
     concat_point_columns,
+    concat_point_summary_columns,
     plan_time_windows,
     slice_point_columns,
 )
@@ -13,6 +14,7 @@ from afsdk_wrapper._rust import (
 __all__ = [
     "advance_chunk_cursor",
     "concat_point_columns",
+    "concat_point_summary_columns",
     "plan_time_windows",
     "slice_point_columns",
 ]

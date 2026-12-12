@@ -156,21 +156,39 @@ fn make_pair<'py>(
 }
 
 /// 時間範囲 `[start, end]` を幅 `window` の連続した UTC の部分時間範囲に分割する。
+///
+/// `min_last_window` を指定すると、最後の窓の幅がそれ未満の間は直前の窓に結合する
+/// （`afsdk_core::plan_time_windows_with_min_last`）。結合は末尾の窓だけに影響するため、
+/// 先頭から `count - 1` 個の窓は結合しない場合と同じになる。
 #[pyfunction]
+#[pyo3(signature = (start, end, window, *, min_last_window=None))]
 pub fn plan_time_windows<'py>(
     py: Python<'py>,
     start: &Bound<'py, PyAny>,
     end: &Bound<'py, PyAny>,
     window: &Bound<'py, PyAny>,
+    min_last_window: Option<&Bound<'py, PyAny>>,
 ) -> PyResult<Bound<'py, PyAny>> {
     let (start_dt, start_us) = aware_utc_datetime_and_micros(start)?;
     let (end_dt, end_us) = aware_utc_datetime_and_micros(end)?;
     let (step_td, window_us) = exact_timedelta_and_micros(window)?;
-    let count = afsdk_core::plan_time_window_count(
-        UtcTimestamp::from_micros(start_us),
-        UtcTimestamp::from_micros(end_us),
-        window_us,
-    )
+    let count = match min_last_window {
+        None => afsdk_core::plan_time_window_count(
+            UtcTimestamp::from_micros(start_us),
+            UtcTimestamp::from_micros(end_us),
+            window_us,
+        ),
+        Some(min_last) => {
+            let (_, min_last_us) = exact_timedelta_and_micros(min_last)?;
+            afsdk_core::plan_time_windows_with_min_last(
+                UtcTimestamp::from_micros(start_us),
+                UtcTimestamp::from_micros(end_us),
+                window_us,
+                min_last_us,
+            )
+            .map(|windows| windows.len())
+        }
+    }
     .map_err(|err| core_error(py, err))?;
 
     let py_count = ffi::Py_ssize_t::try_from(count)

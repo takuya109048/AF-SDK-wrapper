@@ -36,6 +36,17 @@ def _boundary(raw: list[int] | None) -> CursorBoundary | None:
     return None if raw is None else CursorBoundary(raw[0], raw[1])
 
 
+def _plan_windows(inp: dict) -> tuple[tuple[datetime, datetime], ...]:
+    """`min_last_us` があれば `min_last_window` を渡して窓を計画する。"""
+    min_last = inp.get("min_last_us")
+    return plan_time_windows(
+        _dt(inp["start_us"]),
+        _dt(inp["end_us"]),
+        timedelta(microseconds=inp["window_us"]),
+        min_last_window=None if min_last is None else timedelta(microseconds=min_last),
+    )
+
+
 class TestPlanTimeWindows:
     @pytest.mark.parametrize(
         "case",
@@ -43,12 +54,7 @@ class TestPlanTimeWindows:
         ids=[str(case["name"]) for case in FIXTURE["window_cases"]],
     )
     def test_matches_shared_fixture(self, case: dict) -> None:
-        inp = case["input"]
-        windows = plan_time_windows(
-            _dt(inp["start_us"]),
-            _dt(inp["end_us"]),
-            timedelta(microseconds=inp["window_us"]),
-        )
+        windows = _plan_windows(case["input"])
         expected = tuple((_dt(a), _dt(b)) for a, b in case["expected"])
         assert windows == expected
         # 隣接窓の境界 datetime オブジェクトが共有される
@@ -61,12 +67,16 @@ class TestPlanTimeWindows:
         ids=[str(case["name"]) for case in FIXTURE["window_error_cases"]],
     )
     def test_errors_match_shared_fixture(self, case: dict) -> None:
-        inp = case["input"]
         with pytest.raises(InvalidArgumentError):
+            _plan_windows(case["input"])
+
+    def test_min_last_window_must_be_timedelta(self) -> None:
+        with pytest.raises(TypeError):
             plan_time_windows(
-                _dt(inp["start_us"]),
-                _dt(inp["end_us"]),
-                timedelta(microseconds=inp["window_us"]),
+                _dt(0),
+                _dt(10),
+                timedelta(microseconds=5),
+                min_last_window=5,  # type: ignore[arg-type]
             )
 
     def test_non_utc_offset_is_normalized_to_utc(self) -> None:

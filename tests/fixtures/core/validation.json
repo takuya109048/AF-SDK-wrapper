@@ -184,5 +184,52 @@
         "message": "count must be positive"
       }
     }
+  ],
+  "monotonic_times_cases": [
+    {
+      "name": "空",
+      "input": {"utc_seconds": []},
+      "expected": {"valid": true}
+    },
+    {
+      "name": "1 件",
+      "input": {"utc_seconds": [1.5]},
+      "expected": {"valid": true}
+    },
+    {
+      "name": "昇順（同じ時刻の連続を含む）",
+      "input": {"utc_seconds": [1.0, 1.0, 2.0, 3.5, 3.5]},
+      "expected": {"valid": true}
+    },
+    {
+      "name": "降順（同じ時刻の連続を含む）",
+      "input": {"utc_seconds": [3.0, 3.0, 2.0, 0.0]},
+      "expected": {"valid": true}
+    },
+    {
+      "name": "すべて同じ時刻",
+      "input": {"utc_seconds": [2.0, 2.0, 2.0]},
+      "expected": {"valid": true}
+    },
+    {
+      "name": "昇順の後に減少",
+      "input": {"utc_seconds": [1.0, 3.0, 2.0]},
+      "expected": {"valid": false, "message": "times must be monotonic"}
+    },
+    {
+      "name": "同じ時刻の後に向きが変わる",
+      "input": {"utc_seconds": [2.0, 2.0, 1.0, 1.5]},
+      "expected": {"valid": false, "message": "times must be monotonic"}
+    },
+    {
+      "name": "NaN",
+      "input": {"utc_seconds": [1.0, "nan"]},
+      "expected": {"valid": false, "message": "times must be finite"}
+    },
+    {
+      "name": "無限大",
+      "input": {"utc_seconds": ["inf"]},
+      "expected": {"valid": false, "message": "times must be finite"}
+    }
   ]
 }

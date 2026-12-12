@@ -1,0 +1,149 @@
+"""サマリーの列指向データ型 PointSummaryColumns と組み立て・結合の仕様テスト。
+
+入出力は tests/fixtures/core/summary_columns.json（Rust と共通）で定める。
+"""
+
+from __future__ import annotations
+
+import array
+
+import pytest
+from fixture_data import load_fixture
+
+from afsdk_wrapper.core import (
+    COLUMN_FLAG_NUMERIC,
+    COLUMN_QUALITY_GOOD,
+    InvalidArgumentError,
+    PointColumns,
+    PointError,
+    PointErrorKind,
+    PointSummaryColumns,
+    SummaryType,
+    concat_point_summary_columns,
+    order_results,
+    point_columns_from_buffers,
+    point_summary_columns_from_parts,
+)
+
+FIXTURE = load_fixture("summary_columns")
+
+
+def _column(default_name: str, raw: dict) -> PointColumns:
+    """すべて Good・数値の列を作る（フィクスチャの `timestamps_us` / `values`）。"""
+    count = len(raw["timestamps_us"])
+    return point_columns_from_buffers(
+        raw.get("point_name", default_name),
+        array.array("q", raw["timestamps_us"]),
+        array.array("d", raw["values"]),
+        array.array("B", [COLUMN_QUALITY_GOOD] * count),
+        array.array("B", [COLUMN_FLAG_NUMERIC] * count),
+    )
+
+
+def _chunk(raw: dict) -> PointSummaryColumns:
+    name = raw["point_name"]
+    return point_summary_columns_from_parts(
+        name, raw["summary_types"], [_column(name, column) for column in raw["columns"]]
+    )
+
+
+def _snapshot(columns: PointColumns) -> tuple[list[int], list[float]]:
+    return columns.timestamps_us.tolist(), columns.values.tolist()
+
+
+@pytest.mark.parametrize(
+    "case", FIXTURE["cases"], ids=[str(case["name"]) for case in FIXTURE["cases"]]
+)
+def test_from_parts_matches_fixture(case: dict) -> None:
+    inp = case["input"]
+    result = _chunk(inp)
+    assert isinstance(result, PointSummaryColumns)
+    assert result.point_name == inp["point_name"]
+    assert [member.value for member in result.summaries] == case["expected"]["summary_types"]
+    for column, raw in zip(result.summaries.values(), inp["columns"], strict=True):
+        assert _snapshot(column) == (raw["timestamps_us"], raw["values"])
+
+
+@pytest.mark.parametrize(
+    "case",
+    FIXTURE["error_cases"],
+    ids=[str(case["name"]) for case in FIXTURE["error_cases"]],
+)
+def test_from_parts_errors_match_fixture(case: dict) -> None:
+    with pytest.raises(InvalidArgumentError):
+        _chunk(case["input"])
+
+
+@pytest.mark.parametrize(
+    "case",
+    FIXTURE["concat_cases"],
+    ids=[str(case["name"]) for case in FIXTURE["concat_cases"]],
+)
+def test_concat_matches_fixture(case: dict) -> None:
+    chunks = [_chunk(raw) for raw in case["input"]["chunks"]]
+    result = concat_point_summary_columns(chunks)
+    expected = case["expected"]
+    assert result.point_name == expected["point_name"]
+    assert [member.value for member in result.summaries] == expected["summary_types"]
+    for column, raw in zip(result.summaries.values(), expected["columns"], strict=True):
+        assert column.point_name == expected["point_name"]
+        assert _snapshot(column) == (raw["timestamps_us"], raw["values"])
+
+
+@pytest.mark.parametrize(
+    "case",
+    FIXTURE["concat_error_cases"],
+    ids=[str(case["name"]) for case in FIXTURE["concat_error_cases"]],
+)
+def test_concat_errors_match_fixture(case: dict) -> None:
+    chunks = [_chunk(raw) for raw in case["input"]["chunks"]]
+    with pytest.raises(InvalidArgumentError):
+        concat_point_summary_columns(chunks)
+
+
+class TestPointSummaryColumns:
+    def test_constructor_copies_mapping_and_supports_match(self) -> None:
+        average = _column("A", {"timestamps_us": [0], "values": [1.0]})
+        source = {SummaryType.AVERAGE: average}
+        result = PointSummaryColumns("A", source)
+        source[SummaryType.COUNT] = average
+        assert list(result.summaries) == [SummaryType.AVERAGE]
+        assert result.summaries[SummaryType.AVERAGE] is average
+        match result:
+            case PointSummaryColumns(name, summaries):
+                assert name == "A"
+                assert summaries == {SummaryType.AVERAGE: average}
+            case _:
+                pytest.fail("match failed")
+
+    def test_equality_and_repr(self) -> None:
+        first = _chunk(FIXTURE["cases"][0]["input"])
+        second = _chunk(FIXTURE["cases"][0]["input"])
+        assert first == second
+        assert first != PointSummaryColumns("Plant.Flow", {})
+        assert first != "Plant.Flow"
+        assert repr(first).startswith("PointSummaryColumns(point_name='Plant.Flow'")
+
+    def test_constructor_rejects_invalid_entries(self) -> None:
+        average = _column("A", {"timestamps_us": [0], "values": [1.0]})
+        with pytest.raises(TypeError):
+            PointSummaryColumns("A", {2: average})  # type: ignore[dict-item]
+        with pytest.raises(TypeError):
+            PointSummaryColumns("A", {SummaryType.AVERAGE: [1.0]})  # type: ignore[dict-item]
+        with pytest.raises(InvalidArgumentError, match="point_name mismatch"):
+            PointSummaryColumns("B", {SummaryType.AVERAGE: average})
+
+    def test_from_parts_rejects_non_columns(self) -> None:
+        with pytest.raises(TypeError):
+            point_summary_columns_from_parts("A", [2], [[1.0]])  # type: ignore[list-item]
+
+    def test_concat_single_chunk_returns_same_object(self) -> None:
+        chunk = _chunk(FIXTURE["cases"][0]["input"])
+        assert concat_point_summary_columns([chunk]) is chunk
+        assert concat_point_summary_columns(iter([chunk])) is chunk
+
+    def test_order_results_accepts_summary_columns(self) -> None:
+        first = _chunk(FIXTURE["cases"][0]["input"])
+        error = PointError("Missing", PointErrorKind.NOT_FOUND, "not found")
+        ordered = order_results(["Missing", "Plant.Flow"], [first, error])
+        assert ordered == (error, first)

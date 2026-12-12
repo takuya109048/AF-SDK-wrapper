@@ -25,6 +25,7 @@ from afsdk_wrapper._rust import (
     PointErrorKind,
     PointInfo,
     PointSummaries,
+    PointSummaryColumns,
     PointType,
     PointValue,
     PointValues,
@@ -51,6 +52,9 @@ ColumnsResult = PointColumns | PointError
 SummariesResult = PointSummaries | PointError
 """サマリーの取得結果（Rust の Result<PointSummaries, PointError>）。"""
 
+SummaryColumnsResult = PointSummaryColumns | PointError
+"""列指向のサマリーの取得結果（Rust の Result<PointSummaryColumns, PointError>）。"""
+
 
 __all__ = [
     "COLUMN_FLAG_ANNOTATED",
@@ -76,6 +80,7 @@ __all__ = [
     "PointErrorKind",
     "PointInfo",
     "PointSummaries",
+    "PointSummaryColumns",
     "PointType",
     "PointValue",
     "PointValues",
@@ -83,6 +88,7 @@ __all__ = [
     "RetrievalMode",
     "StatusFlags",
     "SummariesResult",
+    "SummaryColumnsResult",
     "SummaryType",
     "TimestampCalculation",
     "ValueResult",
