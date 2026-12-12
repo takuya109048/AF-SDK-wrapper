@@ -11,7 +11,8 @@ use afsdk_core::{
     TimestampCalculation, UtcTimestamp, advance_chunk_cursor, asset_path, check_monotonic_times,
     check_positive, concat_point_summary_columns, order_results, plan_time_windows,
     plan_time_windows_with_min_last, point_columns_batch_from_le_bytes,
-    point_columns_from_le_bytes, point_columns_from_parts, point_summary_columns_from_parts,
+    point_columns_from_le_bytes, point_columns_from_parts,
+    point_summary_columns_batch_from_le_bytes, point_summary_columns_from_parts,
     quality_from_status, summary_types_af_value, summary_types_from_af_values,
 };
 use serde::Deserialize;
@@ -847,6 +848,79 @@ fn summary_columns_matches_shared_fixtures() {
             actual.summaries, expected_summaries,
             "mismatch in concat case '{name}'"
         );
+    }
+
+    for case in list("batch_cases")
+        .into_iter()
+        .chain(list("batch_error_cases"))
+    {
+        let name = case["name"].as_str().expect("name must be a string");
+        let input = &case["input"];
+        let ints = |key: &str| -> Vec<i64> {
+            input[key]
+                .as_array()
+                .unwrap_or_else(|| panic!("{key} must be an array"))
+                .iter()
+                .map(|item| item.as_i64().expect("integer"))
+                .collect()
+        };
+        let names: Vec<&str> = input["point_names"]
+            .as_array()
+            .expect("point_names must be an array")
+            .iter()
+            .map(|item| item.as_str().expect("point name"))
+            .collect();
+        let offsets: Vec<u8> = ints("offsets")
+            .iter()
+            .flat_map(|v| v.to_le_bytes())
+            .collect();
+        let timestamps: Vec<u8> = ints("timestamps_us")
+            .iter()
+            .flat_map(|v| v.to_le_bytes())
+            .collect();
+        let values: Vec<u8> = input["values"]
+            .as_array()
+            .expect("values must be an array")
+            .iter()
+            .flat_map(|item| item.as_f64().expect("float").to_le_bytes())
+            .collect();
+        let count = values.len() / 8;
+        let result = point_summary_columns_batch_from_le_bytes(
+            &names,
+            &ints("summary_types"),
+            &offsets,
+            &timestamps,
+            &values,
+            &vec![afsdk_core::COLUMN_QUALITY_GOOD; count],
+            &vec![afsdk_core::COLUMN_FLAG_NUMERIC; count],
+        );
+        let Some(expected) = case.get("expected") else {
+            assert!(result.is_err(), "batch error case '{name}' must fail");
+            continue;
+        };
+        let actual =
+            result.unwrap_or_else(|err| panic!("batch case '{name}' failed unexpectedly: {err}"));
+        let expected = expected.as_array().expect("expected must be an array");
+        assert_eq!(actual.len(), expected.len(), "group count in '{name}'");
+        for (group, want) in actual.iter().zip(expected) {
+            let point_name = want["point_name"].as_str().expect("point_name");
+            assert_eq!(group.point_name, point_name, "point name in '{name}'");
+            let want_summaries: Vec<(SummaryType, afsdk_core::PointColumns)> =
+                want["summary_types"]
+                    .as_array()
+                    .expect("summary_types")
+                    .iter()
+                    .map(|item| parse_summary_type(item.as_str().expect("summary type name")))
+                    .zip(
+                        want["columns"]
+                            .as_array()
+                            .expect("columns")
+                            .iter()
+                            .map(|column| summary_fixture_column(point_name, column)),
+                    )
+                    .collect();
+            assert_eq!(group.summaries, want_summaries, "summaries in '{name}'");
+        }
     }
 
     for case in list("concat_error_cases") {

@@ -439,5 +439,199 @@
         ]
       }
     }
+  ],
+  "batch_cases": [
+    {
+      "name": "名前の変化と種別の重複で 1 タグ分ずつに分ける（同じ名前が続いても区切る）",
+      "input": {
+        "point_names": [
+          "A",
+          "A",
+          "B",
+          "B",
+          "B",
+          "B"
+        ],
+        "summary_types": [
+          2,
+          8,
+          2,
+          8,
+          2,
+          8
+        ],
+        "offsets": [
+          0,
+          2,
+          4,
+          5,
+          5,
+          6,
+          7
+        ],
+        "timestamps_us": [
+          0,
+          10,
+          0,
+          10,
+          20,
+          30,
+          40
+        ],
+        "values": [
+          1.0,
+          2.0,
+          5.0,
+          6.0,
+          7.0,
+          8.0,
+          9.0
+        ]
+      },
+      "expected": [
+        {
+          "point_name": "A",
+          "summary_types": [
+            "average",
+            "maximum"
+          ],
+          "columns": [
+            {
+              "timestamps_us": [
+                0,
+                10
+              ],
+              "values": [
+                1.0,
+                2.0
+              ]
+            },
+            {
+              "timestamps_us": [
+                0,
+                10
+              ],
+              "values": [
+                5.0,
+                6.0
+              ]
+            }
+          ]
+        },
+        {
+          "point_name": "B",
+          "summary_types": [
+            "average",
+            "maximum"
+          ],
+          "columns": [
+            {
+              "timestamps_us": [
+                20
+              ],
+              "values": [
+                7.0
+              ]
+            },
+            {
+              "timestamps_us": [],
+              "values": []
+            }
+          ]
+        },
+        {
+          "point_name": "B",
+          "summary_types": [
+            "average",
+            "maximum"
+          ],
+          "columns": [
+            {
+              "timestamps_us": [
+                30
+              ],
+              "values": [
+                8.0
+              ]
+            },
+            {
+              "timestamps_us": [
+                40
+              ],
+              "values": [
+                9.0
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "エントリーなし（エラーだけのバッチ）",
+      "input": {
+        "point_names": [],
+        "summary_types": [],
+        "offsets": [
+          0
+        ],
+        "timestamps_us": [],
+        "values": []
+      },
+      "expected": []
+    }
+  ],
+  "batch_error_cases": [
+    {
+      "name": "名前と種別の長さの違い",
+      "input": {
+        "point_names": [
+          "A",
+          "A"
+        ],
+        "summary_types": [
+          2
+        ],
+        "offsets": [
+          0,
+          0,
+          0
+        ],
+        "timestamps_us": [],
+        "values": []
+      }
+    },
+    {
+      "name": "対応しない種別の値",
+      "input": {
+        "point_names": [
+          "A"
+        ],
+        "summary_types": [
+          16384
+        ],
+        "offsets": [
+          0,
+          0
+        ],
+        "timestamps_us": [],
+        "values": []
+      }
+    },
+    {
+      "name": "オフセットの数の違い",
+      "input": {
+        "point_names": [
+          "A"
+        ],
+        "summary_types": [
+          2
+        ],
+        "offsets": [
+          0
+        ],
+        "timestamps_us": [],
+        "values": []
+      }
+    }
   ]
 }

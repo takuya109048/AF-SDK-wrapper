@@ -20,11 +20,13 @@ pub use chunking::{
 pub use columns::{
     COLUMN_FLAG_ANNOTATED, COLUMN_FLAG_NUMERIC, COLUMN_FLAG_SUBSTITUTED, COLUMN_QUALITY_BAD,
     COLUMN_QUALITY_GOOD, COLUMN_QUALITY_QUESTIONABLE, ColumnSlices, ColumnsResult, DecodedColumns,
-    PointColumns, PointSummaryColumns, SummaryColumnsResult, check_summary_column_name,
-    concat_column_slices, concat_point_columns, concat_point_summary_columns,
-    decode_le_batch_columns, pack_column_entry, plan_summary_columns_concat,
-    point_columns_batch_from_le_bytes, point_columns_from_le_bytes, point_columns_from_parts,
-    point_summary_columns_from_parts, slice_point_columns,
+    PointColumns, PointSummaryColumns, SummaryColumnsResult, SummaryEntryGroup,
+    check_summary_column_name, concat_column_slices, concat_point_columns,
+    concat_point_summary_columns, decode_le_batch_columns, pack_column_entry,
+    plan_summary_columns_concat, plan_summary_entry_groups, point_columns_batch_from_le_bytes,
+    point_columns_from_le_bytes, point_columns_from_parts,
+    point_summary_columns_batch_from_le_bytes, point_summary_columns_from_parts,
+    slice_point_columns,
 };
 pub use errors::CoreError;
 pub use ordering::{HasPointName, order_result_indices, order_results};

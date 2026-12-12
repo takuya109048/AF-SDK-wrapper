@@ -57,22 +57,26 @@ C# ブリッジが返す 4 本の連続バイト配列は、Rust の `crates/afs
 
 | プロパティ | 型 | 内容 |
 | --- | --- | --- |
-| `WindowIndex` | `int` | 時間窓インデックス（単一ストリーム時は `0`、並列時間窓取得時は `0..W-1`） |
-| `TagCount` | `int` | 正常取得タグ数 T（`PointNames.Length`） |
+| `WindowIndex` | `int` | 時間窓インデックス（単一ストリーム時は `0`、並列時間窓取得時は `0..W-1`。`InterpolatedValuesAtTimes` の時刻の列の分割では部分の番号） |
+| `TagCount` | `int` | エントリー数 T（`PointNames.Length`。サマリーのバッチでは 1 タグにつき種別の数だけ） |
 | `TotalEventCount` | `int` | バッチ内の総イベント数 N |
 | `PointNames` | `string[]` | 長さ T のタグ名配列 |
 | `OffsetsBytes` | `byte[]` | 長さ `8 * (T + 1)` のリトルエンディアン `int64` 累積オフセット（先頭 `0`・単調非減少・末尾 `N`） |
 | `TimestampsUsBytes` / `ValuesBytes` / `QualitiesBytes` / `FlagsBytes` | `byte[]` | §2 と同一レイアウトで N 件分を連結したバイト配列 |
-| `ErrorPointNames` / `ErrorMessages` | `string[]` | バルクストリーム中でエラーを包んでいたタグ名とメッセージ（`AFValues` が例外 1 件かつ `!IsGood`） |
+| `ErrorPointNames` / `ErrorMessages` | `string[]` | バルクストリーム中でエラーを包んでいたタグ名とメッセージ（`AFValues` が例外 1 件かつ `!IsGood`。サマリーではいずれかの種別がエラーならタグ 1 件のエラー） |
+| `EntryKeys` | `int[]` | サマリーのバッチ（`Summaries` / `Summary`）でエントリーごとのサマリー種別（`AFSummaryTypes` の 1 つのフラグの値）。それ以外のバッチでは空。旧版の DLL にはない |
 
 - `ColumnExtractor.OpenBatchStream(IEnumerable<AFValues> stream, int maxTags, int maxEvents) -> BatchColumnReader`（`IDisposable`）: `IEnumerator<AFValues>` を遅延反復しながら作業配列を再利用し、`ReadNextBatch()` で `BatchColumnPackResult`（終端時は `null`）を返す。
+- `ColumnExtractor.OpenSummariesBatchStream(IEnumerable<IDictionary<AFSummaryTypes, AFValues>>, int maxTags, int maxEvents)` / `OpenSummaryBatchStream(IEnumerable<IDictionary<AFSummaryTypes, AFValue>>, int maxTags, int maxEvents)`: `PIPointList.Summaries` / `PIPointList.Summary` の結果を、1 タグにつき種別の数だけのエントリー（`EntryKeys` 付き。`Summary` は各エントリー 1 件）としてパックする。Python は `afsdk_wrapper.core.point_summary_columns_batch_from_buffers`（Rust）で `PointSummaryColumns` へ一括デコードする。
+- `maxTags` は 1 タグの結果（サマリーでは種別の数だけのエントリー、エラーは 1 件）を 1 件として数え、1 タグの結果を複数のバッチに分けない（上限を超える 1 タグの結果は単独のバッチにする）。
 - `BatchColumnPackResult.CopyTo(long offsetsPtr, long tsPtr, long valPtr, long qPtr, long fPtr)`: 5 本のバッファを `Marshal.Copy` で一括転送する。
 
 ### 3.2 有界並列取得＋有界キューパイプライン（`ParallelBatchFetcher` / `ParallelBatchReader`）
 
 Python GIL や pythonnet のスレッド制約を避けるため、並列バルク I/O と CSR パックを .NET 側（`Task` + `BlockingCollection<BatchColumnPackResult>`）に閉じ込める。
 
-- **公開 API**: `ParallelBatchFetcher.OpenRecordedParallel` / `OpenInterpolatedParallel` / `OpenPlotParallel`（いずれも `ParallelBatchReader : IDisposable` を返す）。
+- **公開 API**: `ParallelBatchFetcher.OpenRecordedParallel` / `OpenInterpolatedParallel` / `OpenPlotParallel` / `OpenSummariesParallel`（時間窓ごと）、`OpenSummaryParallel` / `OpenRecordedByCountParallel` / `OpenInterpolatedByCountParallel`（時間窓 1 つ、タグのバケットごと）、`OpenInterpolatedAtTimesParallel`（時刻の列を `timesPerChunk` 件ずつの部分に分け、部分を時間窓として扱う）。いずれも `ParallelBatchReader : IDisposable` を返す。
+- **追加したメソッドがない旧版の DLL**: Python は各メソッドの有無を呼び出しごとに確かめ、ないメソッドだけ直列の経路へ透過的にフォールバックする（`EntryKeys` がない旧版の `BatchColumnPackResult` も同様に、サマリーでは CSR 一括パックを使わない）。
 - **タグバケット × 時間窓分割と並列度上限**: `maxConcurrency`（`1..=64` に制限、無制限並列を禁止）に応じて `PIPointList` のバケット分割と時間窓 `IList<AFTimeRange>` を割り当て、各ワーカーが独立した `PIPagingConfiguration`（`PageType`・`PageSize`・任意 `OperationTimeoutOverride`）を生成して呼び出す。
 - **時間窓順の厳密保持と有界バックプレッシャー**: 同時に走らせる時間窓数を `activeWindows` に制限し、窓ごとの有界 `BlockingCollection`（容量は `queueCapacity` に基づく）へ書き込む。消費者（`ReadNextBatch()`）は常に最古の時間窓から順に読み切るため、**デッドロックなし・ピークメモリ O(`queueCapacity` × `batchMaxEvents`) 一定・チェックポイント互換の厳密な時間窓順**を両立する。
 - **例外伝播と安全な中断**: バルク呼び出しで `OperationCanceledException` が発生した場合は `pagingConfig.Error`（`AggregateException` は平坦化し、単一内部例外は展開）を取り出して全ワーカーをキャンセルし、`ReadNextBatch()` から元の例外型を保持して再送出する。利用者が途中で `Dispose()` した場合も全ワーカーをキャンセル・待機して解放する。
@@ -82,8 +86,8 @@ Python GIL や pythonnet のスレッド制約を避けるため、並列バル�
 ターゲットフレームワークは PI AF SDK が動作する `.NET Framework 4.7.2`（`net472`）とし、参照アセンブリは `OSIsoft.AFSDK.dll` のみ。現場の Windows マシンに .NET SDK が入っていない場合でも Windows 標準の `csc.exe`（`.NET Framework 4.x`）でビルドできるよう、実装本体はすべて C# 5 互換構文・`unsafe` 不使用で [bridge/AfsdkWrapper.Bridge/](../bridge/AfsdkWrapper.Bridge/README.md) に配置している（`ColumnExtractor.cs`・`ParallelBatchFetcher.cs`・`AfsdkWrapper.Bridge.csproj`・`build.ps1`・`tests/`）。
 
 - 単一タグ抽出: `ColumnExtractor.ExtractColumns(AFValues) -> ColumnPackResult`
-- CSR バッチ抽出: `ColumnExtractor.OpenBatchStream(IEnumerable<AFValues>, int maxTags, int maxEvents) -> BatchColumnReader`
-- 有界並列パイプライン: `ParallelBatchFetcher.OpenRecordedParallel` / `OpenInterpolatedParallel` / `OpenPlotParallel` -> `ParallelBatchReader`
+- CSR バッチ抽出: `ColumnExtractor.OpenBatchStream(IEnumerable<AFValues>, int maxTags, int maxEvents) -> BatchColumnReader`、サマリーは `OpenSummariesBatchStream` / `OpenSummaryBatchStream`
+- 有界並列パイプライン: `ParallelBatchFetcher.OpenRecordedParallel` / `OpenInterpolatedParallel` / `OpenPlotParallel` / `OpenSummariesParallel` / `OpenSummaryParallel` / `OpenRecordedByCountParallel` / `OpenInterpolatedByCountParallel` / `OpenInterpolatedAtTimesParallel` -> `ParallelBatchReader`
 - ビルド手順とスタブを使ったローカル単体テストの実行手順は [bridge/AfsdkWrapper.Bridge/README.md](../bridge/AfsdkWrapper.Bridge/README.md) を参照。
 
 ## 5. 読み込み・フォールバック方針

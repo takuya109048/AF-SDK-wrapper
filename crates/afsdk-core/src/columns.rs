@@ -574,6 +574,114 @@ pub fn point_summary_columns_from_parts(
     })
 }
 
+/// サマリーの CSR バッチの 1 タグ分のエントリーの範囲（`start..end`）と種別。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SummaryEntryGroup {
+    pub start: usize,
+    pub end: usize,
+    pub summary_types: Vec<SummaryType>,
+}
+
+/// サマリーの CSR バッチのエントリー（PI Point 名とサマリー種別の値の組）を 1 タグ分ずつに分ける。
+///
+/// C# ブリッジは 1 タグの結果を種別の数だけの連続したエントリーとして送る。PI Point 名が
+/// 変わるか、同じ種別が現在のグループに既にあれば、新しいタグの結果が始まったとみなす
+/// （同じ PI Point が続けて現れても、種別の重複で区切れる）。
+///
+/// # Errors
+///
+/// - `point_names` と `summary_types` の長さが異なる場合
+/// - 対応するサマリー種別がない値がある場合
+pub fn plan_summary_entry_groups<S: AsRef<str>>(
+    point_names: &[S],
+    summary_types: &[i64],
+) -> Result<Vec<SummaryEntryGroup>, CoreError> {
+    if point_names.len() != summary_types.len() {
+        return Err(CoreError::InvalidArgument(
+            "point_names and summary_types must have the same length".to_owned(),
+        ));
+    }
+    let mut groups = Vec::new();
+    let mut start = 0;
+    let mut members: Vec<SummaryType> = Vec::new();
+    for (index, (name, &raw)) in point_names.iter().zip(summary_types).enumerate() {
+        let member = SummaryType::from_af_value(raw)?;
+        if index > start
+            && (name.as_ref() != point_names[start].as_ref() || members.contains(&member))
+        {
+            groups.push(SummaryEntryGroup {
+                start,
+                end: index,
+                summary_types: std::mem::take(&mut members),
+            });
+            start = index;
+        }
+        members.push(member);
+    }
+    if start < point_names.len() {
+        groups.push(SummaryEntryGroup {
+            start,
+            end: point_names.len(),
+            summary_types: members,
+        });
+    }
+    Ok(groups)
+}
+
+/// サマリーの CSR バッチ（[`decode_le_batch_columns`] と同じレイアウトにエントリーごとの
+/// サマリー種別の値を加えたもの）を検証し、1 タグ分ずつの [`PointSummaryColumns`] へデコードする。
+///
+/// # Errors
+///
+/// [`plan_summary_entry_groups`] と [`decode_le_batch_columns`] のエラー。
+pub fn point_summary_columns_batch_from_le_bytes<S: AsRef<str>>(
+    point_names: &[S],
+    summary_types: &[i64],
+    offsets_bytes: &[u8],
+    timestamps_us_bytes: &[u8],
+    values_bytes: &[u8],
+    qualities_bytes: &[u8],
+    flags_bytes: &[u8],
+) -> Result<Vec<PointSummaryColumns>, CoreError> {
+    let groups = plan_summary_entry_groups(point_names, summary_types)?;
+    let mut decoded = decode_le_batch_columns(
+        point_names.len(),
+        offsets_bytes,
+        timestamps_us_bytes,
+        values_bytes,
+        qualities_bytes,
+        flags_bytes,
+    )?
+    .into_iter();
+    Ok(groups
+        .into_iter()
+        .map(|group| {
+            let point_name = point_names[group.start].as_ref().to_owned();
+            let summaries = group
+                .summary_types
+                .into_iter()
+                .zip(decoded.by_ref())
+                .map(|(member, col)| {
+                    (
+                        member,
+                        PointColumns {
+                            point_name: point_name.clone(),
+                            timestamps_us: col.timestamps_us,
+                            values: col.values,
+                            qualities: col.qualities,
+                            flags: col.flags,
+                        },
+                    )
+                })
+                .collect();
+            PointSummaryColumns {
+                point_name,
+                summaries,
+            }
+        })
+        .collect())
+}
+
 /// サマリー種別ごとの列の `point_name` が結果の `point_name` と一致するか検査する。
 ///
 /// # Errors
@@ -724,6 +832,58 @@ mod tests {
         assert_eq!(combined.summaries[0].1.values, vec![1.0, 2.0, 3.0]);
         assert_eq!(combined.summaries[1].0, SummaryType::Count);
         assert_eq!(combined.summaries[1].1.values, vec![5.0, 6.0, 7.0]);
+    }
+
+    #[test]
+    fn groups_summary_batch_entries() {
+        let names = ["A", "A", "B", "B", "B", "B"];
+        let keys = [2, 8, 2, 8, 2, 8];
+        let groups = plan_summary_entry_groups(&names, &keys).expect("valid entries");
+        assert_eq!(
+            groups
+                .iter()
+                .map(|group| (group.start, group.end))
+                .collect::<Vec<_>>(),
+            vec![(0, 2), (2, 4), (4, 6)]
+        );
+        assert_eq!(
+            groups[0].summary_types,
+            vec![SummaryType::Average, SummaryType::Maximum]
+        );
+        assert!(plan_summary_entry_groups(&names, &keys[..5]).is_err());
+        assert!(plan_summary_entry_groups(&["A"], &[3]).is_err());
+        assert!(
+            plan_summary_entry_groups::<&str>(&[], &[])
+                .expect("empty")
+                .is_empty()
+        );
+
+        let mut offsets = Vec::new();
+        for offset in [0_i64, 1, 3, 3] {
+            offsets.extend_from_slice(&offset.to_le_bytes());
+        }
+        let mut timestamps = Vec::new();
+        let mut values = Vec::new();
+        for (ts, value) in [(0_i64, 1.0_f64), (10, 2.0), (20, 3.0)] {
+            timestamps.extend_from_slice(&ts.to_le_bytes());
+            values.extend_from_slice(&value.to_le_bytes());
+        }
+        let decoded = point_summary_columns_batch_from_le_bytes(
+            &["A", "A", "B"],
+            &[2, 128, 2],
+            &offsets,
+            &timestamps,
+            &values,
+            &[COLUMN_QUALITY_GOOD; 3],
+            &[COLUMN_FLAG_NUMERIC; 3],
+        )
+        .expect("valid batch");
+        assert_eq!(decoded.len(), 2);
+        assert_eq!(decoded[0].point_name, "A");
+        assert_eq!(decoded[0].summaries[1].0, SummaryType::Count);
+        assert_eq!(decoded[0].summaries[1].1.timestamps_us, vec![10, 20]);
+        assert_eq!(decoded[1].summaries[0].1.point_name, "B");
+        assert!(decoded[1].summaries[0].1.timestamps_us.is_empty());
     }
 
     #[test]

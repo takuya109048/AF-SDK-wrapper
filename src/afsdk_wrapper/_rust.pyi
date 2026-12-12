@@ -427,6 +427,15 @@ def point_summary_columns_from_parts(
     point_name: str, summary_types: Sequence[int], columns: Iterable[PointColumns]
 ) -> PointSummaryColumns: ...
 def concat_point_summary_columns(chunks: Iterable[PointSummaryColumns]) -> PointSummaryColumns: ...
+def point_summary_columns_batch_from_buffers(
+    point_names: Sequence[str],
+    summary_types: Sequence[int],
+    offsets: Buffer,
+    timestamps_us: Buffer,
+    values: Buffer,
+    qualities: Buffer,
+    flags: Buffer,
+) -> tuple[PointSummaryColumns, ...]: ...
 def point_summaries_from_parts(
     point_name: str, summary_types: Sequence[int], values: Sequence[tuple[PIValue, ...]]
 ) -> PointSummaries: ...

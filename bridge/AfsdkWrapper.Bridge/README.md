@@ -10,8 +10,8 @@
 
 | パス | 内容 |
 | --- | --- |
-| `ColumnExtractor.cs` | C# 5 互換の列抽出実装（`ColumnPackResult`・`ColumnExtractor.ExtractColumns`・`BatchColumnPackResult`・`BatchColumnReader`・`ColumnExtractor.OpenBatchStream`） |
-| `ParallelBatchFetcher.cs` | C# 5 互換の有界並列取得＋有界キューパイプライン実装（`ParallelBatchFetcher`・`ParallelBatchReader`） |
+| `ColumnExtractor.cs` | C# 5 互換の列抽出実装（`ColumnPackResult`・`ColumnExtractor.ExtractColumns`・`BatchColumnPackResult`・`BatchColumnReader`・`ColumnExtractor.OpenBatchStream`・サマリーの `OpenSummariesBatchStream` / `OpenSummaryBatchStream`） |
+| `ParallelBatchFetcher.cs` | C# 5 互換の有界並列取得＋有界キューパイプライン実装（`ParallelBatchFetcher`・`ParallelBatchReader`。記録値・内挿値・プロット値・サマリー・件数指定・指定時刻の取得） |
 | `AfsdkWrapper.Bridge.csproj` | `.NET Framework 4.7.2`（`net472`）向けプロジェクトファイル（`dotnet build` / `msbuild` 用） |
 | `build.ps1` | Windows 標準の `.NET Framework 4.x` コンパイラ（`csc.exe`）で .NET SDK なしに DLL をビルドするスクリプト |
 | `tests/` | `OSIsoft.AFSDK.dll` がない開発環境で、公式リファレンス準拠の最小スタブに対してコンパイル・動作検証を行う C# 単体テスト |
@@ -42,4 +42,14 @@ dotnet build bridge/AfsdkWrapper.Bridge/AfsdkWrapper.Bridge.csproj -c Release
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\bridge\AfsdkWrapper.Bridge\tests\run_tests.ps1
+```
+
+Linux では Mono（`mcs` と `mono`）で同じテストを実行できる（`-langversion:5` で C# 5 の構文に限ることも確かめる）。
+
+```bash
+B=bridge/AfsdkWrapper.Bridge; OUT=$(mktemp -d)
+mcs -nologo -langversion:5 -target:library -warnaserror+ -out:$OUT/OSIsoft.AFSDK.dll $B/tests/StubAfsdk.cs
+mcs -nologo -langversion:5 -target:library -warnaserror+ -r:$OUT/OSIsoft.AFSDK.dll -out:$OUT/AfsdkWrapper.Bridge.dll $B/ColumnExtractor.cs $B/ParallelBatchFetcher.cs
+mcs -nologo -langversion:5 -target:exe -warnaserror+ -r:$OUT/OSIsoft.AFSDK.dll -r:$OUT/AfsdkWrapper.Bridge.dll -out:$OUT/tests.exe $B/tests/ColumnExtractorTests.cs
+(cd $OUT && mono tests.exe)
 ```

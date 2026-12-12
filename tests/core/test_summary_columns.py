@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import array
+import struct
 
 import pytest
 from fixture_data import load_fixture
@@ -22,6 +23,7 @@ from afsdk_wrapper.core import (
     concat_point_summary_columns,
     order_results,
     point_columns_from_buffers,
+    point_summary_columns_batch_from_buffers,
     point_summary_columns_from_parts,
 )
 
@@ -99,6 +101,48 @@ def test_concat_errors_match_fixture(case: dict) -> None:
     chunks = [_chunk(raw) for raw in case["input"]["chunks"]]
     with pytest.raises(InvalidArgumentError):
         concat_point_summary_columns(chunks)
+
+
+def _batch(inp: dict) -> tuple[PointSummaryColumns, ...]:
+    count = len(inp["values"])
+    return point_summary_columns_batch_from_buffers(
+        inp["point_names"],
+        inp["summary_types"],
+        struct.pack(f"<{len(inp['offsets'])}q", *inp["offsets"]),
+        struct.pack(f"<{len(inp['timestamps_us'])}q", *inp["timestamps_us"]),
+        struct.pack(f"<{count}d", *inp["values"]),
+        bytes([COLUMN_QUALITY_GOOD] * count),
+        bytes([COLUMN_FLAG_NUMERIC] * count),
+    )
+
+
+@pytest.mark.parametrize(
+    "case", FIXTURE["batch_cases"], ids=[str(case["name"]) for case in FIXTURE["batch_cases"]]
+)
+def test_batch_matches_fixture(case: dict) -> None:
+    result = _batch(case["input"])
+    assert len(result) == len(case["expected"])
+    for group, want in zip(result, case["expected"], strict=True):
+        assert group.point_name == want["point_name"]
+        assert [member.value for member in group.summaries] == want["summary_types"]
+        for column, raw in zip(group.summaries.values(), want["columns"], strict=True):
+            assert column.point_name == want["point_name"]
+            assert _snapshot(column) == (raw["timestamps_us"], raw["values"])
+
+
+@pytest.mark.parametrize(
+    "case",
+    FIXTURE["batch_error_cases"],
+    ids=[str(case["name"]) for case in FIXTURE["batch_error_cases"]],
+)
+def test_batch_errors_match_fixture(case: dict) -> None:
+    with pytest.raises(InvalidArgumentError):
+        _batch(case["input"])
+
+
+def test_batch_rejects_str_point_names() -> None:
+    with pytest.raises(TypeError):
+        point_summary_columns_batch_from_buffers("A", [2], b"\0" * 16, b"", b"", b"", b"")
 
 
 class TestPointSummaryColumns:
