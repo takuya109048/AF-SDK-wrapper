@@ -4,6 +4,7 @@ Performance Equation のうち、取得対象の PI Point 自身の値を比べ�
 対応外の構文は FakeNotSupportedError、構文の誤りは FilterSyntaxError を送出する。
 """
 
+import math
 import re
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -116,9 +117,9 @@ def parse(expression: str, point_name: str) -> Expression:
 
 
 def passes(condition: Expression, event: FakeEvent) -> bool:
-    """値がフィルターを通るか（式の結果が 0 以外の数値なら通る）。"""
+    """値がフィルターを通るか（式の結果が 0 以外の有限数値なら通る）。"""
     result = _evaluate(condition, event)
-    return isinstance(result, int | float) and result != 0
+    return isinstance(result, int | float) and math.isfinite(result) and result != 0
 
 
 def apply(
@@ -252,23 +253,32 @@ def _event_value(event: FakeEvent) -> _Value:
     value = event.value
     if isinstance(value, AFEnumerationValue):
         return value.Name
+    if not event.is_good:
+        return _Error.VALUE
     if isinstance(value, bool):
         return int(value)
+    if isinstance(value, float) and not math.isfinite(value):
+        return _Error.VALUE
     return value
 
 
 def _unary(operator: Operator, operand: _Value) -> _Value:
-    if not isinstance(operand, int | float):
+    if not isinstance(operand, int | float) or not math.isfinite(operand):
         return _Error.VALUE
     if operator is Operator.NEGATE:
         return -operand
-    return 1 if round(operand) == 0 else 0
+    return 1 if operand == 0 else 0
 
 
 def _binary(operator: Operator, left: _Value, right: _Value) -> _Value:
     if operator in _RELATIONAL.values():
         return _compare(operator, left, right)
-    if not isinstance(left, int | float) or not isinstance(right, int | float):
+    if (
+        not isinstance(left, int | float)
+        or not isinstance(right, int | float)
+        or not math.isfinite(left)
+        or not math.isfinite(right)
+    ):
         return _Error.VALUE
     if operator is Operator.AND or operator is Operator.OR:
         if isinstance(left, int) and isinstance(right, int):
@@ -277,20 +287,32 @@ def _binary(operator: Operator, left: _Value, right: _Value) -> _Value:
             (left != 0 and right != 0) if operator is Operator.AND else (left != 0 or right != 0)
         )
         return int(truth)
-    if operator is Operator.ADD:
-        return left + right
-    if operator is Operator.SUBTRACT:
-        return left - right
-    if operator is Operator.MULTIPLY:
-        return left * right
-    if right == 0:
+    try:
+        if operator is Operator.ADD:
+            result: int | float = left + right
+        elif operator is Operator.SUBTRACT:
+            result = left - right
+        elif operator is Operator.MULTIPLY:
+            result = left * right
+        else:
+            if right == 0:
+                return _Error.VALUE
+            result = left / right
+    except OverflowError:
         return _Error.VALUE
-    return left / right
+    if isinstance(result, float) and not math.isfinite(result):
+        return _Error.VALUE
+    return result
 
 
 def _compare(operator: Operator, left: _Value, right: _Value) -> int:
     """関係演算子。数値どうし・文字列どうしを比べ、型が異なれば偽（0）。"""
-    if isinstance(left, int | float) and isinstance(right, int | float):
+    if (
+        isinstance(left, int | float)
+        and isinstance(right, int | float)
+        and math.isfinite(left)
+        and math.isfinite(right)
+    ):
         return int(_ordered(operator, float(left), float(right)))
     if isinstance(left, str) and isinstance(right, str):
         return int(_ordered(operator, left.lower(), right.lower()))

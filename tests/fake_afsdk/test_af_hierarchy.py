@@ -151,6 +151,14 @@ class TestElements:
     def test_index_out_of_range(self, database: AFDatabase) -> None:
         with pytest.raises(ArgumentOutOfRangeException):
             database.Elements[-1]
+        with pytest.raises(TypeError):
+            _ = PISystems()[True]
+        with pytest.raises(TypeError):
+            _ = database.PISystem.Databases[False]
+        with pytest.raises(TypeError):
+            _ = database.Elements[True]
+        with pytest.raises(TypeError):
+            _ = pump(database).Attributes[False]
 
 
 class TestAttributes:

@@ -119,6 +119,35 @@ class TestExpressions:
     def test_division_by_zero_is_filtered(self, server: PIServer) -> None:
         assert recorded(server, "'Plant.Flow' / 0 > 0") == []
 
+    def test_bad_numeric_and_non_finite_and_not_fractional(self) -> None:
+        bad_num = FakePoint(
+            "Plant.Edge",
+            PIPointType.Float64,
+            events=(
+                FakeEvent(t(0), 100.0, AFValueStatus.Bad),
+                FakeEvent(t(1), 0.4, AFValueStatus.Good),
+                FakeEvent(t(2), 0.0, AFValueStatus.Good),
+                FakeEvent(t(3), float("nan"), AFValueStatus.Good),
+                FakeEvent(t(4), float("inf"), AFValueStatus.Good),
+                FakeEvent(t(5), 60.0, AFValueStatus.Good),
+            ),
+        )
+        register_server("EdgeSrv", (bad_num,))
+        srv = PIServer("EdgeSrv")
+        # Bad 状態の数値イベントは数値比較を通らない
+        assert recorded(srv, "'Plant.Edge' > 50", name="Plant.Edge") == [(t(5), 60.0)]
+        # Not は 0 なら 1、それ以外は 0（0.4 は偽、NaN/inf はエラー値でクラッシュしない）
+        assert recorded(srv, "not 'Plant.Edge'", name="Plant.Edge") == [(t(2), 0.0)]
+        # NaN / inf / Bad は式の結果としても真扱いされない
+        assert recorded(srv, "'Plant.Edge'", name="Plant.Edge") == [(t(1), 0.4), (t(5), 60.0)]
+        assert recorded(srv, "'Plant.Edge' <> 1", name="Plant.Edge") == [
+            (t(1), 0.4),
+            (t(2), 0.0),
+            (t(5), 60.0),
+        ]
+        # 算術オーバーフロー（inf 生成）も真にならない
+        assert recorded(srv, "'Plant.Edge' * 1e308 * 10", name="Plant.Edge") == []
+
     def test_include_filtered_values(self, server: PIServer) -> None:
         assert recorded(server, "'Plant.Flow' > 50", include=True) == [
             (t(0), FILTERED),

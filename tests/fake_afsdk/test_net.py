@@ -84,14 +84,27 @@ class TestTimeSpan:
             TimeSpan.FromSeconds(math.nan)
         with pytest.raises(ArgumentException):
             TimeSpan.FromMilliseconds(math.nan)
-        with pytest.raises(ArgumentOutOfRangeException):
+        from System import OverflowException
+
+        assert issubclass(OverflowException, NetException)
+        with pytest.raises(OverflowException):
             TimeSpan.FromSeconds(math.inf)
-        with pytest.raises(ArgumentOutOfRangeException):
+        with pytest.raises(OverflowException):
             TimeSpan.FromSeconds(-math.inf)
-        with pytest.raises(ArgumentOutOfRangeException):
+        with pytest.raises(OverflowException):
             TimeSpan.FromSeconds(1e20)
-        with pytest.raises(ArgumentOutOfRangeException):
+        # .NET TimeSpan.MaxValue は約 10,675,199.02 日。10,675,200 日は OverflowException
+        assert TimeSpan.FromSeconds(10_675_199 * 86_400).TotalSeconds == 10_675_199 * 86_400
+        with pytest.raises(OverflowException):
+            TimeSpan.FromSeconds(10_675_200 * 86_400)
+        with pytest.raises(OverflowException):
+            TimeSpan.FromSeconds(-10_675_200 * 86_400)
+        with pytest.raises(OverflowException):
             TimeSpan.FromMilliseconds(math.inf)
+        with pytest.raises(OverflowException):
+            TimeSpan.FromMilliseconds(10_675_200 * 86_400 * 1000)
+        with pytest.raises(ArgumentOutOfRangeException):
+            TimeSpan(300_000_000, 0, 0)
         with pytest.raises(TypeError):
             TimeSpan.FromSeconds(True)  # type: ignore[arg-type]
         with pytest.raises(TypeError):

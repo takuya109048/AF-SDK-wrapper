@@ -18,10 +18,23 @@ from afsdk_fake.exceptions import (
     FakeNotSupportedError,
     InvalidOperationException,
     KeyNotFoundException,
+    OverflowException,
 )
 
 String = str
 """System.String。疑似では Python の str をそのまま使う。"""
+
+# .NET TimeSpan.MinValue / MaxValue（±922,337,203,685.4775807 秒）をマイクロ秒精度で再現する
+_MAX_TIMESPAN_US = 922_337_203_685_477_580
+_MIN_TIMESPAN_US = -_MAX_TIMESPAN_US
+
+
+def _delta_from_us(
+    microseconds: int, *, overflow_exc: type[ArgumentOutOfRangeException | OverflowException]
+) -> timedelta:
+    if microseconds < _MIN_TIMESPAN_US or microseconds > _MAX_TIMESPAN_US:
+        raise overflow_exc("TimeSpan overflowed because the duration is too long.")
+    return timedelta(microseconds=microseconds)
 
 
 class TimeSpan:
@@ -45,12 +58,8 @@ class TimeSpan:
             or not isinstance(seconds, int)
         ):
             raise TypeError("TimeSpan(hours, minutes, seconds) requires int arguments")
-        try:
-            self._delta = timedelta(hours=hours, minutes=minutes, seconds=seconds)
-        except OverflowError as error:
-            raise ArgumentOutOfRangeException(
-                "TimeSpan overflowed because the duration is too long."
-            ) from error
+        total_us = (hours * 3600 + minutes * 60 + seconds) * 1_000_000
+        self._delta = _delta_from_us(total_us, overflow_exc=ArgumentOutOfRangeException)
 
     @classmethod
     def _from_delta(cls, delta: timedelta) -> "TimeSpan":
@@ -65,15 +74,11 @@ class TimeSpan:
         if math.isnan(value):
             raise ArgumentException("TimeSpan does not accept floating point Not-a-Number values.")
         if not math.isfinite(value):
-            raise ArgumentOutOfRangeException(
-                "TimeSpan overflowed because the duration is too long."
-            )
-        try:
-            return cls._from_delta(timedelta(seconds=float(value)))
-        except OverflowError as error:
-            raise ArgumentOutOfRangeException(
-                "TimeSpan overflowed because the duration is too long."
-            ) from error
+            raise OverflowException("TimeSpan overflowed because the duration is too long.")
+        scaled = float(value) * 1_000_000.0
+        if not math.isfinite(scaled) or scaled < _MIN_TIMESPAN_US or scaled > _MAX_TIMESPAN_US:
+            raise OverflowException("TimeSpan overflowed because the duration is too long.")
+        return cls._from_delta(_delta_from_us(round(scaled), overflow_exc=OverflowException))
 
     @classmethod
     def FromMilliseconds(cls, value: float) -> "TimeSpan":
@@ -82,15 +87,11 @@ class TimeSpan:
         if math.isnan(value):
             raise ArgumentException("TimeSpan does not accept floating point Not-a-Number values.")
         if not math.isfinite(value):
-            raise ArgumentOutOfRangeException(
-                "TimeSpan overflowed because the duration is too long."
-            )
-        try:
-            return cls._from_delta(timedelta(milliseconds=float(value)))
-        except OverflowError as error:
-            raise ArgumentOutOfRangeException(
-                "TimeSpan overflowed because the duration is too long."
-            ) from error
+            raise OverflowException("TimeSpan overflowed because the duration is too long.")
+        scaled = float(value) * 1_000.0
+        if not math.isfinite(scaled) or scaled < _MIN_TIMESPAN_US or scaled > _MAX_TIMESPAN_US:
+            raise OverflowException("TimeSpan overflowed because the duration is too long.")
+        return cls._from_delta(_delta_from_us(round(scaled), overflow_exc=OverflowException))
 
     @property
     def TotalSeconds(self) -> float:
@@ -224,6 +225,15 @@ class Convert:
         if isinstance(value, Enum | int):
             return int(value)  # type: ignore[arg-type]
         raise FakeNotSupportedError(f"Convert.ToInt32 is not supported for {type(value)!r}")
+
+
+def check_index(index: int, length: int) -> int:
+    """0 <= index < length を検査し、bool は TypeError、範囲外は ArgumentOutOfRangeException。"""
+    if isinstance(index, bool) or not isinstance(index, int):
+        raise TypeError(f"index must be int, not {type(index).__name__}")
+    if not 0 <= index < length:
+        raise ArgumentOutOfRangeException(f"index out of range: {index}")
+    return index
 
 
 def require_net_enumerable[T](value: Iterable[T], parameter: str) -> Iterable[T]:

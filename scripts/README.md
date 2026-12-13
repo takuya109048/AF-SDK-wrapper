@@ -27,7 +27,7 @@
 | `client_recorded_values_columns_ms` | `PIClient.recorded_values_columns(...)` | 列指向 API でのエンドツーエンド時間 |
 | `timestamp_materialize_ms` | 全件の `.timestamp` 初回参照 | 遅延 `datetime` 生成の合計時間 |
 
-- C# ブリッジが有効な場合は、既存 Python 経路（`convert._to_point_columns_python`）とブリッジ経路（`convert.to_point_columns`）の `PointColumns` 出力が完全一致（`==`）するかも検証し、`bridge_output_equal` として出力する
+- C# ブリッジが有効な場合は、既存 Python 経路（`convert._to_point_columns_python`）とブリッジ経路（`convert.to_point_columns`）の `PointColumns` 出力が一致するかも検証し、`bridge_output_equal` として出力する（数値列の同一位置にある IEEE 754 `NaN` は一致として扱う）
 
 #### 複数タグ一括取得（`--tags` / `--fake-tags`）の内訳
 
@@ -39,7 +39,7 @@
 | `bulk_to_point_columns_python_ms` | 全タグの Python ループ列指向変換 | ブリッジなしでの全タグ変換時間 |
 | `bulk_to_point_columns_ms` | 全タグの `convert.to_point_columns(...)` | 現在の設定（ブリッジ有効時はブリッジ経路）での全タグ変換時間 |
 | `bulk_bridge_extract_columns_ms` | 全タグの `ColumnExtractor.ExtractColumns(...)` | C# ブリッジ有効時のみ出力。全タグ分の C# 抽出合計時間 |
-| `bulk_bridge_csr_batch_ms` | `BatchColumnReader` + Rust `point_columns_batch_from_buffers` | C# バッチブリッジ有効時のみ出力。CSR 一括パック＋デコード合計時間 |
+| `bulk_bridge_csr_batch_ms` | `List[AFValues]` → `BatchColumnReader` + Rust `point_columns_batch_from_buffers` | C# バッチブリッジ有効時のみ出力。CSR 一括パック＋デコード合計時間 |
 | `client_bulk_recorded_values_columns_ms` | `PIClient.recorded_values_columns(tags, ..., max_concurrency=...)` | タグ解決・I/O・変換・並べ替えを含むエンドツーエンド時間 |
 
 #### Buffer Protocol / `.NET` 配列転送診断（`--mode real` または `--probe-buffers`）
@@ -47,8 +47,8 @@
 `--mode real`（または `--probe-buffers` 明示指定）では、.NET 配列（`Byte[]`・`Int64[]`・`Double[]`、ブリッジ有効時は `ColumnPackResult.TimestampsUsBytes` も対象。`--mode fake` では Python の `bytes` / `array.array("q")` / `array.array("d")` で動作検証）に対し、以下を `buffer_probe` セクションに出力する。
 
 - 各配列の `isinstance(arr, collections.abc.Buffer)` の真偽と、`memoryview(arr)`（C レベル `PyObject_GetBuffer`）の成否・フォーマット・バイト長
-- `memoryview(arr)` 取得時間と `bytes(arr)` 変換時間の比較
-- `point_columns_from_buffers` へ直接渡した場合・`CopyTo`（`Marshal.Copy`、対応ブリッジ時）・`bytes(...)` 変換経由の比較
+- `memoryview(arr)` 取得時間と `bytes(arr)` 変換時間の比較（`Int64[]` には 255 超の値を入れて `bytes()` の誤成功を避ける）
+- `point_columns_from_buffers` へ直接渡した場合・`CopyTo`（`Marshal.Copy`、対応ブリッジ時。件数が `sample_count` と異なる場合は `copy_to_sample_count` として明示）・`bytes(...)` 変換経由の比較
 - `Int64[]` / `Double[]` / `Byte[]` / `Byte[]` を `Buffer.BlockCopy` なしで直接 `point_columns_from_buffers` へ渡せるか（`typed_arrays_direct_from_buffers_ok` と処理時間）
 
 ### 実行方法

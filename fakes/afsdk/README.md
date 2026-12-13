@@ -29,13 +29,13 @@
 | .NET の型 | 疑似での型 |
 | --- | --- |
 | `System.DateTime` | タイムゾーン付きの `datetime` |
-| `System.TimeSpan` | 戻り値（`AFTimeRange.Span` 等）は `timedelta`。引数（`PIPagingConfiguration` 等）は疑似の `System.TimeSpan`（`FromSeconds` / `FromMilliseconds`） |
+| `System.TimeSpan` | 戻り値（`AFTimeRange.Span` 等）は `timedelta`。引数（`PIPagingConfiguration` 等）は疑似の `System.TimeSpan`（`FromSeconds` / `FromMilliseconds`。範囲は .NET 準拠の約 ±10,675,199 日で、範囲外・無限大は `OverflowException`） |
 | `System.Double` / `Int32` / `String` / `Boolean` | `float` / `int` / `str` / `bool` |
 | `IList<T>` / `IEnumerable<T>`（戻り値） | `FindPIPoints` 等は疑似の `System.Collections.Generic.List`（`list` の派生）。`PIPointList` の複数値一括取得は遅延評価・1 回限り反復可能な疑似 `IEnumerable`（`afsdk_fake.net.OneShotEnumerable`） |
 | `IList<T>` / `IEnumerable<T>`（引数） | 疑似の `List`、`AFValues`、`PIPointList` などの .NET の型に限る（下記） |
 | `IDictionary<K, V>` | 疑似の `System.Collections.Generic.Dictionary`（反復すると .NET と同じく `KeyValuePair` を返す） |
 
-- `System` 名前空間の例外は、.NET の例外名と同じ名前のクラスを `afsdk_fake.exceptions` に定義して送出する（`FormatException`、`ArgumentOutOfRangeException`、`ArgumentNullException`、`InvalidOperationException`、`OperationCanceledException`、`AggregateException` など）。adapters が本物と同じ `from System import ArgumentException` で捕捉できるよう、疑似の `System` 名前空間からも同じクラスを公開する。AF SDK 自身の例外（`PIException` など）は本物と同じ名前空間に置く
+- `System` 名前空間の例外は、.NET の例外名と同じ名前のクラスを `afsdk_fake.exceptions` に定義して送出する（`FormatException`、`ArgumentOutOfRangeException`、`ArgumentNullException`、`OverflowException`、`InvalidOperationException`、`OperationCanceledException`、`AggregateException` など）。adapters が本物と同じ `from System import ArgumentException` で捕捉できるよう、疑似の `System` 名前空間からも同じクラスを公開する。AF SDK 自身の例外（`PIException` など）は本物と同じ名前空間に置く
 - .NET の例外はすべて `System.Exception` に相当する基底クラス（`afsdk_fake.exceptions.NetException`。疑似の `System` 名前空間では `Exception` として公開）を継承する
 - .NET のコレクションを受け取る引数（`FindPIPoints` の名前リストと `attributeNames`、`InterpolatedValuesAtTimes` の時刻リスト、`PIPointList` のコンストラクターと `AddRange`）に Python の `list`・`tuple`・`set`・イテレーターを渡すと `FakeNotSupportedError` を送出する。pythonnet 3 がこれらを .NET のコレクションに変換するかは文書で確認できないため、adapters が `List[String]()` などで .NET の型を明示的に作ることを疑似で強制する
 - `PIPagingConfiguration` の `TimeSpan` 引数（`OperationTimeoutOverride`・`KeepAliveTimeout`）に Python の `timedelta` を渡すと `FakeNotSupportedError` を送出する。adapters が `System.TimeSpan.FromSeconds(...)` で明示的に作ることを疑似で強制する

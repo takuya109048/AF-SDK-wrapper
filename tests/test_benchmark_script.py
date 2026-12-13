@@ -406,7 +406,10 @@ def test_benchmark_script_reports_copy_to_csr_batch_and_max_concurrency(tmp_path
         return _CopyToPack(values)
 
     def batch_opener(stream: object, max_tags: int, max_events: int) -> _BenchBatchReader:
+        from afsdk_fake.net import require_net_enumerable
+
         del max_tags, max_events
+        require_net_enumerable(stream, "stream")  # type: ignore[arg-type]
         return _BenchBatchReader(stream)
 
     set_column_extractor(extractor)
@@ -441,6 +444,7 @@ def test_benchmark_script_reports_copy_to_csr_batch_and_max_concurrency(tmp_path
     assert payload["bulk"]["max_concurrency"] == 4
     assert "bulk_bridge_csr_batch_ms" in payload["bulk"]["timings"]
     assert payload["buffer_probe"]["copy_to_from_buffers_ms"]["min_ms"] >= 0.0
+    assert payload["buffer_probe"]["copy_to_sample_count"] == 20
 
     config, _ = module._parse_args(
         [
@@ -461,3 +465,36 @@ def test_benchmark_script_reports_copy_to_csr_batch_and_max_concurrency(tmp_path
     assert "Concurrency: 4" in formatted
     assert "bulk_bridge_csr_batch_ms" in formatted
     assert "via CopyTo=" in formatted
+    assert "(n=10)" in formatted
+
+
+def test_benchmark_point_columns_equal_treats_matching_nan_as_equal() -> None:
+    module = _load_script()
+    from afsdk_wrapper.core import point_columns_from_parts
+
+    left = point_columns_from_parts("Tag", [0.0, 1.0], [1.5, float("nan")], [192, 192])
+    right = point_columns_from_parts("Tag", [0.0, 1.0], [1.5, float("nan")], [192, 192])
+    diff = point_columns_from_parts("Tag", [0.0, 1.0], [1.5, 2.0], [192, 192])
+    assert left != right  # PointColumns.__eq__ は IEEE 754 NaN != NaN
+    assert module._point_columns_equal_including_nan(left, right) is True
+    assert module._point_columns_equal_including_nan(left, diff) is False
+
+
+def test_benchmark_buffer_probe_catches_net_exception_in_copy_to() -> None:
+    module = _load_script()
+    from System import ArgumentException
+
+    class _FailingCopyToPack:
+        Count = 4
+        TimestampsUsBytes = b"\x00" * 32
+        ValuesBytes = b"\x00" * 32
+        QualitiesBytes = bytes([COLUMN_QUALITY_GOOD]) * 4
+        FlagsBytes = bytes([COLUMN_FLAG_NUMERIC]) * 4
+
+        def CopyTo(self, ts_ptr: int, val_ptr: int, q_ptr: int, f_ptr: int) -> None:
+            del ts_ptr, val_ptr, q_ptr, f_ptr
+            raise ArgumentException("simulated CopyTo .NET failure")
+
+    report = module._run_buffer_probe("fake", "Tag", 1024, 1, _FailingCopyToPack())
+    assert report.copy_to_from_buffers_ms is None
+    assert report.copy_to_sample_count is None

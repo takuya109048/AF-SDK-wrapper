@@ -123,7 +123,7 @@ class Archive:
         elif boundary == AFBoundaryType.Interpolated:
             if not self._has_event_at(low):
                 result.insert(0, self.interpolate(low))
-            if not self._has_event_at(high) and not (spans_now and high > now):
+            if high != low and not self._has_event_at(high) and not (spans_now and high > now):
                 result.append(self.interpolate(high))
 
         if spans_now and boundary in (AFBoundaryType.Outside, AFBoundaryType.Interpolated):
@@ -221,7 +221,7 @@ def _select_plot_bucket(bucket: list[FakeEvent]) -> list[FakeEvent]:
                 first_digital = idx
             continue
         num = _as_number(event.value)
-        if num is not None and not math.isnan(num):
+        if num is not None and math.isfinite(num):
             if min_idx is None or num < min_val:
                 min_idx = idx
                 min_val = num

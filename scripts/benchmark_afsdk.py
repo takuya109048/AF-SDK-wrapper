@@ -12,15 +12,20 @@ import array
 import importlib
 import importlib.metadata
 import json
+import math
 import platform
 import statistics
 import sys
+import time
 import timeit
 from collections.abc import Buffer, Callable, Iterable, Sequence
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Literal, cast
+from typing import TYPE_CHECKING, Literal, cast
+
+if TYPE_CHECKING:
+    from afsdk_wrapper.core import PointColumns
 
 _UNSET = object()
 _MIN_PROBE_SAMPLES = 1024
@@ -77,6 +82,7 @@ class BufferProbeReport:
     typed_arrays_direct_from_buffers_ms: TimingStats | None
     typed_arrays_error: str | None = None
     copy_to_from_buffers_ms: TimingStats | None = None
+    copy_to_sample_count: int | None = None
 
 
 @dataclass(frozen=True)
@@ -128,6 +134,37 @@ class BenchmarkReport:
 def _measure(fn: Callable[[], object], repeat: int) -> TimingStats:
     samples = [elapsed * 1000.0 for elapsed in timeit.repeat(fn, number=1, repeat=repeat)]
     return TimingStats(min_ms=min(samples), median_ms=statistics.median(samples))
+
+
+def _measure_with_setup[T](
+    setup: Callable[[], T], fn: Callable[[T], object], repeat: int
+) -> TimingStats:
+    """setup を計測時間に含めずに fn を repeat 回計測する。"""
+    samples: list[float] = []
+    for _ in range(repeat):
+        state = setup()
+        start_ns = time.perf_counter_ns()
+        fn(state)
+        samples.append((time.perf_counter_ns() - start_ns) / 1_000_000.0)
+    return TimingStats(min_ms=min(samples), median_ms=statistics.median(samples))
+
+
+def _point_columns_equal_including_nan(left: PointColumns, right: PointColumns) -> bool:
+    """2 つの PointColumns が一致するか比較する（同一位置の数値 NaN も一致扱い）。"""
+    if left == right:
+        return True
+    if left.point_name != right.point_name or len(left) != len(right):
+        return False
+    if (
+        left.timestamps_us.tobytes() != right.timestamps_us.tobytes()
+        or left.qualities.tobytes() != right.qualities.tobytes()
+        or left.flags.tobytes() != right.flags.tobytes()
+    ):
+        return False
+    for a, b in zip(left.values, right.values, strict=True):
+        if a != b and not (math.isnan(a) and math.isnan(b)):
+            return False
+    return True
 
 
 def _ensure_fake_afsdk_on_path() -> None:
@@ -252,12 +289,41 @@ def _run_buffer_probe(
     f_u8: object
     ts_bytes: object
     val_bytes: object
+    net_exc_types: tuple[type[BaseException], ...] = ()
+    try:
+        system_mod = importlib.import_module("System")
+        net_exc_attr = getattr(system_mod, "Exception", None)
+        if isinstance(net_exc_attr, type) and issubclass(net_exc_attr, BaseException):
+            net_exc_types = (net_exc_attr,)
+    except ImportError:
+        system_mod = None
 
-    if mode == "real":
+    create_exc: tuple[type[BaseException], ...] = (
+        TypeError,
+        AttributeError,
+        RuntimeError,
+    ) + net_exc_types
+    buffer_exc: tuple[type[BaseException], ...] = (
+        TypeError,
+        BufferError,
+        ValueError,
+    ) + net_exc_types
+    bytes_exc: tuple[type[BaseException], ...] = (
+        TypeError,
+        BufferError,
+        ValueError,
+        OverflowError,
+    ) + net_exc_types
+    copy_to_exc: tuple[type[BaseException], ...] = (
+        TypeError,
+        BufferError,
+        ValueError,
+        OSError,
+    ) + net_exc_types
+
+    if mode == "real" and system_mod is not None:
         try:
-            system_mod = importlib.import_module("System")
             clr_mod = importlib.import_module("clr")
-            net_exc = system_mod.Exception
             array_cls = system_mod.Array
             try:
                 ts_i64 = _create_dotnet_array(array_cls, clr_mod, system_mod.Int64, sample_count)
@@ -270,18 +336,22 @@ def _run_buffer_probe(
                 val_bytes = _create_dotnet_array(
                     array_cls, clr_mod, system_mod.Byte, sample_count * 8
                 )
+                # 全要素 0 だと bytes(Int64[]) が各要素を 0..255 の整数として誤成功するため
+                # 255 を超える値を入れて Buffer Protocol の有無を正確に判定する
+                if sample_count > 0:
+                    ts_i64[0] = 1_000_000  # type: ignore[index]
                 source = "dotnet"
-            except (TypeError, AttributeError, RuntimeError, net_exc):
+            except create_exc:
                 source = "python"
         except (ImportError, AttributeError):
             source = "python"
 
     if source == "python":
-        ts_i64 = array.array("q", [0]) * sample_count
+        ts_i64 = array.array("q", [1_000_000]) * sample_count
         val_f64 = array.array("d", [0.0]) * sample_count
         q_u8 = bytes(sample_count)
         f_u8 = bytes(sample_count)
-        ts_bytes = bytes(sample_count * 8)
+        ts_bytes = bytes(ts_i64)
         val_bytes = bytes(sample_count * 8)
 
     probes: list[ArrayBufferProbe] = [
@@ -316,7 +386,7 @@ def _run_buffer_probe(
             ),
             repeat,
         )
-    except (TypeError, BufferError, ValueError):
+    except buffer_exc:
         direct_ms = None
 
     bytes_ms: TimingStats | None = None
@@ -338,7 +408,7 @@ def _run_buffer_probe(
             ),
             repeat,
         )
-    except (TypeError, BufferError, ValueError, OverflowError):
+    except bytes_exc:
         bytes_ms = None
 
     typed_ok = False
@@ -363,10 +433,11 @@ def _run_buffer_probe(
             ),
             repeat,
         )
-    except (TypeError, BufferError, ValueError) as exc:
+    except buffer_exc as exc:
         typed_error = f"{type(exc).__name__}: {exc}"
 
     copy_to_ms: TimingStats | None = None
+    copy_to_sample_count: int | None = None
     if bridge_packed is not None:
         copy_to_fn = getattr(bridge_packed, "CopyTo", None)
         if callable(copy_to_fn):
@@ -382,8 +453,10 @@ def _run_buffer_probe(
                     ),
                     repeat,
                 )
-            except (TypeError, BufferError, ValueError, OSError):
+                copy_to_sample_count = packed_proto.Count
+            except copy_to_exc:
                 copy_to_ms = None
+                copy_to_sample_count = None
 
     return BufferProbeReport(
         source=source,
@@ -395,6 +468,7 @@ def _run_buffer_probe(
         typed_arrays_direct_from_buffers_ms=typed_ms,
         typed_arrays_error=typed_error,
         copy_to_from_buffers_ms=copy_to_ms,
+        copy_to_sample_count=copy_to_sample_count,
     )
 
 
@@ -431,10 +505,11 @@ def run_benchmark(config: BenchmarkConfig) -> BenchmarkReport:
     from OSIsoft.AF.Data import AFBoundaryType
     from OSIsoft.AF.PI import PIPageType, PIPagingConfiguration, PIPoint, PIPointList
     from System import Convert
+    from System.Collections.Generic import List
 
     from afsdk_wrapper.adapters import bridge, convert
     from afsdk_wrapper.adapters.client import PIClient
-    from afsdk_wrapper.core import PageType, PIValueData, point_values_from_parts
+    from afsdk_wrapper.core import PageType, PIValueData, PointValues, point_values_from_parts
 
     client_page_type = PageType.EVENT_COUNT if config.page_type == "event" else PageType.TAG_COUNT
     client = PIClient.connect(server_arg, page_size=config.page_size, page_type=client_page_type)
@@ -520,13 +595,22 @@ def run_benchmark(config: BenchmarkConfig) -> BenchmarkReport:
             append(cached_int)
         return out
 
-    def materialize_timestamps() -> int:
-        pv = point_values_from_parts(point_name, seconds, data, statuses)
+    def materialize_only(pv: PointValues) -> int:
         count = 0
         for item in pv.values:
             _ = item.timestamp
             count += 1
         return count
+
+    bridge_extractor = bridge.get_column_extractor()
+    bridge_packed: object | None = None
+    bridge_output_equal: bool | None = None
+    if bridge_extractor is not None:
+        # C# ブリッジの初回 JIT コンパイルが計測へ混入しないよう事前にウォームアップする
+        bridge_packed = bridge_extractor(af_values)
+        python_cols = convert._to_point_columns_python(point_name, af_values)  # noqa: SLF001
+        bridge_cols = convert.to_point_columns(point_name, af_values)
+        bridge_output_equal = _point_columns_equal_including_nan(python_cols, bridge_cols)
 
     timings: dict[str, TimingStats] = {
         "afsdk_recorded_values_ms": _measure(
@@ -564,20 +648,17 @@ def run_benchmark(config: BenchmarkConfig) -> BenchmarkReport:
             ),
             config.repeat,
         ),
-        "timestamp_materialize_ms": _measure(materialize_timestamps, config.repeat),
+        "timestamp_materialize_ms": _measure_with_setup(
+            lambda: point_values_from_parts(point_name, seconds, data, statuses),
+            materialize_only,
+            config.repeat,
+        ),
     }
 
-    bridge_extractor = bridge.get_column_extractor()
-    bridge_packed: object | None = None
-    bridge_output_equal: bool | None = None
     if bridge_extractor is not None:
-        bridge_packed = bridge_extractor(af_values)
         timings["bridge_extract_columns_ms"] = _measure(
             lambda: bridge_extractor(af_values), config.repeat
         )
-        python_cols = convert._to_point_columns_python(point_name, af_values)  # noqa: SLF001
-        bridge_cols = convert.to_point_columns(point_name, af_values)
-        bridge_output_equal = python_cols == bridge_cols
 
     bulk_report: BulkBenchmarkReport | None = None
     if bulk_tags:
@@ -644,10 +725,14 @@ def run_benchmark(config: BenchmarkConfig) -> BenchmarkReport:
                 config.repeat,
             )
         if bridge.is_batch_bridge_loaded():
-            bulk_values_only = [vals for _, vals in bulk_samples]
+            # pythonnet 3 は Python list を IEnumerable<AFValues> へ暗黙変換しないため
+            # .NET の List[AFValues] に詰めて渡す
+            bulk_values_net: List[AFValues] = List[AFValues]()
+            for _, vals in bulk_samples:
+                bulk_values_net.Add(vals)
 
             def bulk_csr_batch() -> int:
-                stream = bridge.iter_batch_stream_results(bulk_values_only)
+                stream = bridge.iter_batch_stream_results(bulk_values_net)
                 assert stream is not None
                 return len(list(stream))
 
@@ -790,7 +875,13 @@ def format_report(report: BenchmarkReport) -> str:
             f"  point_columns_from_buffers: direct={direct_str} | via bytes()={bytes_buf_str}"
         )
         if probe.copy_to_from_buffers_ms is not None:
-            buf_line += f" | via CopyTo={probe.copy_to_from_buffers_ms.min_ms:.3f} ms"
+            copy_suffix = ""
+            if (
+                probe.copy_to_sample_count is not None
+                and probe.copy_to_sample_count != probe.sample_count
+            ):
+                copy_suffix = f" (n={probe.copy_to_sample_count:,})"
+            buf_line += f" | via CopyTo={probe.copy_to_from_buffers_ms.min_ms:.3f} ms{copy_suffix}"
         lines.append(buf_line)
         lines.append(
             f"  typed Int64[]/Double[] direct: ok={probe.typed_arrays_direct_from_buffers_ok} "

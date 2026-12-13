@@ -17,6 +17,7 @@ from afsdk_fake.net import (
     List,
     OneShotEnumerable,
     TimeSpan,
+    check_index,
     require_net_enumerable,
 )
 
@@ -104,8 +105,10 @@ class PIServers:
         return len(self._servers)
 
     def __getitem__(self, key: str | int) -> PIServer | None:
+        if isinstance(key, bool):
+            raise TypeError(f"key must be str or int, not {type(key).__name__}")
         if isinstance(key, int):
-            return self._servers[key]
+            return self._servers[check_index(key, len(self._servers))]
         for candidate in self._servers:
             if candidate.Name.lower() == key.lower():
                 return candidate
@@ -738,10 +741,10 @@ class PIPointList:
         return item in self._points
 
     def __getitem__(self, index: int) -> PIPoint:
-        return self._points[index]
+        return self._points[check_index(index, len(self._points))]
 
     def __setitem__(self, index: int, item: PIPoint) -> None:
-        self._points[index] = item
+        self._points[check_index(index, len(self._points))] = item
 
     def __iter__(self) -> Iterator[PIPoint]:
         return iter(self._points)

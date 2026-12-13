@@ -161,7 +161,9 @@ class AFValues:
         self._items.append(value)
 
     def __getitem__(self, index: int) -> AFValue:
-        return self._items[index]
+        from afsdk_fake.net import check_index
+
+        return self._items[check_index(index, len(self._items))]
 
     def __iter__(self) -> Iterator[AFValue]:
         return iter(self._items)
@@ -187,6 +189,8 @@ class AFElements:
 
     def __getitem__(self, key: str | int) -> "AFElement | None":
         """名前・相対パス（子\\孫）で検索し、見つからなければ None。int は位置。"""
+        if isinstance(key, bool):
+            raise TypeError(f"key must be str or int, not {type(key).__name__}")
         if isinstance(key, int):
             return _at(self._items, key)
         first, separator, rest = _split_path(key, "\\")
@@ -276,6 +280,8 @@ class AFAttributes:
 
     def __getitem__(self, key: str | int) -> "AFAttribute | None":
         """名前・相対パス（子|孫）で検索し、見つからなければ None。int は位置。"""
+        if isinstance(key, bool):
+            raise TypeError(f"key must be str or int, not {type(key).__name__}")
         if isinstance(key, int):
             return _at(self._items, key)
         first, separator, rest = _split_path(key, "|")

@@ -144,26 +144,34 @@ def _event_boundaries(
 
 def _time_weighted_stats(
     weighted: "list[tuple[float, float, datetime, float, datetime]]",
+    good_seconds: float,
     total_seconds: float,
 ) -> dict[AFSummaryTypes, _Stat]:
-    """時間重み付けの統計。weighted は Good な区分ごとの (秒数, 始値, 始時刻, 終値, 終時刻)。"""
-    good_seconds = sum(row[0] for row in weighted)
+    """時間重み付けの統計。
+
+    weighted は有限数値かつ Good な区分ごとの (秒数, 始値, 始時刻, 終値, 終時刻)。
+    """
     stats: dict[AFSummaryTypes, _Stat] = {
         AFSummaryTypes.Count: _Stat(good_seconds),
         AFSummaryTypes.PercentGood: _Stat(
             100.0 * good_seconds / total_seconds if total_seconds > 0 else 0.0
         ),
     }
-    if good_seconds <= 0:
+    numeric_seconds = math.fsum(row[0] for row in weighted)
+    if numeric_seconds <= 0:
         for summary_type in SUMMARY_TYPES:
             stats.setdefault(summary_type, _Stat(None))
         return stats
-    integral = sum(seconds * (v0 + v1) / 2.0 for seconds, v0, _, v1, _ in weighted)
-    square_integral = sum(
-        seconds * (v0 * v0 + v0 * v1 + v1 * v1) / 3.0 for seconds, v0, _, v1, _ in weighted
+    integral = math.fsum(seconds * (v0 + v1) / 2.0 for seconds, v0, _, v1, _ in weighted)
+    average = integral / numeric_seconds
+    # 中心化積分 ∫(v(t) - μ)^2 dt により大きなオフセット値での桁落ちを防ぐ
+    centered_sq = math.fsum(
+        seconds
+        * ((v0 - average) ** 2 + (v0 - average) * (v1 - average) + (v1 - average) ** 2)
+        / 3.0
+        for seconds, v0, _, v1, _ in weighted
     )
-    average = integral / good_seconds
-    variance = max(square_integral / good_seconds - average * average, 0.0)
+    variance = max(centered_sq / numeric_seconds, 0.0)
     candidates = [(v0, t0) for _, v0, t0, _, _ in weighted] + [
         (v1, t1) for _, _, _, v1, t1 in weighted
     ]
@@ -194,6 +202,7 @@ def _time_weighted(archive: Archive, interval: Interval, step: bool) -> dict[AFS
     ]
     breakpoints = [interval.start, *sorted(set(inner)), interval.end]
     weighted: list[tuple[float, float, datetime, float, datetime]] = []
+    good_durations: list[float] = []
     for begin, finish in zip(breakpoints, breakpoints[1:], strict=False):
         seconds = (finish - begin).total_seconds()
         if seconds <= 0:
@@ -201,10 +210,10 @@ def _time_weighted(archive: Archive, interval: Interval, step: bool) -> dict[AFS
         first = archive.interpolate(begin, step)
         if not first.is_good:
             continue
+        good_durations.append(seconds)
         start_value = _as_float(first.value)
         if start_value is None:
-            # 非数値の Good な値は Count / PercentGood の計算にだけ使う
-            weighted.append((seconds, 0.0, begin, 0.0, finish))
+            # 非数値・非有限の Good な値は Count / PercentGood にのみ計上し、数値統計には混ぜない
             continue
         last = archive.left_limit(finish, step)
         end_value = _as_float(last.value) if last.is_good else None
@@ -212,7 +221,7 @@ def _time_weighted(archive: Archive, interval: Interval, step: bool) -> dict[AFS
             (seconds, start_value, begin, start_value if end_value is None else end_value, finish)
         )
     total_seconds = (interval.end - interval.start).total_seconds()
-    return _time_weighted_stats(weighted, total_seconds)
+    return _time_weighted_stats(weighted, math.fsum(good_durations), total_seconds)
 
 
 def _event_weighted(
@@ -270,4 +279,5 @@ def _event_weighted(
 def _as_float(value: object) -> float | None:
     if isinstance(value, bool) or not isinstance(value, int | float):
         return None
-    return float(value)
+    result = float(value)
+    return result if math.isfinite(result) else None
