@@ -10,10 +10,11 @@
 use std::sync::OnceLock;
 
 use pyo3::exceptions::{PyOverflowError, PyTypeError};
+use pyo3::ffi;
 use pyo3::intern;
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
-use pyo3::types::{PyBool, PyFloat, PyInt, PyString, PyTuple};
+use pyo3::types::{PyBool, PyDict, PyFloat, PyInt, PyString, PyTuple};
 
 use crate::enums::{Quality, SummaryType};
 use crate::records::DigitalState;
@@ -31,6 +32,8 @@ struct DateTimeApi {
 }
 
 static DATETIME_API: PyOnceLock<DateTimeApi> = PyOnceLock::new();
+static INVALID_ARGUMENT_ERROR: PyOnceLock<Py<PyAny>> = PyOnceLock::new();
+static MAPPING_ABC: PyOnceLock<Py<PyAny>> = PyOnceLock::new();
 
 fn datetime_api(py: Python<'_>) -> PyResult<&DateTimeApi> {
     DATETIME_API.get_or_try_init(py, || {
@@ -52,16 +55,48 @@ fn datetime_api(py: Python<'_>) -> PyResult<&DateTimeApi> {
 
 /// core の `InvalidArgumentError`（Python で定義したドメイン例外）を作る。
 pub(crate) fn invalid_argument(py: Python<'_>, message: &str) -> PyErr {
-    match py
-        .import("afsdk_wrapper.core.errors")
-        .and_then(|module| module.getattr("InvalidArgumentError"))
-    {
-        Ok(class) => PyErr::from_value(match class.call1((message,)) {
-            Ok(error) => error,
-            Err(error) => return error,
-        }),
+    let class = match INVALID_ARGUMENT_ERROR.get_or_try_init(py, || {
+        py.import("afsdk_wrapper.core.errors")?
+            .getattr("InvalidArgumentError")
+            .map(Bound::unbind)
+    }) {
+        Ok(class) => class.bind(py),
+        Err(error) => return error,
+    };
+    match class.call1((message,)) {
+        Ok(error) => PyErr::from_value(error),
         Err(error) => error,
     }
+}
+
+/// `obj` が `collections.abc.Mapping` であることを検査する（非 `Mapping` は `TypeError`）。
+pub(crate) fn check_is_mapping(obj: &Bound<'_, PyAny>) -> PyResult<()> {
+    if obj.is_instance_of::<PyDict>() {
+        return Ok(());
+    }
+    let py = obj.py();
+    let mapping_abc = MAPPING_ABC.get_or_try_init(py, || {
+        py.import("collections.abc")?
+            .getattr("Mapping")
+            .map(Bound::unbind)
+    })?;
+    if obj.is_instance(mapping_abc.bind(py))? {
+        Ok(())
+    } else {
+        Err(PyTypeError::new_err(format!(
+            "summaries must be a Mapping, not {}",
+            obj.get_type().name()?
+        )))
+    }
+}
+
+/// 内部の `dict` を変更不能な `types.MappingProxyType` で包んだ読み取り専用ビューを作る。
+pub(crate) fn mapping_proxy<'py>(
+    py: Python<'py>,
+    dict: &Bound<'py, PyDict>,
+) -> PyResult<Bound<'py, PyAny>> {
+    // SAFETY: `dict` は有効な `PyDict` であり、GIL 保持下で `PyDictProxy_New` は新しい所有参照を返す。
+    unsafe { Bound::from_owned_ptr_or_err(py, ffi::PyDictProxy_New(dict.as_ptr())) }
 }
 
 /// `obj` が `cls`（またはそのサブクラス）のインスタンスか調べる（exact 一致を先に判定する）。
@@ -78,11 +113,12 @@ fn is_type_or_subclass(obj: &Bound<'_, PyAny>, cls: &Bound<'_, PyAny>) -> PyResu
 fn utc_timestamp<'py>(timestamp: &Bound<'py, PyAny>) -> PyResult<(i64, Bound<'py, PyAny>)> {
     let py = timestamp.py();
     let api = datetime_api(py)?;
-    if !is_type_or_subclass(timestamp, api.datetime.bind(py))? {
+    let exact = timestamp.get_type().is(api.datetime.bind(py));
+    if !exact && !timestamp.is_instance(api.datetime.bind(py))? {
         return Err(PyTypeError::new_err("timestamp must be a datetime"));
     }
     let tzinfo = timestamp.getattr(intern!(py, "tzinfo"))?;
-    if tzinfo.is(api.utc.bind(py)) {
+    if exact && tzinfo.is(api.utc.bind(py)) {
         return Ok((since_epoch_micros(api, timestamp)?, timestamp.clone()));
     }
     if tzinfo.is_none()
@@ -102,62 +138,83 @@ fn utc_timestamp<'py>(timestamp: &Bound<'py, PyAny>) -> PyResult<(i64, Bound<'py
 /// タイムゾーン付きの `datetime` の UNIX エポックからのマイクロ秒。
 fn since_epoch_micros(api: &DateTimeApi, timestamp: &Bound<'_, PyAny>) -> PyResult<i64> {
     let py = timestamp.py();
-    delta_micros(api, &timestamp.sub(api.epoch.bind(py))?)
+    delta_micros_i64(api, &timestamp.sub(api.epoch.bind(py))?)
 }
 
-/// `timedelta` の長さのマイクロ秒（`timedelta // timedelta(microseconds=1)` で正確に求める）。
-fn delta_micros(api: &DateTimeApi, delta: &Bound<'_, PyAny>) -> PyResult<i64> {
+/// `timedelta` の長さのマイクロ秒（`i64`、エポックからの日時差など範囲内が保証される経路向け）。
+fn delta_micros_i64(api: &DateTimeApi, delta: &Bound<'_, PyAny>) -> PyResult<i64> {
     delta.floor_div(api.microsecond.bind(delta.py()))?.extract()
 }
 
-/// `timedelta` の長さをマイクロ秒で返す（`timedelta` は日・秒・マイクロ秒で正確に表す）。
-pub(crate) fn timedelta_micros(delta: &Bound<'_, PyAny>) -> PyResult<i64> {
+/// `timedelta` の長さのマイクロ秒（`i128`、`timedelta.min`〜`timedelta.max` 全域に対応）。
+fn delta_micros_i128(api: &DateTimeApi, delta: &Bound<'_, PyAny>) -> PyResult<i128> {
+    delta.floor_div(api.microsecond.bind(delta.py()))?.extract()
+}
+
+/// `timedelta` の長さをマイクロ秒（`i128`）で返す（`timedelta.min`〜`timedelta.max` 全域で桁あふれしない）。
+pub(crate) fn timedelta_micros_i128(delta: &Bound<'_, PyAny>) -> PyResult<i128> {
     let py = delta.py();
     let api = datetime_api(py)?;
     if !is_type_or_subclass(delta, api.timedelta.bind(py))? {
         return Err(PyTypeError::new_err("interval must be a timedelta"));
     }
-    delta_micros(api, delta)
+    delta_micros_i128(api, delta)
 }
 
-/// `timedelta` を厳密な `timedelta` オブジェクトとマイクロ秒の組にする。
-pub(crate) fn exact_timedelta_and_micros<'py>(
+/// `timedelta` を厳密な `timedelta` オブジェクトとマイクロ秒（`i128`）の組にする。
+pub(crate) fn exact_timedelta_and_micros_i128<'py>(
     delta: &Bound<'py, PyAny>,
-) -> PyResult<(Bound<'py, PyAny>, i64)> {
+) -> PyResult<(Bound<'py, PyAny>, i128)> {
     let py = delta.py();
     let api = datetime_api(py)?;
     let exact = delta.get_type().is(api.timedelta.bind(py));
     if !exact && !delta.is_instance(api.timedelta.bind(py))? {
         return Err(PyTypeError::new_err("interval must be a timedelta"));
     }
-    let micros = delta_micros(api, delta)?;
+    let micros = delta_micros_i128(api, delta)?;
     if exact {
         Ok((delta.clone(), micros))
     } else {
-        Ok((api.timedelta.bind(py).call1((0, 0, micros))?, micros))
+        Ok((timedelta_from_micros_i128(py, micros)?, micros))
     }
 }
 
-/// マイクロ秒の長さを `timedelta` にする。
-pub(crate) fn timedelta_from_micros(py: Python<'_>, micros: i64) -> PyResult<Bound<'_, PyAny>> {
+/// マイクロ秒（`i128`）の長さを `timedelta` にする（`timedelta.min`〜`timedelta.max` 全域に対応）。
+pub(crate) fn timedelta_from_micros_i128(
+    py: Python<'_>,
+    micros: i128,
+) -> PyResult<Bound<'_, PyAny>> {
+    const MICROS_PER_DAY: i128 = 86_400_000_000;
     let api = datetime_api(py)?;
-    api.timedelta.bind(py).call1((0, 0, micros))
+    let days = micros.div_euclid(MICROS_PER_DAY);
+    let rem_day = micros.rem_euclid(MICROS_PER_DAY);
+    let seconds = rem_day / 1_000_000;
+    let microseconds = rem_day % 1_000_000;
+    api.timedelta.bind(py).call1((days, seconds, microseconds))
 }
 
 /// タイムゾーン付きの `datetime`（オフセットは任意）を UNIX エポックからのマイクロ秒にする。
+///
+/// Python 仕様に従い、`tzinfo is None` または `utcoffset() is None` は naive とみなして `InvalidArgumentError`。
 pub(crate) fn aware_micros(timestamp: &Bound<'_, PyAny>) -> PyResult<i64> {
     let py = timestamp.py();
     let api = datetime_api(py)?;
-    if !is_type_or_subclass(timestamp, api.datetime.bind(py))? {
+    let exact = timestamp.get_type().is(api.datetime.bind(py));
+    if !exact && !timestamp.is_instance(api.datetime.bind(py))? {
         return Err(PyTypeError::new_err("time must be a datetime"));
     }
-    if timestamp.getattr(intern!(py, "tzinfo"))?.is_none() {
+    let tzinfo = timestamp.getattr(intern!(py, "tzinfo"))?;
+    if !(exact && tzinfo.is(api.utc.bind(py)))
+        && (tzinfo.is_none() || timestamp.call_method0(intern!(py, "utcoffset"))?.is_none())
+    {
         return Err(invalid_argument(py, "datetime must be timezone-aware"));
     }
     since_epoch_micros(api, timestamp)
 }
 
 /// タイムゾーン付きの `datetime` を UTC の厳密な `datetime` オブジェクトとマイクロ秒の組にする。
+///
+/// UTC 換算で西暦 1〜9999 年を超えるオフセット付き `datetime` も `InvalidArgumentError` にする。
 pub(crate) fn aware_utc_datetime_and_micros<'py>(
     timestamp: &Bound<'py, PyAny>,
 ) -> PyResult<(Bound<'py, PyAny>, i64)> {
@@ -168,14 +225,24 @@ pub(crate) fn aware_utc_datetime_and_micros<'py>(
         return Err(PyTypeError::new_err("time must be a datetime"));
     }
     let tzinfo = timestamp.getattr(intern!(py, "tzinfo"))?;
-    if tzinfo.is_none() {
+    let is_exact_utc = exact && tzinfo.is(api.utc.bind(py));
+    if !is_exact_utc
+        && (tzinfo.is_none() || timestamp.call_method0(intern!(py, "utcoffset"))?.is_none())
+    {
         return Err(invalid_argument(py, "datetime must be timezone-aware"));
     }
     let micros = since_epoch_micros(api, timestamp)?;
-    if exact && tzinfo.is(api.utc.bind(py)) {
+    if is_exact_utc {
         Ok((timestamp.clone(), micros))
     } else {
-        Ok((utc_datetime(py, micros)?, micros))
+        let dt = utc_datetime(py, micros).map_err(|err| {
+            if err.is_instance_of::<PyOverflowError>(py) {
+                invalid_argument(py, &format!("time out of range: {err}"))
+            } else {
+                err
+            }
+        })?;
+        Ok((dt, micros))
     }
 }
 
@@ -440,7 +507,26 @@ impl PIValue {
     }
 
     fn __hash__(&self, py: Python<'_>) -> PyResult<isize> {
-        self.fields(py)?.hash()
+        let value_obj = match &self.value {
+            // CPython 3.10+ は NaN のハッシュを PyFloat のポインタで計算するため、
+            // 毎回一時 PyFloat を作ると hash(v) が変動し `v in {v}` が破綻する。
+            // NaN のときは不変の PIValue 自身のアドレスから安定したハッシュを計算する。
+            PIValueData::Float(v) if v.is_nan() => (std::ptr::from_ref(self) as usize)
+                .into_pyobject(py)?
+                .into_any(),
+            other => other.to_object(py)?,
+        };
+        PyTuple::new(
+            py,
+            [
+                self.timestamp_object(py)?,
+                value_obj,
+                self.quality.into_pyobject(py)?.into_any(),
+                self.substituted.into_pyobject(py)?.to_owned().into_any(),
+                self.annotated.into_pyobject(py)?.to_owned().into_any(),
+            ],
+        )?
+        .hash()
     }
 
     fn __repr__(&self, py: Python<'_>) -> PyResult<String> {
@@ -544,7 +630,7 @@ py_value_record! {
 }
 
 /// 要素がすべて `PIValue` のタプルにする（タプル以外の列も受け付け、タプルに変換する）。
-fn pi_value_tuple<'py>(values: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyTuple>> {
+pub(crate) fn pi_value_tuple<'py>(values: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyTuple>> {
     let tuple = match values.cast::<PyTuple>() {
         Ok(tuple) => tuple.clone(),
         Err(_) => PyTuple::new(
@@ -618,11 +704,12 @@ py_value_record! {
     }
 }
 
-/// 1 つの PI Point のサマリー。`summaries` は種別ごとの値の列（受け取った対応表をそのまま保持する）。
-#[pyclass(frozen, get_all, module = "afsdk_wrapper.core")]
+/// 1 つの PI Point のサマリー。`summaries` は種別ごとの値の列（読み取り専用 `MappingProxyType`）。
+#[pyclass(frozen, module = "afsdk_wrapper.core")]
 pub struct PointSummaries {
     point_name: Py<PyString>,
-    summaries: Py<PyAny>,
+    summaries: Py<PyDict>,
+    summaries_view: Py<PyAny>,
 }
 
 impl PointSummaries {
@@ -630,48 +717,98 @@ impl PointSummaries {
         &self.point_name
     }
 
-    fn eq_fields(&self, py: Python<'_>, other: &Self) -> PyResult<bool> {
-        Ok(self
-            .point_name
-            .bind(py)
-            .as_any()
-            .eq(other.point_name.bind(py))?
-            && self.summaries.bind(py).eq(other.summaries.bind(py))?)
-    }
-
-    fn fields<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyTuple>> {
-        PyTuple::new(
-            py,
-            [
-                self.point_name.bind(py).clone().into_any(),
-                self.summaries.bind(py).clone(),
-            ],
-        )
+    /// 検証済みの内部 `PyDict` から直接作る（再検証を省く）。
+    pub(crate) fn from_checked_dict(
+        py: Python<'_>,
+        point_name: Bound<'_, PyString>,
+        summaries: Bound<'_, PyDict>,
+    ) -> PyResult<Self> {
+        let summaries_view = mapping_proxy(py, &summaries)?;
+        Ok(Self {
+            point_name: point_name.unbind(),
+            summaries: summaries.unbind(),
+            summaries_view: summaries_view.unbind(),
+        })
     }
 }
 
-py_value_record! {
-    PointSummaries { point_name, summaries }
+fn validate_summary_entry(key: &Bound<'_, PyAny>, values: &Bound<'_, PyAny>) -> PyResult<()> {
+    if key.cast::<SummaryType>().is_err() {
+        return Err(PyTypeError::new_err("summaries keys must be SummaryType"));
+    }
+    if values.cast::<PyTuple>().is_err() {
+        return Err(PyTypeError::new_err(
+            "summaries values must be tuples of PIValue",
+        ));
+    }
+    pi_value_tuple(values)?;
+    Ok(())
+}
 
+#[pymethods]
+impl PointSummaries {
     #[new]
-    fn py_new(point_name: Bound<'_, PyString>, summaries: Bound<'_, PyAny>) -> PyResult<Self> {
+    fn py_new(point_name: Bound<'_, PyString>, summaries: &Bound<'_, PyAny>) -> PyResult<Self> {
         let py = summaries.py();
-        for item in summaries.call_method0(intern!(py, "items"))?.try_iter()? {
-            let (key, values): (Bound<'_, PyAny>, Bound<'_, PyAny>) = item?.extract()?;
-            if key.cast::<SummaryType>().is_err() {
-                return Err(PyTypeError::new_err("summaries keys must be SummaryType"));
+        check_is_mapping(summaries)?;
+        let copied = PyDict::new(py);
+        if let Ok(dict) = summaries.cast::<PyDict>() {
+            for (key, values) in dict.iter() {
+                validate_summary_entry(&key, &values)?;
+                copied.set_item(key, values)?;
             }
-            if values.cast::<PyTuple>().is_err() {
-                return Err(PyTypeError::new_err(
-                    "summaries values must be tuples of PIValue",
-                ));
+        } else {
+            for item in summaries.call_method0(intern!(py, "items"))?.try_iter()? {
+                let (key, values): (Bound<'_, PyAny>, Bound<'_, PyAny>) = item?.extract()?;
+                validate_summary_entry(&key, &values)?;
+                copied.set_item(key, values)?;
             }
-            pi_value_tuple(&values)?;
         }
-        Ok(PointSummaries {
-            point_name: point_name.unbind(),
-            summaries: summaries.unbind(),
-        })
+        Self::from_checked_dict(py, point_name, copied)
+    }
+
+    #[getter]
+    fn point_name<'py>(&self, py: Python<'py>) -> Bound<'py, PyString> {
+        self.point_name.bind(py).clone()
+    }
+
+    #[getter]
+    fn summaries<'py>(&self, py: Python<'py>) -> Bound<'py, PyAny> {
+        self.summaries_view.bind(py).clone()
+    }
+
+    #[classattr]
+    fn __match_args__(py: Python<'_>) -> PyResult<Bound<'_, PyTuple>> {
+        PyTuple::new(py, ["point_name", "summaries"])
+    }
+
+    fn __eq__(&self, other: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+        let py = other.py();
+        match other.cast::<PointSummaries>() {
+            Ok(other) => {
+                let rhs = other.get();
+                let equal = self
+                    .point_name
+                    .bind(py)
+                    .as_any()
+                    .eq(rhs.point_name.bind(py))?
+                    && self
+                        .summaries
+                        .bind(py)
+                        .as_any()
+                        .eq(rhs.summaries.bind(py))?;
+                Ok(equal.into_pyobject(py)?.to_owned().into_any().unbind())
+            }
+            Err(_) => Ok(py.NotImplemented()),
+        }
+    }
+
+    fn __repr__(&self, py: Python<'_>) -> PyResult<String> {
+        Ok(format!(
+            "PointSummaries(point_name={}, summaries={})",
+            self.point_name.bind(py).repr()?,
+            self.summaries.bind(py).repr()?
+        ))
     }
 }
 

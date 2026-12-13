@@ -5,10 +5,12 @@
 
 from afsdk_wrapper.core.chunking import (
     advance_chunk_cursor,
+    check_interpolated_window,
     check_summary_window,
     concat_point_columns,
     concat_point_summary_columns,
     plan_time_windows,
+    reverse_point_columns,
     slice_point_columns,
 )
 from afsdk_wrapper.core.conversion import (
@@ -125,6 +127,7 @@ __all__ = [
     "advance_chunk_cursor",
     "boundary_type_af_value",
     "calculation_basis_af_value",
+    "check_interpolated_window",
     "check_monotonic_times",
     "check_positive",
     "check_summary_window",
@@ -152,6 +155,7 @@ __all__ = [
     "point_values_from_parts",
     "quality_from_status",
     "retrieval_mode_af_value",
+    "reverse_point_columns",
     "slice_point_columns",
     "summary_type_from_af_value",
     "summary_types_af_value",

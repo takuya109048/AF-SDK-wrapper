@@ -8,8 +8,9 @@ use afsdk_core::{
     AssetPath, BoundaryType, CalculationBasis, ChunkCursorStep, CivilDateTime, CursorBoundary,
     PIValue, PIValueData, PageType, PointError, PointErrorKind, PointSummaries, PointType,
     PointValue, PointValues, Quality, RetrievalMode, StatusFlags, SummaryType,
-    TimestampCalculation, UtcTimestamp, advance_chunk_cursor, asset_path, check_monotonic_times,
-    check_positive, check_summary_window, concat_point_summary_columns, order_results,
+    TimestampCalculation, UtcTimestamp, advance_chunk_cursor, asset_path,
+    check_interpolated_window, check_monotonic_times, check_positive, check_summary_window,
+    concat_point_summary_columns, order_results, plan_time_window_count_with_min_last,
     plan_time_windows, plan_time_windows_with_min_last, point_columns_batch_from_le_bytes,
     point_columns_from_le_bytes, point_columns_from_parts,
     point_summary_columns_batch_from_le_bytes, point_summary_columns_from_parts,
@@ -1204,15 +1205,20 @@ fn plan_windows(
 ) -> Result<Vec<(UtcTimestamp, UtcTimestamp)>, afsdk_core::CoreError> {
     let start = UtcTimestamp::from_micros(input["start_us"].as_i64().expect("start_us"));
     let end = UtcTimestamp::from_micros(input["end_us"].as_i64().expect("end_us"));
-    let window_us = input["window_us"].as_i64().expect("window_us");
+    let window_us = i128::from(input["window_us"].as_i64().expect("window_us"));
     match input.get("min_last_us") {
         None => plan_time_windows(start, end, window_us),
-        Some(min_last) => plan_time_windows_with_min_last(
-            start,
-            end,
-            window_us,
-            min_last.as_i64().expect("min_last_us"),
-        ),
+        Some(min_last) => {
+            let min_last_us = i128::from(min_last.as_i64().expect("min_last_us"));
+            let count = plan_time_window_count_with_min_last(start, end, window_us, min_last_us);
+            let windows = plan_time_windows_with_min_last(start, end, window_us, min_last_us);
+            match (&count, &windows) {
+                (Ok(n), Ok(w)) => assert_eq!(*n, w.len()),
+                (Err(_), Err(_)) => {}
+                _ => panic!("count and windows result mismatch: {count:?} vs {windows:?}"),
+            }
+            windows
+        }
     }
 }
 
@@ -1233,15 +1239,51 @@ fn parse_calculation_basis(value: &str) -> CalculationBasis {
     }
 }
 
+/// fixture の入力で `check_interpolated_window` を呼ぶ。
+fn check_interpolated_window_input(input: &serde_json::Value) -> Result<(), afsdk_core::CoreError> {
+    check_interpolated_window(
+        UtcTimestamp::from_micros(input["start_us"].as_i64().expect("start_us")),
+        UtcTimestamp::from_micros(input["end_us"].as_i64().expect("end_us")),
+        i128::from(input["interval_us"].as_i64().expect("interval_us")),
+        i128::from(input["window_us"].as_i64().expect("window_us")),
+    )
+}
+
+#[test]
+fn interpolated_window_matches_shared_fixtures() {
+    let content =
+        fs::read_to_string(fixture_path("chunking")).expect("chunking.json must be readable");
+    let fixture: serde_json::Value =
+        serde_json::from_str(&content).expect("chunking.json must be valid JSON");
+    for case in fixture["interpolated_window_cases"]
+        .as_array()
+        .expect("interpolated_window_cases must be an array")
+    {
+        let name = case["name"].as_str().expect("name must be a string");
+        check_interpolated_window_input(&case["input"])
+            .unwrap_or_else(|err| panic!("interpolated window case '{name}' failed: {err}"));
+    }
+    for case in fixture["interpolated_window_error_cases"]
+        .as_array()
+        .expect("interpolated_window_error_cases must be an array")
+    {
+        let name = case["name"].as_str().expect("name must be a string");
+        assert!(
+            check_interpolated_window_input(&case["input"]).is_err(),
+            "interpolated window error case '{name}' unexpectedly succeeded"
+        );
+    }
+}
+
 /// fixture の入力で `check_summary_window` を呼ぶ。
 fn check_summary_window_input(
     input: &serde_json::Value,
-) -> Result<Option<i64>, afsdk_core::CoreError> {
+) -> Result<Option<i128>, afsdk_core::CoreError> {
     check_summary_window(
         UtcTimestamp::from_micros(input["start_us"].as_i64().expect("start_us")),
         UtcTimestamp::from_micros(input["end_us"].as_i64().expect("end_us")),
-        input["duration_us"].as_i64().expect("duration_us"),
-        input["window_us"].as_i64().expect("window_us"),
+        i128::from(input["duration_us"].as_i64().expect("duration_us")),
+        i128::from(input["window_us"].as_i64().expect("window_us")),
         parse_calculation_basis(input["basis"].as_str().expect("basis")),
     )
 }
@@ -1261,7 +1303,7 @@ fn summary_window_matches_shared_fixtures() {
             .unwrap_or_else(|err| panic!("summary window case '{name}' failed: {err}"));
         assert_eq!(
             actual,
-            case["expected_min_last_us"].as_i64(),
+            case["expected_min_last_us"].as_i64().map(i128::from),
             "mismatch in summary window case '{name}'"
         );
     }

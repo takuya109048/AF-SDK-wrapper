@@ -1,7 +1,9 @@
 //! 引数と AF のパスの検査（`afsdk_core::validation` への委譲。`src/afsdk_wrapper/core/README.md`）。
 
 use afsdk_core::{AssetPath, CoreError};
+use pyo3::exceptions::PyTypeError;
 use pyo3::prelude::*;
+use pyo3::types::PyBool;
 
 use crate::values::invalid_argument;
 
@@ -11,10 +13,16 @@ fn core_error(py: Python<'_>, error: CoreError) -> PyErr {
     }
 }
 
-/// `value` が正の整数か検査する。0 以下は `InvalidArgumentError`（`<name> must be positive`）。
+/// `value` が正の整数か検査する。0 以下は `InvalidArgumentError`（`<name> must be positive`）、`bool` は `TypeError`。
 #[pyfunction]
-pub fn check_positive(py: Python<'_>, name: &str, value: i64) -> PyResult<()> {
-    afsdk_core::check_positive(name, value).map_err(|error| core_error(py, error))
+pub fn check_positive(py: Python<'_>, name: &str, value: &Bound<'_, PyAny>) -> PyResult<()> {
+    if value.is_instance_of::<PyBool>() {
+        return Err(PyTypeError::new_err(format!(
+            "{name} must be an int, not bool"
+        )));
+    }
+    let int_value: i64 = value.extract()?;
+    afsdk_core::check_positive(name, int_value).map_err(|error| core_error(py, error))
 }
 
 /// 時刻の列（UNIX エポックからの秒）が単調（非減少または非増加）か検査する。

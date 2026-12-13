@@ -127,6 +127,6 @@ values = client.recorded_values(["Plant.Flow", "Plant.Valve"], "*-1d", "*")
 | `DatabaseNotFoundError` | 指定した AF データベースがない、または既定の AF データベースがない |
 | `AssetNotFoundError` | `AFClient` で指定したパスの要素・属性がない |
 | `PointDataError` | 単一のタグ名の呼び出しで PI Data Archive がエラーを返した（`PIException`）、または一括取得全体が失敗した |
-| `InvalidArgumentError` | 引数の不正（AF SDK の `ArgumentException` 系・`FormatException`、タイムゾーンのない `datetime`、チャンク分割時のカーソル進行停滞など） |
+| `InvalidArgumentError` | 引数の不正（AF SDK・.NET の `ArgumentException` 系・`FormatException`・`OverflowException`、タイムゾーンのない `datetime`、チャンク分割時のカーソル進行停滞など） |
 
-- 一括取得で PI Data Archive 全体のエラー（`PIException`、`AggregateException`、または `OperationCanceledException` と `PIPagingConfiguration.Error` に格納された例外・`AggregateException`）が送出された場合も `PointDataError` にする（内部例外がすべて `ArgumentException` / `FormatException` の場合は `InvalidArgumentError`）
+- 一括取得で PI Data Archive 全体のエラー（`PIException`、`AggregateException`、または `OperationCanceledException` と `PIPagingConfiguration.Error` に格納された例外・`AggregateException`）が送出された場合も `PointDataError` にする（内部例外がすべて `ArgumentException` / `FormatException` / `OverflowException` の場合は `InvalidArgumentError`）

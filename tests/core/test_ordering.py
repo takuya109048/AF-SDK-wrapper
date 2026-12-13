@@ -33,3 +33,9 @@ def test_duplicated_requests_share_the_same_object() -> None:
 def test_not_found_message() -> None:
     (error,) = order_results(["X"], [])
     assert error == PointError("X", PointErrorKind.NOT_FOUND, "PI Point not found: X")
+
+
+def test_rejects_bare_str_and_bytes_requested() -> None:
+    for bad in ("AB", b"AB", bytearray(b"AB")):
+        with pytest.raises(TypeError):
+            order_results(bad, [])  # type: ignore[arg-type]

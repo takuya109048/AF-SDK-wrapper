@@ -527,13 +527,53 @@ pub fn concat_point_columns(chunks: &[PointColumns]) -> Result<PointColumns, Cor
     concat_column_slices(first.point_name.clone(), &slices)
 }
 
+/// [`PointColumns`] の全列を逆順にした新しい [`PointColumns`] を返す。
+///
+/// 降順取得で終端の単一時刻ページを `RecordedValues(AFTimeRange(end, end))` で取得した後に、
+/// 降順チャンクと向きをそろえるために使う。
+#[must_use]
+pub fn reverse_point_columns(columns: &PointColumns) -> PointColumns {
+    PointColumns {
+        point_name: columns.point_name.clone(),
+        timestamps_us: columns.timestamps_us.iter().rev().copied().collect(),
+        values: columns.values.iter().rev().copied().collect(),
+        qualities: columns.qualities.iter().rev().copied().collect(),
+        flags: columns.flags.iter().rev().copied().collect(),
+    }
+}
+
 /// 1 つの PI Point のサマリーを、サマリー種別ごとの [`PointColumns`] で保持する列指向表現。
 ///
-/// `summaries` は AF SDK の結果の順を保つ（Python 側の `dict` の順と一致させる）。
-#[derive(Debug, Clone, PartialEq)]
+/// `summaries` は AF SDK の結果の順を保つ（Python 側の対応表の順と一致させる）。
+/// [`PartialEq`] は Python 版と同じく種別の順に依らず比較する。
+#[derive(Debug, Clone)]
 pub struct PointSummaryColumns {
     pub point_name: String,
     pub summaries: Vec<(SummaryType, PointColumns)>,
+}
+
+impl PartialEq for PointSummaryColumns {
+    fn eq(&self, other: &Self) -> bool {
+        if self.point_name != other.point_name || self.summaries.len() != other.summaries.len() {
+            return false;
+        }
+        let mut matched = vec![false; other.summaries.len()];
+        for (summary_type, columns) in &self.summaries {
+            let Some(pos) =
+                other
+                    .summaries
+                    .iter()
+                    .enumerate()
+                    .position(|(idx, (other_type, other_cols))| {
+                        !matched[idx] && other_type == summary_type && other_cols == columns
+                    })
+            else {
+                return false;
+            };
+            matched[pos] = true;
+        }
+        true
+    }
 }
 
 impl HasPointName for PointSummaryColumns {
@@ -673,6 +713,13 @@ pub struct SummaryEntryGroup {
 /// 変わるか、同じ種別が現在のグループに既にあれば、新しいタグの結果が始まったとみなす
 /// （同じ PI Point が続けて現れても、種別の重複で区切れる）。
 ///
+/// # グルーピング規約
+///
+/// 連続して現れる同一 PI Point 名の複数グループは、同じ種別集合（少なくとも 1 つ重複する種別）
+/// を持つ前提（AF SDK の `PIPointList.Summaries` / `Summary` は要求した同一種別集合を
+/// 全タグに対して返す）。互いに素な種別集合を持つ同一タグの結果を連続して渡した場合は
+/// 1 グループに結合されるため、呼び出し側は同一種別集合のバッチを渡すこと。
+///
 /// # Errors
 ///
 /// - `point_names` と `summary_types` の長さが異なる場合
@@ -784,12 +831,13 @@ pub fn check_summary_column_name(point_name: &str, column_name: &str) -> Result<
 
 /// 複数チャンクの [`PointSummaryColumns`] のサマリー種別の並びを検査し、先頭チャンクの順で返す。
 ///
-/// 各チャンクは同じ `point_name` と同じサマリー種別の集合を持たなければならない（順は問わない）。
+/// 各チャンクは同じ `point_name` と同じサマリー種別の集合（重複なし）を持たなければならない（順は問わない）。
 /// 戻り値の `i` 番目の要素は、先頭チャンクの `i` 番目の種別が各チャンクで何番目にあるかの列。
 ///
 /// # Errors
 ///
 /// - `chunks` が空の場合
+/// - 先頭チャンクに重複するサマリー種別がある場合
 /// - `point_name` またはサマリー種別の集合が先頭チャンクと異なるチャンクがある場合
 pub fn plan_summary_columns_concat<'a, I>(
     chunks: I,
@@ -803,6 +851,13 @@ where
             "chunks must not be empty".to_owned(),
         ));
     };
+    for (idx, summary_type) in first_types.iter().enumerate() {
+        if first_types[..idx].contains(summary_type) {
+            return Err(CoreError::InvalidArgument(format!(
+                "duplicate summary type in concat_point_summary_columns: {summary_type:?}"
+            )));
+        }
+    }
     let mut positions: Vec<Vec<usize>> = (0..first_types.len()).map(|i| vec![i]).collect();
     for (name, types) in iter {
         if name != first_name {
@@ -833,10 +888,16 @@ where
 /// # Errors
 ///
 /// - `chunks` が空の場合
+/// - いずれかのチャンクに重複した種別、または内側列の `point_name` 不一致がある場合
 /// - `point_name` またはサマリー種別の集合が先頭チャンクと異なるチャンクがある場合
 pub fn concat_point_summary_columns(
     chunks: &[PointSummaryColumns],
 ) -> Result<PointSummaryColumns, CoreError> {
+    for chunk in chunks {
+        for (_, column) in &chunk.summaries {
+            check_summary_column_name(&chunk.point_name, &column.point_name)?;
+        }
+    }
     let type_lists: Vec<Vec<SummaryType>> = chunks
         .iter()
         .map(|chunk| chunk.summaries.iter().map(|(t, _)| *t).collect())
@@ -903,6 +964,17 @@ mod tests {
             first.summaries.iter().map(|(t, _)| *t).collect::<Vec<_>>(),
             vec![SummaryType::Average, SummaryType::Count]
         );
+        // 種別の順が異なる PointSummaryColumns でも等価とみなす（Python 版と一致）
+        let reordered = point_summary_columns_from_parts(
+            "A",
+            &[128, 2],
+            vec![
+                column("A", &[0, 10], &[5.0, 6.0]),
+                column("A", &[0, 10], &[1.0, 2.0]),
+            ],
+        )
+        .expect("valid summary columns");
+        assert_eq!(first, reordered);
         // 2 番目のチャンクは種別の順が異なってもよい
         let second = point_summary_columns_from_parts(
             "A",
@@ -994,6 +1066,21 @@ mod tests {
                 .expect("valid");
         assert!(concat_point_summary_columns(&[a.clone(), b]).is_err());
         assert!(concat_point_summary_columns(&[a, a_count]).is_err());
+
+        // 先頭チャンクの重複種別は拒否する
+        assert!(
+            plan_summary_columns_concat([
+                ("A", &[SummaryType::Average, SummaryType::Average][..]),
+                ("A", &[SummaryType::Average, SummaryType::Count][..]),
+            ])
+            .is_err()
+        );
+        // 内側列の point_name 不一致も concat で拒否する
+        let bad_inner = PointSummaryColumns {
+            point_name: "A".to_owned(),
+            summaries: vec![(SummaryType::Average, column("OTHER", &[0], &[1.0]))],
+        };
+        assert!(concat_point_summary_columns(&[bad_inner]).is_err());
     }
 
     #[test]
@@ -1035,7 +1122,7 @@ mod tests {
     }
 
     #[test]
-    fn slices_and_concatenates_columns() {
+    fn slices_reverses_and_concatenates_columns() {
         let a = point_columns_from_parts("Plant.Flow", &[0.0, 1.0], &[Some(1.0), None], &[192, 0])
             .expect("chunk a");
         let b = point_columns_from_parts("Plant.Flow", &[2.0], &[Some(3.0)], &[192]).expect("b");
@@ -1046,6 +1133,20 @@ mod tests {
         assert!(slice_point_columns(&combined, 2, 1).is_err());
         assert!(slice_point_columns(&combined, 0, 4).is_err());
         assert!(concat_point_columns(&[]).is_err());
+
+        let rev = reverse_point_columns(&combined);
+        assert_eq!(rev.point_name, "Plant.Flow");
+        assert_eq!(rev.timestamps_us, vec![2_000_000, 1_000_000, 0]);
+        assert_eq!(rev.values[0], 3.0);
+        assert!(rev.values[1].is_nan());
+        assert_eq!(rev.values[2], 1.0);
+        assert_eq!(
+            rev.qualities,
+            vec![COLUMN_QUALITY_GOOD, COLUMN_QUALITY_BAD, COLUMN_QUALITY_GOOD]
+        );
+        assert_eq!(rev.flags, vec![COLUMN_FLAG_NUMERIC, 0, COLUMN_FLAG_NUMERIC]);
+        assert_eq!(reverse_point_columns(&rev), combined);
+
         let other = point_columns_from_parts("Other", &[0.0], &[Some(1.0)], &[192]).expect("other");
         assert!(concat_point_columns(&[combined, other]).is_err());
     }

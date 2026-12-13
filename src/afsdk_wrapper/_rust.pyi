@@ -6,7 +6,7 @@
 
 from collections.abc import Buffer, Iterable, Mapping, Sequence
 from datetime import datetime, timedelta
-from typing import ClassVar, final
+from typing import ClassVar, Never, final
 
 @final
 class Quality:
@@ -330,6 +330,9 @@ COLUMN_FLAG_NUMERIC: int
 class PointColumns:
     """1 つの PI Point の値の列指向表現（読み取り専用 1D memoryview）。"""
 
+    __hash__: ClassVar[None]  # type: ignore[assignment]
+
+    def __init__(self, _never: Never, /) -> None: ...
     @property
     def point_name(self) -> str: ...
     @property
@@ -346,18 +349,20 @@ class PointColumns:
 class PointSummaryColumns:
     """1 つの PI Point のサマリーを種別ごとの PointColumns で保持する列指向表現。"""
 
+    __hash__: ClassVar[None]  # type: ignore[assignment]
     __match_args__: ClassVar[tuple[str, ...]]
 
     def __init__(self, point_name: str, summaries: Mapping[SummaryType, PointColumns]) -> None: ...
     @property
     def point_name(self) -> str: ...
     @property
-    def summaries(self) -> dict[SummaryType, PointColumns]: ...
+    def summaries(self) -> Mapping[SummaryType, PointColumns]: ...
 
 @final
 class PointSummaries:
     """1 つの PI Point のサマリー。summaries は種別ごとの値の列。"""
 
+    __hash__: ClassVar[None]  # type: ignore[assignment]
     __match_args__: ClassVar[tuple[str, ...]]
 
     def __init__(
@@ -422,6 +427,7 @@ def point_columns_batch_from_buffers(
 def slice_point_columns(
     columns: PointColumns, start: int, end: int | None = None
 ) -> PointColumns: ...
+def reverse_point_columns(columns: PointColumns) -> PointColumns: ...
 def concat_point_columns(chunks: Iterable[PointColumns]) -> PointColumns: ...
 def point_summary_columns_from_parts(
     point_name: str, summary_types: Sequence[int], columns: Iterable[PointColumns]
@@ -467,6 +473,12 @@ def plan_time_windows(
     *,
     min_last_window: timedelta | None = None,
 ) -> tuple[tuple[datetime, datetime], ...]: ...
+def check_interpolated_window(
+    start: datetime,
+    end: datetime,
+    interval: timedelta,
+    window: timedelta,
+) -> None: ...
 def check_summary_window(
     start: datetime,
     end: datetime,

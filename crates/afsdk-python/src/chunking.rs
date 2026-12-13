@@ -9,12 +9,12 @@ use afsdk_core::{CoreError, UtcTimestamp};
 use pyo3::exceptions::{PyBufferError, PyTypeError};
 use pyo3::ffi;
 use pyo3::prelude::*;
-use pyo3::types::{PyByteArray, PyBytes, PyList, PyTuple};
+use pyo3::types::{PyList, PyTuple};
 
 use crate::enums::CalculationBasis;
 use crate::values::{
-    aware_micros, aware_utc_datetime_and_micros, exact_timedelta_and_micros, invalid_argument,
-    timedelta_from_micros, timedelta_micros,
+    aware_micros, aware_utc_datetime_and_micros, exact_timedelta_and_micros_i128, invalid_argument,
+    timedelta_from_micros_i128, timedelta_micros_i128,
 };
 
 fn core_error(py: Python<'_>, error: CoreError) -> PyErr {
@@ -59,9 +59,12 @@ impl From<CursorBoundary> for afsdk_core::CursorBoundary {
 #[pymethods]
 impl CursorBoundary {
     #[new]
-    fn py_new(py: Python<'_>, timestamp_us: i64, count_at_timestamp: i64) -> PyResult<Self> {
+    fn py_new(py: Python<'_>, timestamp_us: i64, count_at_timestamp: i128) -> PyResult<Self> {
+        if count_at_timestamp <= 0 {
+            return Err(invalid_argument(py, "count_at_timestamp must be positive"));
+        }
         let count = usize::try_from(count_at_timestamp)
-            .map_err(|_| invalid_argument(py, "count_at_timestamp must be positive"))?;
+            .map_err(|_| invalid_argument(py, "count_at_timestamp out of range"))?;
         let core = afsdk_core::CursorBoundary::new(timestamp_us, count)
             .map_err(|err| core_error(py, err))?;
         Ok(Self::from(core))
@@ -162,8 +165,7 @@ fn make_pair<'py>(
 /// 時間範囲 `[start, end]` を幅 `window` の連続した UTC の部分時間範囲に分割する。
 ///
 /// `min_last_window` を指定すると、最後の窓の幅がそれ未満の間は直前の窓に結合する
-/// （`afsdk_core::plan_time_windows_with_min_last`）。結合は末尾の窓だけに影響するため、
-/// 先頭から `count - 1` 個の窓は結合しない場合と同じになる。
+/// （窓数は `afsdk_core::plan_time_window_count_with_min_last` で O(1) 計算する）。
 #[pyfunction]
 #[pyo3(signature = (start, end, window, *, min_last_window=None))]
 pub fn plan_time_windows<'py>(
@@ -175,7 +177,7 @@ pub fn plan_time_windows<'py>(
 ) -> PyResult<Bound<'py, PyAny>> {
     let (start_dt, start_us) = aware_utc_datetime_and_micros(start)?;
     let (end_dt, end_us) = aware_utc_datetime_and_micros(end)?;
-    let (step_td, window_us) = exact_timedelta_and_micros(window)?;
+    let (step_td, window_us) = exact_timedelta_and_micros_i128(window)?;
     let count = match min_last_window {
         None => afsdk_core::plan_time_window_count(
             UtcTimestamp::from_micros(start_us),
@@ -183,14 +185,13 @@ pub fn plan_time_windows<'py>(
             window_us,
         ),
         Some(min_last) => {
-            let (_, min_last_us) = exact_timedelta_and_micros(min_last)?;
-            afsdk_core::plan_time_windows_with_min_last(
+            let min_last_us = timedelta_micros_i128(min_last)?;
+            afsdk_core::plan_time_window_count_with_min_last(
                 UtcTimestamp::from_micros(start_us),
                 UtcTimestamp::from_micros(end_us),
                 window_us,
                 min_last_us,
             )
-            .map(|windows| windows.len())
         }
     }
     .map_err(|err| core_error(py, err))?;
@@ -373,11 +374,10 @@ pub fn advance_chunk_cursor(
     };
     let prev_core = previous.map(afsdk_core::CursorBoundary::from);
 
-    // `PointColumns.timestamps_us` などの 1D int64 バッファはゼロコピーで直接判定する（O(skip + tail)）
+    // `PointColumns.timestamps_us` などの 1D int64 バッファはゼロコピーで直接判定する（O(skip + tail)）。
+    // `bytes` / `bytearray` や非 int64 バッファ（`array('i')` 等）もここでフォーマット検査して TypeError にする。
     if !timestamps_us.is_instance_of::<PyList>()
         && !timestamps_us.is_instance_of::<PyTuple>()
-        && !timestamps_us.is_instance_of::<PyBytes>()
-        && !timestamps_us.is_instance_of::<PyByteArray>()
         && let Some(buf_res) = Int64BufferView::try_acquire(timestamps_us)
     {
         let buf = buf_res?;
@@ -412,6 +412,28 @@ pub fn advance_chunk_cursor(
     Ok(ChunkCursorStep::from(step))
 }
 
+/// 内挿値の時間窓分割の条件を検査する（`afsdk_core::check_interpolated_window`）。
+#[pyfunction]
+pub fn check_interpolated_window(
+    py: Python<'_>,
+    start: &Bound<'_, PyAny>,
+    end: &Bound<'_, PyAny>,
+    interval: &Bound<'_, PyAny>,
+    window: &Bound<'_, PyAny>,
+) -> PyResult<()> {
+    let start_us = aware_micros(start)?;
+    let end_us = aware_micros(end)?;
+    let interval_us = timedelta_micros_i128(interval)?;
+    let window_us = timedelta_micros_i128(window)?;
+    afsdk_core::check_interpolated_window(
+        UtcTimestamp::from_micros(start_us),
+        UtcTimestamp::from_micros(end_us),
+        interval_us,
+        window_us,
+    )
+    .map_err(|err| core_error(py, err))
+}
+
 /// サマリーの時間窓分割の条件を検査し、最後の窓の最小幅を返す（`afsdk_core::check_summary_window`）。
 ///
 /// イベント重み付けなら `plan_time_windows` の `min_last_window` に渡す `timedelta`、
@@ -427,8 +449,8 @@ pub fn check_summary_window<'py>(
 ) -> PyResult<Option<Bound<'py, PyAny>>> {
     let start_us = aware_micros(start)?;
     let end_us = aware_micros(end)?;
-    let duration_us = timedelta_micros(duration)?;
-    let window_us = timedelta_micros(window)?;
+    let duration_us = timedelta_micros_i128(duration)?;
+    let window_us = timedelta_micros_i128(window)?;
     let min_last = afsdk_core::check_summary_window(
         UtcTimestamp::from_micros(start_us),
         UtcTimestamp::from_micros(end_us),
@@ -438,7 +460,7 @@ pub fn check_summary_window<'py>(
     )
     .map_err(|err| core_error(py, err))?;
     min_last
-        .map(|micros| timedelta_from_micros(py, micros))
+        .map(|micros| timedelta_from_micros_i128(py, micros))
         .transpose()
 }
 
@@ -448,6 +470,7 @@ pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<ChunkCursorStep>()?;
     module.add_function(wrap_pyfunction!(plan_time_windows, module)?)?;
     module.add_function(wrap_pyfunction!(advance_chunk_cursor, module)?)?;
+    module.add_function(wrap_pyfunction!(check_interpolated_window, module)?)?;
     module.add_function(wrap_pyfunction!(check_summary_window, module)?)?;
     Ok(())
 }

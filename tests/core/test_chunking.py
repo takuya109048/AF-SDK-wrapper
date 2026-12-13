@@ -6,7 +6,7 @@ import array
 import gc
 import math
 import struct
-from datetime import UTC, datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta, timezone, tzinfo
 
 import pytest
 from fixture_data import load_fixture
@@ -19,10 +19,12 @@ from afsdk_wrapper.core import (
     InvalidArgumentError,
     PointColumns,
     advance_chunk_cursor,
+    check_interpolated_window,
     check_summary_window,
     concat_point_columns,
     plan_time_windows,
     point_columns_from_parts,
+    reverse_point_columns,
     slice_point_columns,
 )
 
@@ -49,6 +51,15 @@ def _plan_windows(inp: dict) -> tuple[tuple[datetime, datetime], ...]:
     )
 
 
+def _check_interpolated_window(inp: dict) -> None:
+    check_interpolated_window(
+        _dt(inp["start_us"]),
+        _dt(inp["end_us"]),
+        timedelta(microseconds=inp["interval_us"]),
+        timedelta(microseconds=inp["window_us"]),
+    )
+
+
 def _check_summary_window(inp: dict) -> timedelta | None:
     return check_summary_window(
         _dt(inp["start_us"]),
@@ -57,6 +68,43 @@ def _check_summary_window(inp: dict) -> timedelta | None:
         timedelta(microseconds=inp["window_us"]),
         CalculationBasis(inp["basis"]),
     )
+
+
+class TestCheckInterpolatedWindow:
+    @pytest.mark.parametrize(
+        "case",
+        FIXTURE["interpolated_window_cases"],
+        ids=[str(case["name"]) for case in FIXTURE["interpolated_window_cases"]],
+    )
+    def test_matches_shared_fixture(self, case: dict) -> None:
+        _check_interpolated_window(case["input"])
+
+    @pytest.mark.parametrize(
+        "case",
+        FIXTURE["interpolated_window_error_cases"],
+        ids=[str(case["name"]) for case in FIXTURE["interpolated_window_error_cases"]],
+    )
+    def test_errors_match_shared_fixture(self, case: dict) -> None:
+        with pytest.raises(InvalidArgumentError):
+            _check_interpolated_window(case["input"])
+
+    def test_rejects_naive_civil_out_of_range_and_wrong_types(self) -> None:
+        hour = timedelta(hours=1)
+        past_max = datetime(9999, 12, 31, 23, 59, 59, 999999, tzinfo=timezone(timedelta(hours=-23)))
+        with pytest.raises(InvalidArgumentError):
+            check_interpolated_window(datetime(2024, 1, 1), _dt(0), hour, hour)
+        with pytest.raises(InvalidArgumentError):
+            check_interpolated_window(_dt(0), past_max, hour, hour)
+        check_interpolated_window(_dt(0), _dt(10), timedelta.max, timedelta.max)
+        with pytest.raises(InvalidArgumentError):
+            check_interpolated_window(_dt(0), _dt(10), timedelta.min, timedelta.max)
+        with pytest.raises(TypeError):
+            check_interpolated_window(
+                _dt(0),
+                _dt(0),
+                "1h",  # type: ignore[arg-type]
+                hour,
+            )
 
 
 class TestCheckSummaryWindow:
@@ -191,6 +239,77 @@ class TestPlanTimeWindows:
         with pytest.raises(TypeError):
             plan_time_windows(t0, t0, 60)  # type: ignore[arg-type]
 
+    def test_naive_tzinfo_civil_range_and_timedelta_extremes(self) -> None:
+        class _NaiveTzInfo(tzinfo):
+            def utcoffset(self, dt: datetime | None) -> timedelta | None:
+                return None
+
+            def dst(self, dt: datetime | None) -> timedelta | None:
+                return None
+
+            def tzname(self, dt: datetime | None) -> str | None:
+                return None
+
+        t0 = datetime(2026, 1, 1, tzinfo=UTC)
+        t1 = datetime(2026, 1, 2, tzinfo=UTC)
+        naive_tz = datetime(2026, 1, 1, tzinfo=_NaiveTzInfo())
+        past_max = datetime(9999, 12, 31, 23, 59, 59, 999999, tzinfo=timezone(timedelta(hours=-23)))
+        before_min = datetime(1, 1, 1, 0, 0, 0, tzinfo=timezone(timedelta(hours=23)))
+
+        with pytest.raises(InvalidArgumentError):
+            plan_time_windows(naive_tz, t1, timedelta(hours=1))
+        with pytest.raises(InvalidArgumentError):
+            check_summary_window(
+                naive_tz, t1, timedelta(hours=1), timedelta(hours=1), CalculationBasis.TIME_WEIGHTED
+            )
+        with pytest.raises(InvalidArgumentError):
+            plan_time_windows(t0, past_max, timedelta(hours=1))
+        with pytest.raises(InvalidArgumentError):
+            plan_time_windows(before_min, t0, timedelta(hours=1))
+        with pytest.raises(InvalidArgumentError):
+            check_summary_window(
+                t0, past_max, timedelta(hours=1), timedelta(hours=1), CalculationBasis.TIME_WEIGHTED
+            )
+        with pytest.raises(InvalidArgumentError):
+            check_summary_window(
+                before_min,
+                t0,
+                timedelta(hours=1),
+                timedelta(hours=1),
+                CalculationBasis.TIME_WEIGHTED,
+            )
+
+        # timedelta.max / min は i64 あふれの OverflowError にせず仕様どおり処理する
+        assert plan_time_windows(t0, t1, timedelta.max) == ((t0, t1),)
+        assert plan_time_windows(t0, t1, timedelta(hours=1), min_last_window=timedelta.max) == (
+            (t0, t1),
+        )
+        with pytest.raises(InvalidArgumentError):
+            plan_time_windows(t0, t1, timedelta.min)
+        with pytest.raises(InvalidArgumentError):
+            plan_time_windows(t0, t1, timedelta(hours=1), min_last_window=timedelta.min)
+        assert (
+            check_summary_window(
+                t0, t1, timedelta.max, timedelta.max, CalculationBasis.TIME_WEIGHTED
+            )
+            is None
+        )
+        assert check_summary_window(
+            t0,
+            t1,
+            timedelta(days=200_000_000),
+            timedelta(days=400_000_000),
+            CalculationBasis.EVENT_WEIGHTED,
+        ) == timedelta(days=400_000_000)
+        with pytest.raises(InvalidArgumentError):
+            check_summary_window(
+                t0, t1, timedelta.max, timedelta.max, CalculationBasis.EVENT_WEIGHTED
+            )
+        with pytest.raises(InvalidArgumentError):
+            check_summary_window(
+                t0, t1, timedelta.min, timedelta.max, CalculationBasis.TIME_WEIGHTED
+            )
+
 
 class TestAdvanceChunkCursor:
     @pytest.mark.parametrize(
@@ -284,6 +403,23 @@ class TestAdvanceChunkCursor:
         # 負の max_count は InvalidArgumentError
         with pytest.raises(InvalidArgumentError, match="max_count"):
             advance_chunk_cursor([10], max_count=-5)
+
+        # bytes / bytearray / int32 array は 1 バイトずつ誤解釈せず TypeError
+        packed = struct.pack("<2q", 10, 20)
+        with pytest.raises(TypeError, match="int64"):
+            advance_chunk_cursor(packed)
+        with pytest.raises(TypeError, match="int64"):
+            advance_chunk_cursor(bytearray(packed))
+        with pytest.raises(TypeError, match="int64"):
+            advance_chunk_cursor(array.array("i", [10, 20]))
+
+    def test_cursor_count_overflow_raises_invalid_argument(self) -> None:
+        import ctypes
+
+        max_usize = (1 << (ctypes.sizeof(ctypes.c_void_p) * 8)) - 1
+        boundary = CursorBoundary(10, max_usize)
+        with pytest.raises(InvalidArgumentError, match="overflow"):
+            advance_chunk_cursor([20, 10], boundary)
 
     def test_cursor_types_dataclass_contract(self) -> None:
         b = CursorBoundary(100, 2)
@@ -379,6 +515,33 @@ class TestSliceAndConcatPointColumns:
             concat_point_columns([a, b])
         with pytest.raises(TypeError, match="PointColumns"):
             concat_point_columns([a, "not-columns"])  # type: ignore[list-item]
+
+    def test_reverse_point_columns_and_zero_copy_identity(self) -> None:
+        empty = point_columns_from_parts("Plant.Flow", [], [], [])
+        single = point_columns_from_parts("Plant.Flow", [1.0], [10.0], [192])
+        assert reverse_point_columns(empty) is empty
+        assert reverse_point_columns(single) is single
+
+        cols = point_columns_from_parts(
+            "Plant.Flow",
+            [0.0, 1.0, 2.0],
+            [10.0, DigitalState("No Data", 248), 30.0],
+            [192, 0, 64 | 24 | 32768],
+        )
+        rev = reverse_point_columns(cols)
+        assert rev.point_name == "Plant.Flow"
+        assert rev.timestamps_us.tolist() == [2_000_000, 1_000_000, 0]
+        assert rev.values[0] == 30.0
+        assert math.isnan(rev.values[1])
+        assert rev.values[2] == 10.0
+        assert rev.qualities.tolist() == [1, 0, 2]
+        assert rev.flags.tolist() == [7, 0, 4]
+        assert reverse_point_columns(rev) == cols
+
+        ts_mv = rev.timestamps_us
+        del cols, rev
+        gc.collect()
+        assert ts_mv.tolist() == [2_000_000, 1_000_000, 0]
 
     def test_end_to_end_chunked_retrieval_dedup_and_concat(self) -> None:
         # 昇順・重複タイムスタンプを含む全イベントを max_count=3 でチャンク取得し結合する模擬

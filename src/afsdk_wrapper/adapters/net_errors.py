@@ -9,6 +9,7 @@ from System import (
     ArgumentException,
     FormatException,
     OperationCanceledException,
+    OverflowException,
 )
 from System import Exception as NetException
 
@@ -34,7 +35,10 @@ def _translate_paging_error(
     if not causes:
         return PointDataError(str(paging_error))
     message = str(causes[0]) if len(causes) == 1 else "; ".join(str(cause) for cause in causes)
-    if all(isinstance(cause, ArgumentException | FormatException) for cause in causes):
+    if all(
+        isinstance(cause, ArgumentException | FormatException | OverflowException)
+        for cause in causes
+    ):
         return InvalidArgumentError(message)
     return PointDataError(message)
 
@@ -43,7 +47,7 @@ def _translate_paging_error(
 def translate_errors(paging_config: PIPagingConfiguration | None = None) -> Iterator[None]:
     """AF SDK・.NET の例外をラッパーの例外に変換する。
 
-    - ArgumentException 系・FormatException → InvalidArgumentError
+    - ArgumentException 系・FormatException・OverflowException → InvalidArgumentError
     - PIException → PointDataError
     - AggregateException → InnerExceptions を平坦化して InvalidArgumentError / PointDataError
     - OperationCanceledException → paging_config.Error があれば内部例外（AggregateException を含む）
@@ -51,7 +55,7 @@ def translate_errors(paging_config: PIPagingConfiguration | None = None) -> Iter
     """
     try:
         yield
-    except (ArgumentException, FormatException) as error:
+    except (ArgumentException, FormatException, OverflowException) as error:
         raise InvalidArgumentError(str(error)) from error
     except PIException as error:
         raise PointDataError(str(error)) from error

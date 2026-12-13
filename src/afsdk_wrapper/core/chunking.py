@@ -5,18 +5,22 @@
 
 from afsdk_wrapper._rust import (
     advance_chunk_cursor,
+    check_interpolated_window,
     check_summary_window,
     concat_point_columns,
     concat_point_summary_columns,
     plan_time_windows,
+    reverse_point_columns,
     slice_point_columns,
 )
 
 __all__ = [
     "advance_chunk_cursor",
+    "check_interpolated_window",
     "check_summary_window",
     "concat_point_columns",
     "concat_point_summary_columns",
     "plan_time_windows",
+    "reverse_point_columns",
     "slice_point_columns",
 ]
