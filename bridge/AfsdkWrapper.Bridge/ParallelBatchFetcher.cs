@@ -4,7 +4,6 @@ using System.Collections.Generic;
 using System.Runtime.ExceptionServices;
 using System.Threading;
 using System.Threading.Tasks;
-using OSIsoft.AF.Asset;
 using OSIsoft.AF.Data;
 using OSIsoft.AF.PI;
 using OSIsoft.AF.Time;
@@ -27,13 +26,39 @@ namespace AfsdkWrapper.Bridge
 
         private sealed class WindowState
         {
+            private readonly object _syncRoot = new object();
             public readonly BlockingCollection<BatchColumnPackResult> Queue;
             public int RemainingBuckets;
+            private bool _disposed;
 
             public WindowState(int slotCapacity, int bucketCount)
             {
                 Queue = new BlockingCollection<BatchColumnPackResult>(slotCapacity);
                 RemainingBuckets = bucketCount;
+                _disposed = false;
+            }
+
+            public void MarkComplete()
+            {
+                lock (_syncRoot)
+                {
+                    if (!_disposed)
+                    {
+                        Queue.CompleteAdding();
+                    }
+                }
+            }
+
+            public void DisposeQueue()
+            {
+                lock (_syncRoot)
+                {
+                    if (!_disposed)
+                    {
+                        _disposed = true;
+                        Queue.Dispose();
+                    }
+                }
             }
         }
 
@@ -44,7 +69,7 @@ namespace AfsdkWrapper.Bridge
             public WindowState State;
         }
 
-        private readonly PIPointList[] _buckets;
+        private readonly PIPoint[][] _bucketPoints;
         private readonly int _windowCount;
         private readonly BatchQueryFunc _queryFunc;
         private readonly PIPageType _pageType;
@@ -73,7 +98,7 @@ namespace AfsdkWrapper.Bridge
 
         private ParallelBatchReader()
         {
-            _buckets = new PIPointList[0];
+            _bucketPoints = new PIPoint[0][];
             _windowCount = 0;
             _activeWindows = new Dictionary<int, WindowState>();
             _workers = new Task[0];
@@ -84,7 +109,7 @@ namespace AfsdkWrapper.Bridge
         }
 
         internal ParallelBatchReader(
-            PIPointList[] buckets,
+            PIPoint[][] bucketPoints,
             int windowCount,
             BatchQueryFunc queryFunc,
             PIPageType pageType,
@@ -95,7 +120,7 @@ namespace AfsdkWrapper.Bridge
             int batchMaxTags,
             int batchMaxEvents)
         {
-            _buckets = buckets;
+            _bucketPoints = bucketPoints;
             _windowCount = windowCount;
             _queryFunc = queryFunc;
             _pageType = pageType;
@@ -105,7 +130,7 @@ namespace AfsdkWrapper.Bridge
             _batchMaxEvents = batchMaxEvents;
 
             int wCount = windowCount;
-            int bCount = buckets.Length;
+            int bCount = bucketPoints.Length;
             int activeWindows = (maxConcurrency + bCount - 1) / bCount;
             if (activeWindows < 1)
             {
@@ -202,7 +227,7 @@ namespace AfsdkWrapper.Bridge
 
                 // 現在の時間窓のキューを読み切ったため解放し、次の時間窓を投入する
                 _activeWindows.Remove(_currentWindow);
-                ws.Queue.Dispose();
+                ws.DisposeQueue();
                 _currentWindow++;
 
                 if (_nextAdmitWindow < _windowCount)
@@ -224,9 +249,9 @@ namespace AfsdkWrapper.Bridge
         {
             int w = _nextAdmitWindow;
             _nextAdmitWindow++;
-            WindowState ws = new WindowState(_slotCapacity, _buckets.Length);
+            WindowState ws = new WindowState(_slotCapacity, _bucketPoints.Length);
             _activeWindows[w] = ws;
-            for (int b = 0; b < _buckets.Length; b++)
+            for (int b = 0; b < _bucketPoints.Length; b++)
             {
                 WorkItem item = new WorkItem();
                 item.WindowIndex = w;
@@ -242,7 +267,8 @@ namespace AfsdkWrapper.Bridge
 
         private void WorkerLoop()
         {
-            BatchAccumulator accumulator = new BatchAccumulator();
+            BatchAccumulator accumulator = new BatchAccumulator(
+                ColumnExtractor.ComputeMaxRetainedEvents(_batchMaxEvents));
             CancellationToken token = _cts.Token;
 
             try
@@ -261,6 +287,10 @@ namespace AfsdkWrapper.Bridge
             {
                 RecordFatalError(ex);
             }
+            finally
+            {
+                accumulator.ReleaseBuffers();
+            }
         }
 
         private void ExecuteWorkItem(
@@ -274,16 +304,30 @@ namespace AfsdkWrapper.Bridge
                 paging.OperationTimeoutOverride = _operationTimeout.Value;
             }
 
+            // AF SDK の PIPointList はインスタンスメンバーのスレッドセーフ保証がないため、
+            // 作業実行ごとに独立した PIPointList を組み立てて呼び出す
+            PIPoint[] points = _bucketPoints[item.BucketIndex];
+            PIPointList bucket = new PIPointList();
+            for (int i = 0; i < points.Length; i++)
+            {
+                bucket.Add(points[i]);
+            }
+
             accumulator.Reset();
             try
             {
                 using (IBatchSource source = _queryFunc(
-                    _buckets[item.BucketIndex],
+                    bucket,
                     item.WindowIndex,
                     paging))
                 {
-                    while (source.MoveNext())
+                    while (true)
                     {
+                        token.ThrowIfCancellationRequested();
+                        if (!source.MoveNext())
+                        {
+                            break;
+                        }
                         token.ThrowIfCancellationRequested();
                         if (accumulator.WouldExceedLimits(
                             source.CurrentEventCount, _batchMaxTags, _batchMaxEvents))
@@ -320,7 +364,7 @@ namespace AfsdkWrapper.Bridge
             {
                 if (Interlocked.Decrement(ref item.State.RemainingBuckets) == 0)
                 {
-                    item.State.Queue.CompleteAdding();
+                    item.State.MarkComplete();
                 }
             }
         }
@@ -404,7 +448,7 @@ namespace AfsdkWrapper.Bridge
 
             foreach (KeyValuePair<int, WindowState> pair in _activeWindows)
             {
-                pair.Value.Queue.Dispose();
+                pair.Value.DisposeQueue();
             }
             _activeWindows.Clear();
 
@@ -847,7 +891,17 @@ namespace AfsdkWrapper.Bridge
             TimeSpan? timeout = null;
             if (operationTimeoutSeconds > 0.0)
             {
-                timeout = TimeSpan.FromSeconds(operationTimeoutSeconds);
+                double ticks = Math.Round(
+                    operationTimeoutSeconds * TimeSpan.TicksPerSecond,
+                    MidpointRounding.ToEven);
+                // long.MaxValue (2^63 - 1) rounds up to 2^63 in IEEE 754 double
+                if (ticks < 1.0 || ticks >= 9223372036854775808.0)
+                {
+                    throw new ArgumentOutOfRangeException(
+                        "operationTimeoutSeconds",
+                        "operationTimeoutSeconds must be within positive TimeSpan range");
+                }
+                timeout = TimeSpan.FromTicks((long)ticks);
             }
 
             if (points.Count == 0)
@@ -856,10 +910,10 @@ namespace AfsdkWrapper.Bridge
             }
 
             int bucketCount = ComputeBucketCount(points.Count, windowCount, maxConcurrency);
-            PIPointList[] buckets = SplitPointList(points, bucketCount);
+            PIPoint[][] bucketPoints = SplitPointBuckets(points, bucketCount);
 
             return new ParallelBatchReader(
-                buckets,
+                bucketPoints,
                 windowCount,
                 queryFunc,
                 pageType,
@@ -889,19 +943,19 @@ namespace AfsdkWrapper.Bridge
             return needed;
         }
 
-        internal static PIPointList[] SplitPointList(PIPointList points, int bucketCount)
+        internal static PIPoint[][] SplitPointBuckets(PIPointList points, int bucketCount)
         {
             if (bucketCount <= 1)
             {
-                PIPointList single = new PIPointList();
+                PIPoint[] single = new PIPoint[points.Count];
                 for (int i = 0; i < points.Count; i++)
                 {
-                    single.Add(points[i]);
+                    single[i] = points[i];
                 }
-                return new PIPointList[] { single };
+                return new PIPoint[][] { single };
             }
 
-            PIPointList[] buckets = new PIPointList[bucketCount];
+            PIPoint[][] buckets = new PIPoint[bucketCount][];
             int total = points.Count;
             int baseSize = total / bucketCount;
             int remainder = total % bucketCount;
@@ -910,10 +964,10 @@ namespace AfsdkWrapper.Bridge
             for (int b = 0; b < bucketCount; b++)
             {
                 int size = baseSize + (b < remainder ? 1 : 0);
-                PIPointList bucket = new PIPointList();
+                PIPoint[] bucket = new PIPoint[size];
                 for (int k = 0; k < size; k++)
                 {
-                    bucket.Add(points[cursor++]);
+                    bucket[k] = points[cursor++];
                 }
                 buckets[b] = bucket;
             }

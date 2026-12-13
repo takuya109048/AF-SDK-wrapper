@@ -17,11 +17,16 @@ permissions:
 
 jobs:
   prepare:
-    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     outputs:
       tag: ${{ steps.version.outputs.tag }}
     steps:
+      - name: Verify branch is main
+        run: |
+          if [ "${GITHUB_REF}" != "refs/heads/main" ]; then
+            echo "Release ワークフローは main ブランチで実行してください（現在: ${GITHUB_REF}）"
+            exit 1
+          fi
       - uses: actions/checkout@v4
       - name: Read version from pyproject.toml
         id: version
@@ -57,6 +62,8 @@ jobs:
       TAG: ${{ needs.prepare.outputs.tag }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.attach_to_existing && needs.prepare.outputs.tag || github.sha }}
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -70,6 +77,9 @@ jobs:
           python -m venv smoke
           smoke/Scripts/python -m pip install dist/*.whl
           smoke/Scripts/python -c "from afsdk_wrapper.core import Quality, quality_from_status; assert quality_from_status(192).quality is Quality.GOOD"
+      - name: Test C# bridge against stub
+        shell: cmd
+        run: powershell -ExecutionPolicy Bypass -File .\bridge\AfsdkWrapper.Bridge\tests\run_tests.ps1
       - name: Package zip
         run: |
           name="afsdk-wrapper-${TAG}-win_amd64"
