@@ -196,6 +196,127 @@
       }
     }
   ],
+  "interpolated_window_cases": [
+    {
+      "name": "ascending_exact_multiple",
+      "input": {
+        "start_us": 0,
+        "end_us": 100,
+        "interval_us": 10,
+        "window_us": 30
+      }
+    },
+    {
+      "name": "descending_negative_interval",
+      "input": {
+        "start_us": 100,
+        "end_us": 0,
+        "interval_us": -10,
+        "window_us": 30
+      }
+    },
+    {
+      "name": "window_equals_interval",
+      "input": {
+        "start_us": 0,
+        "end_us": 100,
+        "interval_us": 10,
+        "window_us": 10
+      }
+    },
+    {
+      "name": "zero_width_positive_interval",
+      "input": {
+        "start_us": 50,
+        "end_us": 50,
+        "interval_us": 10,
+        "window_us": 20
+      }
+    },
+    {
+      "name": "zero_width_negative_interval",
+      "input": {
+        "start_us": 50,
+        "end_us": 50,
+        "interval_us": -10,
+        "window_us": 20
+      }
+    }
+  ],
+  "interpolated_window_error_cases": [
+    {
+      "name": "zero_window",
+      "input": {
+        "start_us": 0,
+        "end_us": 100,
+        "interval_us": 10,
+        "window_us": 0
+      }
+    },
+    {
+      "name": "negative_window",
+      "input": {
+        "start_us": 0,
+        "end_us": 100,
+        "interval_us": 10,
+        "window_us": -30
+      }
+    },
+    {
+      "name": "zero_interval",
+      "input": {
+        "start_us": 0,
+        "end_us": 100,
+        "interval_us": 0,
+        "window_us": 30
+      }
+    },
+    {
+      "name": "positive_interval_descending_range",
+      "input": {
+        "start_us": 100,
+        "end_us": 0,
+        "interval_us": 10,
+        "window_us": 30
+      }
+    },
+    {
+      "name": "negative_interval_ascending_range",
+      "input": {
+        "start_us": 0,
+        "end_us": 100,
+        "interval_us": -10,
+        "window_us": 30
+      }
+    },
+    {
+      "name": "window_not_multiple",
+      "input": {
+        "start_us": 0,
+        "end_us": 100,
+        "interval_us": 10,
+        "window_us": 25
+      }
+    },
+    {
+      "name": "window_shorter_than_interval",
+      "input": {
+        "start_us": 0,
+        "end_us": 100,
+        "interval_us": 10,
+        "window_us": 5
+      }
+    },
+    {
+      "name": "minimum_interval_not_multiple",
+      "input": {
+        "start_us": 100,
+        "end_us": 0,
+        "interval_us": -9223372036854775808,
+        "window_us": 30
+      }
+    }
+  ],
   "summary_window_cases": [
     {
       "name": "time_weighted_ascending",

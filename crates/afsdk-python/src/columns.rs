@@ -3,6 +3,8 @@
 //! Rust が所有する連続配列（`Box<[i64]>` / `Box<[f64]>` / `Box<[u8]>`）を Python Buffer Protocol
 //! （`__getbuffer__` / `__releasebuffer__`）経由の読み取り専用 1D `memoryview` としてゼロコピー公開する。
 
+use std::borrow::Cow;
+
 use afsdk_core::{
     COLUMN_FLAG_ANNOTATED, COLUMN_FLAG_NUMERIC, COLUMN_FLAG_SUBSTITUTED, COLUMN_QUALITY_BAD,
     COLUMN_QUALITY_GOOD, COLUMN_QUALITY_QUESTIONABLE, ColumnSlices, CoreError,
@@ -19,7 +21,7 @@ use pyo3::types::{PyBool, PyBytes, PyDict, PyFloat, PyInt, PyList, PyString, PyT
 
 use crate::enums::SummaryType;
 use crate::records::DigitalState;
-use crate::values::invalid_argument;
+use crate::values::{check_is_mapping, invalid_argument, mapping_proxy};
 
 /// Buffer Protocol 実装用の内部バッファ群。
 ///
@@ -73,6 +75,10 @@ mod buffers {
                     if view.is_null() {
                         return Err(PyBufferError::new_err("View is null"));
                     }
+                    // PEP 3118: エラー終了時に安全となるよう obj を null で初期化する。
+                    unsafe {
+                        (*view).obj = ptr::null_mut();
+                    }
                     if (flags & ffi::PyBUF_WRITABLE) != 0 {
                         return Err(PyBufferError::new_err("Object is not writable."));
                     }
@@ -105,7 +111,7 @@ mod buffers {
                         } else {
                             ptr::null_mut()
                         };
-                        (*view).strides = if (flags & ffi::PyBUF_STRIDES) != 0 {
+                        (*view).strides = if (flags & ffi::PyBUF_STRIDES) == ffi::PyBUF_STRIDES {
                             slf.strides.as_ptr().cast_mut()
                         } else {
                             ptr::null_mut()
@@ -341,6 +347,12 @@ pub fn point_columns_from_parts<'py>(
             sec_list.iter().zip(val_list.iter()).zip(stat_list.iter()),
             len,
         )?;
+        if sec_list.len() != len || val_list.len() != len || stat_list.len() != len {
+            return Err(invalid_argument(
+                py,
+                "utc_seconds, values and statuses changed during conversion",
+            ));
+        }
         return PointColumns::from_vecs(
             py,
             point_name,
@@ -641,19 +653,83 @@ pub fn concat_point_columns<'py>(
     Py::new(py, out)
 }
 
+/// `PointColumns` の全列を逆順にした新しい `PointColumns` を返す（0 件・1 件ならそのまま返す）。
+#[pyfunction]
+pub fn reverse_point_columns<'py>(
+    py: Python<'py>,
+    columns: Bound<'py, PointColumns>,
+) -> PyResult<Py<PointColumns>> {
+    let slf = columns.get();
+    let ts = slf.timestamps_us.bind(py).get().as_slice();
+    if ts.len() <= 1 {
+        return Ok(columns.unbind());
+    }
+    let timestamps_us = ts.iter().rev().copied().collect();
+    let values = slf
+        .values
+        .bind(py)
+        .get()
+        .as_slice()
+        .iter()
+        .rev()
+        .copied()
+        .collect();
+    let qualities = slf
+        .qualities
+        .bind(py)
+        .get()
+        .as_slice()
+        .iter()
+        .rev()
+        .copied()
+        .collect();
+    let flags = slf
+        .flags
+        .bind(py)
+        .get()
+        .as_slice()
+        .iter()
+        .rev()
+        .copied()
+        .collect();
+    let reversed = PointColumns::from_vecs(
+        py,
+        slf.point_name.bind(py).clone(),
+        timestamps_us,
+        values,
+        qualities,
+        flags,
+    )?;
+    Py::new(py, reversed)
+}
+
 /// 1 つの PI Point のサマリーを、サマリー種別ごとの `PointColumns` で保持する列指向表現。
 ///
-/// `summaries` は種別をキー、`PointColumns` を値とする `dict`（AF SDK の結果の順）。
-/// 生成時に受け取った対応表を新しい `dict` に写して保持する。
-#[pyclass(frozen, get_all, module = "afsdk_wrapper.core")]
+/// `summaries` は種別をキー、`PointColumns` を値とする読み取り専用ビュー（`MappingProxyType`、AF SDK の結果の順）。
+/// 生成時に受け取った対応表を新しい内部 `dict` に写して読み取り専用ビューで包む。
+#[pyclass(frozen, module = "afsdk_wrapper.core")]
 pub struct PointSummaryColumns {
     point_name: Py<PyString>,
     summaries: Py<PyDict>,
+    summaries_view: Py<PyAny>,
 }
 
 impl PointSummaryColumns {
     pub(crate) fn point_name_py(&self) -> &Py<PyString> {
         &self.point_name
+    }
+
+    fn from_checked_dict(
+        py: Python<'_>,
+        point_name: Bound<'_, PyString>,
+        summaries: Bound<'_, PyDict>,
+    ) -> PyResult<Self> {
+        let summaries_view = mapping_proxy(py, &summaries)?;
+        Ok(Self {
+            point_name: point_name.unbind(),
+            summaries: summaries.unbind(),
+            summaries_view: summaries_view.unbind(),
+        })
     }
 }
 
@@ -671,27 +747,51 @@ fn check_column_name(
         .map_err(|err| core_error(py, err))
 }
 
+fn validate_summary_column_entry(
+    py: Python<'_>,
+    point_name: &Bound<'_, PyString>,
+    key: &Bound<'_, PyAny>,
+    value: &Bound<'_, PyAny>,
+) -> PyResult<()> {
+    if key.cast::<SummaryType>().is_err() {
+        return Err(PyTypeError::new_err("summaries keys must be SummaryType"));
+    }
+    let column = value
+        .cast::<PointColumns>()
+        .map_err(|_| PyTypeError::new_err("summaries values must be PointColumns"))?;
+    check_column_name(py, point_name, column.get())
+}
+
 #[pymethods]
 impl PointSummaryColumns {
     #[new]
     fn py_new(point_name: Bound<'_, PyString>, summaries: &Bound<'_, PyAny>) -> PyResult<Self> {
         let py = point_name.py();
+        check_is_mapping(summaries)?;
         let copied = PyDict::new(py);
-        for item in summaries.call_method0(intern!(py, "items"))?.try_iter()? {
-            let (key, value): (Bound<'_, PyAny>, Bound<'_, PyAny>) = item?.extract()?;
-            if key.cast::<SummaryType>().is_err() {
-                return Err(PyTypeError::new_err("summaries keys must be SummaryType"));
+        if let Ok(dict) = summaries.cast::<PyDict>() {
+            for (key, value) in dict.iter() {
+                validate_summary_column_entry(py, &point_name, &key, &value)?;
+                copied.set_item(key, value)?;
             }
-            let column = value
-                .cast::<PointColumns>()
-                .map_err(|_| PyTypeError::new_err("summaries values must be PointColumns"))?;
-            check_column_name(py, &point_name, column.get())?;
-            copied.set_item(key, value)?;
+        } else {
+            for item in summaries.call_method0(intern!(py, "items"))?.try_iter()? {
+                let (key, value): (Bound<'_, PyAny>, Bound<'_, PyAny>) = item?.extract()?;
+                validate_summary_column_entry(py, &point_name, &key, &value)?;
+                copied.set_item(key, value)?;
+            }
         }
-        Ok(Self {
-            point_name: point_name.unbind(),
-            summaries: copied.unbind(),
-        })
+        Self::from_checked_dict(py, point_name, copied)
+    }
+
+    #[getter]
+    fn point_name<'py>(&self, py: Python<'py>) -> Bound<'py, PyString> {
+        self.point_name.bind(py).clone()
+    }
+
+    #[getter]
+    fn summaries<'py>(&self, py: Python<'py>) -> Bound<'py, PyAny> {
+        self.summaries_view.bind(py).clone()
     }
 
     #[classattr]
@@ -733,7 +833,13 @@ impl PointSummaryColumns {
 fn collect_point_columns<'py>(
     columns: &Bound<'py, PyAny>,
 ) -> PyResult<Vec<Bound<'py, PointColumns>>> {
-    let mut out = Vec::new();
+    let mut out = if let Ok(list) = columns.cast::<PyList>() {
+        Vec::with_capacity(list.len())
+    } else if let Ok(tuple) = columns.cast::<PyTuple>() {
+        Vec::with_capacity(tuple.len())
+    } else {
+        Vec::new()
+    };
     for item in columns.try_iter()? {
         let obj = item?;
         let column = obj.cast::<PointColumns>().map_err(|_| {
@@ -774,10 +880,7 @@ pub fn point_summary_columns_from_parts<'py>(
     }
     Py::new(
         py,
-        PointSummaryColumns {
-            point_name: point_name.unbind(),
-            summaries: summaries.unbind(),
-        },
+        PointSummaryColumns::from_checked_dict(py, point_name, summaries)?,
     )
 }
 
@@ -788,7 +891,14 @@ pub fn concat_point_summary_columns<'py>(
     py: Python<'py>,
     chunks: &Bound<'py, PyAny>,
 ) -> PyResult<Py<PointSummaryColumns>> {
-    let mut chunk_objs: Vec<Bound<'py, PointSummaryColumns>> = Vec::new();
+    let mut chunk_objs: Vec<Bound<'py, PointSummaryColumns>> =
+        if let Ok(list) = chunks.cast::<PyList>() {
+            Vec::with_capacity(list.len())
+        } else if let Ok(tuple) = chunks.cast::<PyTuple>() {
+            Vec::with_capacity(tuple.len())
+        } else {
+            Vec::new()
+        };
     for item in chunks.try_iter()? {
         let obj = item?;
         let chunk = obj.cast::<PointSummaryColumns>().map_err(|_| {
@@ -806,17 +916,21 @@ pub fn concat_point_summary_columns<'py>(
     }
 
     // 各チャンクの名前・種別・列を取り出す（種別の並びの検査と結合計画は afsdk-core）
-    let mut names: Vec<String> = Vec::with_capacity(chunk_objs.len());
+    let mut names: Vec<Cow<'_, str>> = Vec::with_capacity(chunk_objs.len());
     let mut type_lists: Vec<Vec<afsdk_core::SummaryType>> = Vec::with_capacity(chunk_objs.len());
     let mut column_lists: Vec<Vec<Bound<'py, PointColumns>>> = Vec::with_capacity(chunk_objs.len());
     for chunk in &chunk_objs {
         let slf = chunk.get();
-        names.push(slf.point_name.bind(py).to_cow()?.into_owned());
-        let mut types = Vec::new();
-        let mut cols = Vec::new();
-        for (key, value) in slf.summaries.bind(py).iter() {
+        let outer_name = slf.point_name.bind(py);
+        names.push(outer_name.to_cow()?);
+        let dict = slf.summaries.bind(py);
+        let mut types = Vec::with_capacity(dict.len());
+        let mut cols = Vec::with_capacity(dict.len());
+        for (key, value) in dict.iter() {
             types.push(afsdk_core::SummaryType::from(key.extract::<SummaryType>()?));
-            cols.push(value.cast_into::<PointColumns>().map_err(PyErr::from)?);
+            let col = value.cast_into::<PointColumns>().map_err(PyErr::from)?;
+            check_column_name(py, outer_name, col.get())?;
+            cols.push(col);
         }
         type_lists.push(types);
         column_lists.push(cols);
@@ -825,7 +939,7 @@ pub fn concat_point_summary_columns<'py>(
         names
             .iter()
             .zip(&type_lists)
-            .map(|(name, list)| (name.as_str(), list.as_slice())),
+            .map(|(name, list)| (name.as_ref(), list.as_slice())),
     )
     .map_err(|err| core_error(py, err))?;
 
@@ -858,14 +972,10 @@ pub fn concat_point_summary_columns<'py>(
     }
     Py::new(
         py,
-        PointSummaryColumns {
-            point_name: point_name.unbind(),
-            summaries: summaries.unbind(),
-        },
+        PointSummaryColumns::from_checked_dict(py, point_name, summaries)?,
     )
 }
 
-/// 列指向の型・定数・関数をモジュールに登録する。
 /// サマリーの CSR バッチ（エントリーごとのサマリー種別の値付き）を、1 タグ分ずつの
 /// `PointSummaryColumns` のタプルへ一括デコードする（C# ブリッジの `EntryKeys` の受け口）。
 #[pyfunction]
@@ -921,10 +1031,7 @@ pub fn point_summary_columns_batch_from_buffers<'py>(
         }
         items.push(Py::new(
             py,
-            PointSummaryColumns {
-                point_name: point_name.clone().unbind(),
-                summaries: summaries.unbind(),
-            },
+            PointSummaryColumns::from_checked_dict(py, point_name.clone(), summaries)?,
         )?);
     }
     PyTuple::new(py, items)
@@ -939,20 +1046,31 @@ pub fn py_point_summary_columns_from_value_parts<'py>(
     py: Python<'py>,
     point_name: Bound<'py, PyString>,
     summary_types: Vec<i64>,
-    counts: Vec<usize>,
+    counts: Vec<i128>,
     utc_seconds: &Bound<'py, PyAny>,
     values: &Bound<'py, PyAny>,
     statuses: &Bound<'py, PyAny>,
 ) -> PyResult<PointSummaryColumns> {
+    let counts: Vec<usize> = counts
+        .into_iter()
+        .map(|raw| {
+            if raw < 0 {
+                return Err(invalid_argument(py, "counts must be non-negative"));
+            }
+            usize::try_from(raw).map_err(|_| invalid_argument(py, "counts overflow"))
+        })
+        .collect::<PyResult<_>>()?;
+
     if let (Ok(sec_list), Ok(val_list), Ok(stat_list)) = (
         utc_seconds.cast::<PyList>(),
         values.cast::<PyList>(),
         statuses.cast::<PyList>(),
     ) {
+        let total_len = sec_list.len();
         let plan = plan_summary_value_parts(
             &summary_types,
             &counts,
-            sec_list.len(),
+            total_len,
             val_list.len(),
             stat_list.len(),
         )
@@ -972,10 +1090,16 @@ pub fn py_point_summary_columns_from_value_parts<'py>(
             )?;
             summaries.set_item(SummaryType::from(member), Py::new(py, column)?)?;
         }
-        return Ok(PointSummaryColumns {
-            point_name: point_name.unbind(),
-            summaries: summaries.unbind(),
-        });
+        if sec_list.len() != total_len
+            || val_list.len() != total_len
+            || stat_list.len() != total_len
+        {
+            return Err(invalid_argument(
+                py,
+                "utc_seconds, values and statuses changed during conversion",
+            ));
+        }
+        return PointSummaryColumns::from_checked_dict(py, point_name, summaries);
     }
 
     let utc_seconds: Vec<f64> = utc_seconds.extract()?;
@@ -986,7 +1110,7 @@ pub fn py_point_summary_columns_from_value_parts<'py>(
         .map(extract_numeric_value)
         .collect::<PyResult<Vec<_>>>()?;
     let result = point_summary_columns_from_value_parts(
-        point_name.to_cow()?.into_owned(),
+        "",
         &summary_types,
         &counts,
         &utc_seconds,
@@ -1006,12 +1130,10 @@ pub fn py_point_summary_columns_from_value_parts<'py>(
         )?;
         summaries.set_item(SummaryType::from(member), Py::new(py, column)?)?;
     }
-    Ok(PointSummaryColumns {
-        point_name: point_name.unbind(),
-        summaries: summaries.unbind(),
-    })
+    PointSummaryColumns::from_checked_dict(py, point_name, summaries)
 }
 
+/// 列指向の型・定数・関数をモジュールに登録する。
 pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<PointColumns>()?;
     module.add_class::<PointSummaryColumns>()?;
@@ -1025,6 +1147,7 @@ pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(point_columns_from_buffers, module)?)?;
     module.add_function(wrap_pyfunction!(point_columns_batch_from_buffers, module)?)?;
     module.add_function(wrap_pyfunction!(slice_point_columns, module)?)?;
+    module.add_function(wrap_pyfunction!(reverse_point_columns, module)?)?;
     module.add_function(wrap_pyfunction!(concat_point_columns, module)?)?;
     module.add_function(wrap_pyfunction!(point_summary_columns_from_parts, module)?)?;
     module.add_function(wrap_pyfunction!(concat_point_summary_columns, module)?)?;

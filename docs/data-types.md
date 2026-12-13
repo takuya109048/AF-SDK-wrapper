@@ -20,8 +20,8 @@
 | `AttributeValue` | AF の属性の値: `attribute_path`, `value: PIValue \| None`（値が `null` の属性は `None`） |
 | `PointValues` | 1 つの PI Point の値の列: `point_name`, `values: tuple[PIValue, ...]` |
 | `PointColumns` | 1 つの PI Point の値の列指向表現: `point_name`, `timestamps_us`（`int64` `memoryview`）, `values`（`float64` `memoryview`）, `qualities`（`uint8` `memoryview`）, `flags`（`uint8` `memoryview`） |
-| `PointSummaries` | 1 つの PI Point のサマリー: `point_name`, `summaries: Mapping[SummaryType, tuple[PIValue, ...]]` |
-| `PointSummaryColumns` | 1 つの PI Point のサマリーの列指向表現: `point_name`, `summaries: dict[SummaryType, PointColumns]`（種別ごとに `PointColumns`。順は AF SDK の結果の順） |
+| `PointSummaries` | 1 つの PI Point のサマリー: `point_name`, `summaries: Mapping[SummaryType, tuple[PIValue, ...]]`（読み取り専用の対応表。生成時に写しを取る） |
+| `PointSummaryColumns` | 1 つの PI Point のサマリーの列指向表現: `point_name`, `summaries: Mapping[SummaryType, PointColumns]`（種別ごとに `PointColumns` を持つ読み取り専用の対応表。順は AF SDK の結果の順） |
 | `PointError` | PI Point 単位の失敗: `point_name`, `kind: PointErrorKind`, `message` |
 | `PointErrorKind` | 失敗の種類: `NOT_FOUND`（PI Point が存在しない）/ `DATA_ERROR`（PI Data Archive からのエラー） |
 | `ValueResult` / `ValuesResult` / `ColumnsResult` / `SummariesResult` / `SummaryColumnsResult` | `PointValue \| PointError` / `PointValues \| PointError` / `PointColumns \| PointError` / `PointSummaries \| PointError` / `PointSummaryColumns \| PointError` |

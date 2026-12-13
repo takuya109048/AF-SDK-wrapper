@@ -3,8 +3,8 @@
 //! adapters は .NET のオブジェクトから数値・文字列などを取り出して渡し、時刻の丸め・品質の判定・
 //! `PIValue` の組み立て、列挙型と AF SDK の列挙型の値の対応は `afsdk_core` の実装で行う。
 
-use afsdk_core::{CoreError, UtcTimestamp, quality_from_status};
-use pyo3::exceptions::{PyOverflowError, PyValueError};
+use afsdk_core::{CoreError, UtcTimestamp, micros_to_seconds, quality_from_status};
+use pyo3::exceptions::{PyOverflowError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList, PyString, PyTuple};
 
@@ -14,7 +14,7 @@ use crate::enums::{
 };
 use crate::values::{
     PIValue, PIValueData, PointSummaries, PointValues, aware_micros, invalid_argument,
-    timedelta_micros, utc_datetime,
+    pi_value_tuple, timedelta_micros_i128, utc_datetime,
 };
 
 fn core_error(py: Python<'_>, error: CoreError) -> PyErr {
@@ -41,7 +41,7 @@ pub fn utc_seconds(time: &Bound<'_, PyAny>) -> PyResult<f64> {
 /// `timedelta` を秒（`AFTimeSpan` の秒の引数に渡す値）にする。
 #[pyfunction]
 pub fn interval_seconds(interval: &Bound<'_, PyAny>) -> PyResult<f64> {
-    Ok(UtcTimestamp::from_micros(timedelta_micros(interval)?).as_seconds())
+    Ok(micros_to_seconds(timedelta_micros_i128(interval)?))
 }
 
 /// UNIX エポックからの秒（`AFTime.UtcSeconds`）を、マイクロ秒に丸めた UTC の `datetime` にする。
@@ -103,6 +103,16 @@ fn build_pi_values_tuple<'py>(
                 py,
                 build_pi_value(py, seconds, &val_obj, status)?,
             )?);
+        }
+        if built.len() != len
+            || sec_list.len() != len
+            || val_list.len() != len
+            || stat_list.len() != len
+        {
+            return Err(invalid_argument(
+                py,
+                "utc_seconds, values and statuses changed during conversion",
+            ));
         }
         return PyTuple::new(py, built);
     }
@@ -183,10 +193,10 @@ pub fn summary_types_af_value(py: Python<'_>, types: &Bound<'_, PyAny>) -> PyRes
 #[pyfunction]
 pub fn point_summaries_from_parts<'py>(
     py: Python<'py>,
-    point_name: &str,
+    point_name: Bound<'py, PyString>,
     summary_types: Vec<i64>,
     values: Vec<Bound<'py, PyAny>>,
-) -> PyResult<Bound<'py, PyAny>> {
+) -> PyResult<PointSummaries> {
     if summary_types.len() != values.len() {
         return Err(invalid_argument(
             py,
@@ -197,10 +207,15 @@ pub fn point_summaries_from_parts<'py>(
         .map_err(|error| core_error(py, error))?;
     let summaries = PyDict::new(py);
     for (member, group) in members.into_iter().zip(values) {
-        summaries.set_item(SummaryType::from(member), group)?;
+        if group.cast::<PyTuple>().is_err() {
+            return Err(PyTypeError::new_err(
+                "summaries values must be tuples of PIValue",
+            ));
+        }
+        let checked = pi_value_tuple(&group)?;
+        summaries.set_item(SummaryType::from(member), checked)?;
     }
-    py.get_type::<PointSummaries>()
-        .call1((point_name, summaries))
+    PointSummaries::from_checked_dict(py, point_name, summaries)
 }
 
 /// `CalculationBasis` を AF SDK の `AFCalculationBasis` の値にする。

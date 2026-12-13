@@ -50,7 +50,7 @@ pub struct ChunkCursorStep {
     pub has_more: bool,
 }
 
-/// 時間範囲 `[start, end]` を幅 `window_us` で分割したときの窓数を検証付きで求める。
+/// 時間範囲 `[start, end]` を幅 `window_us`（マイクロ秒）で分割したときの窓数を検証付きで求める。
 ///
 /// # Errors
 ///
@@ -60,7 +60,7 @@ pub struct ChunkCursorStep {
 pub fn plan_time_window_count(
     start: UtcTimestamp,
     end: UtcTimestamp,
-    window_us: i64,
+    window_us: i128,
 ) -> Result<usize, CoreError> {
     start.check_civil_range()?;
     end.check_civil_range()?;
@@ -85,6 +85,73 @@ pub fn plan_time_window_count(
     Ok(usize::try_from(window_count).expect("bounded by MAX_TIME_WINDOWS"))
 }
 
+/// [`plan_time_windows_with_min_last`] で生成される最終窓数を O(1) の整数算術で求める。
+///
+/// 結合前の窓数上限（[`MAX_TIME_WINDOWS`]）も [`plan_time_window_count`] と同じ条件で検査する。
+///
+/// # Errors
+///
+/// - `min_last_us <= 0` の場合
+/// - [`plan_time_window_count`] と同じ条件
+pub fn plan_time_window_count_with_min_last(
+    start: UtcTimestamp,
+    end: UtcTimestamp,
+    window_us: i128,
+    min_last_us: i128,
+) -> Result<usize, CoreError> {
+    if min_last_us <= 0 {
+        return Err(CoreError::InvalidArgument(
+            "min_last_window must be positive".to_owned(),
+        ));
+    }
+    let raw_count = plan_time_window_count(start, end, window_us)?;
+    if raw_count <= 1 {
+        return Ok(1);
+    }
+    let span = u128::from(start.as_micros().abs_diff(end.as_micros()));
+    let step = u128::try_from(window_us).expect("window_us is positive");
+    let min_last = u128::try_from(min_last_us).expect("min_last_us is positive");
+    let full_windows = (raw_count as u128) - 1;
+    let rem = span - full_windows * step;
+    if rem >= min_last {
+        return Ok(raw_count);
+    }
+    let merges = (min_last - rem).div_ceil(step).min(full_windows);
+    let merges_usize = usize::try_from(merges).expect("bounded by raw_count");
+    Ok(raw_count - merges_usize)
+}
+
+/// 検証済みの窓数 `count` に従い、先頭 `count - 1` 窓を固定幅 `window_us`・最終窓を `end` までとして構築する。
+fn build_windows_for_count(
+    start: UtcTimestamp,
+    end: UtcTimestamp,
+    window_us: i128,
+    count: usize,
+) -> Vec<(UtcTimestamp, UtcTimestamp)> {
+    if count <= 1 {
+        return vec![(start, end)];
+    }
+    let start_us = start.as_micros();
+    let end_us = end.as_micros();
+    let descending = start_us > end_us;
+    let mut windows = Vec::with_capacity(count);
+    let mut current = i128::from(start_us);
+    for _ in 0..(count - 1) {
+        let next = if descending {
+            current - window_us
+        } else {
+            current + window_us
+        };
+        let a = i64::try_from(current).expect("within civil timestamp range");
+        let b = i64::try_from(next).expect("within civil timestamp range");
+        windows.push((UtcTimestamp::from_micros(a), UtcTimestamp::from_micros(b)));
+        current = next;
+    }
+    let last_start = i64::try_from(current).expect("within civil timestamp range");
+    windows.push((UtcTimestamp::from_micros(last_start), end));
+    windows
+}
+
 /// 時間範囲 `[start, end]` を固定幅 `window_us`（マイクロ秒）の連続した部分時間範囲に分割する。
 ///
 /// - `start < end`（昇順）: `start` から `end` へ向かって昇順の窓を返す
@@ -99,39 +166,10 @@ pub fn plan_time_window_count(
 pub fn plan_time_windows(
     start: UtcTimestamp,
     end: UtcTimestamp,
-    window_us: i64,
+    window_us: i128,
 ) -> Result<Vec<(UtcTimestamp, UtcTimestamp)>, CoreError> {
-    let capacity = plan_time_window_count(start, end, window_us)?;
-    let start_us = start.as_micros();
-    let end_us = end.as_micros();
-    if start_us == end_us {
-        return Ok(vec![(start, end)]);
-    }
-
-    let mut windows = Vec::with_capacity(capacity);
-    let step = i128::from(window_us);
-    let end_i128 = i128::from(end_us);
-    let mut current = i128::from(start_us);
-
-    if start_us < end_us {
-        while current < end_i128 {
-            let next = (current + step).min(end_i128);
-            let a = i64::try_from(current).expect("within civil timestamp range");
-            let b = i64::try_from(next).expect("within civil timestamp range");
-            windows.push((UtcTimestamp::from_micros(a), UtcTimestamp::from_micros(b)));
-            current = next;
-        }
-    } else {
-        while current > end_i128 {
-            let next = (current - step).max(end_i128);
-            let a = i64::try_from(current).expect("within civil timestamp range");
-            let b = i64::try_from(next).expect("within civil timestamp range");
-            windows.push((UtcTimestamp::from_micros(a), UtcTimestamp::from_micros(b)));
-            current = next;
-        }
-    }
-
-    Ok(windows)
+    let count = plan_time_window_count(start, end, window_us)?;
+    Ok(build_windows_for_count(start, end, window_us, count))
 }
 
 /// [`plan_time_windows`] と同じ分割を行い、最後の窓の幅が `min_last_us` 未満なら直前の窓に結合する。
@@ -146,26 +184,61 @@ pub fn plan_time_windows(
 pub fn plan_time_windows_with_min_last(
     start: UtcTimestamp,
     end: UtcTimestamp,
-    window_us: i64,
-    min_last_us: i64,
+    window_us: i128,
+    min_last_us: i128,
 ) -> Result<Vec<(UtcTimestamp, UtcTimestamp)>, CoreError> {
-    if min_last_us <= 0 {
+    let count = plan_time_window_count_with_min_last(start, end, window_us, min_last_us)?;
+    Ok(build_windows_for_count(start, end, window_us, count))
+}
+
+/// 内挿値の時間窓分割（`window`）の条件を検査する。
+///
+/// 窓幅を間隔 `interval_us` の整数倍にし、時間の向きを間隔の符号とそろえると、
+/// 各窓のグリッド点が分割しない呼び出しと一致する。
+///
+/// # Errors
+///
+/// - `start` または `end` が `datetime` の範囲（1 年〜9999 年）外の場合
+/// - `window_us <= 0` の場合
+/// - `interval_us == 0` の場合
+/// - 正の `interval_us` で `start > end`、負の `interval_us` で `start < end` の場合
+/// - `window_us` が `|interval_us|` の整数倍でない場合
+pub fn check_interpolated_window(
+    start: UtcTimestamp,
+    end: UtcTimestamp,
+    interval_us: i128,
+    window_us: i128,
+) -> Result<(), CoreError> {
+    start.check_civil_range()?;
+    end.check_civil_range()?;
+    if window_us <= 0 {
         return Err(CoreError::InvalidArgument(
-            "min_last_window must be positive".to_owned(),
+            "window must be positive".to_owned(),
         ));
     }
-    let mut windows = plan_time_windows(start, end, window_us)?;
-    let min_last = u64::try_from(min_last_us).expect("min_last_us is positive");
-    while windows.len() >= 2 {
-        let (last_start, last_end) = windows[windows.len() - 1];
-        if last_start.as_micros().abs_diff(last_end.as_micros()) >= min_last {
-            break;
-        }
-        windows.pop();
-        let previous = windows.len() - 1;
-        windows[previous].1 = last_end;
+    if interval_us == 0 {
+        return Err(CoreError::InvalidArgument(
+            "interval must not be zero".to_owned(),
+        ));
     }
-    Ok(windows)
+    if interval_us > 0 && start.as_micros() > end.as_micros() {
+        return Err(CoreError::InvalidArgument(
+            "window with positive timedelta interval requires start <= end".to_owned(),
+        ));
+    }
+    if interval_us < 0 && start.as_micros() < end.as_micros() {
+        return Err(CoreError::InvalidArgument(
+            "window with negative timedelta interval requires start >= end".to_owned(),
+        ));
+    }
+    let step = interval_us.unsigned_abs();
+    let window = window_us.unsigned_abs();
+    if !window.is_multiple_of(step) {
+        return Err(CoreError::InvalidArgument(
+            "window must be an exact multiple of interval".to_owned(),
+        ));
+    }
+    Ok(())
 }
 
 /// サマリーの時間窓分割（`window`）の条件を検査し、最後の窓の最小幅を返す。
@@ -180,6 +253,7 @@ pub fn plan_time_windows_with_min_last(
 ///
 /// # Errors
 ///
+/// - `start` または `end` が `datetime` の範囲（1 年〜9999 年）外の場合
 /// - `window_us <= 0` の場合
 /// - `duration_us == 0` の場合
 /// - 正の `duration_us` で `start > end`、負の `duration_us` で `start < end` の場合
@@ -188,10 +262,12 @@ pub fn plan_time_windows_with_min_last(
 pub fn check_summary_window(
     start: UtcTimestamp,
     end: UtcTimestamp,
-    duration_us: i64,
-    window_us: i64,
+    duration_us: i128,
+    window_us: i128,
     basis: CalculationBasis,
-) -> Result<Option<i64>, CoreError> {
+) -> Result<Option<i128>, CoreError> {
+    start.check_civil_range()?;
+    end.check_civil_range()?;
     if window_us <= 0 {
         return Err(CoreError::InvalidArgument(
             "window must be positive".to_owned(),
@@ -224,7 +300,7 @@ pub fn check_summary_window(
     }
     match step.checked_mul(2) {
         Some(twice) if window >= twice => Ok(Some(
-            i64::try_from(twice).expect("twice the duration is at most the window"),
+            i128::try_from(twice).expect("twice the duration is at most the window"),
         )),
         _ => Err(CoreError::InvalidArgument(
             "window must be at least twice duration for an event-weighted calculation basis"
@@ -245,6 +321,7 @@ pub fn check_summary_window(
 ///
 /// - `max_count == Some(0)` の場合
 /// - `previous` の `count_at_timestamp == 0` の場合
+/// - 同一タイムスタンプの累計件数が `usize::MAX` を超えて桁あふれする場合
 /// - `max_count` 指定時に同一タイムスタンプが `max_count` 件以上連続してカーソルが進行できない場合
 pub fn advance_chunk_cursor(
     timestamps_us: &[i64],
@@ -302,7 +379,12 @@ pub fn advance_chunk_cursor(
             .take_while(|&&ts| ts == last_ts)
             .count();
         let count_at_timestamp = match previous {
-            Some(prev) if prev.timestamp_us == last_ts => prev.count_at_timestamp + tail_count,
+            Some(prev) if prev.timestamp_us == last_ts => prev
+                .count_at_timestamp
+                .checked_add(tail_count)
+                .ok_or_else(|| {
+                    CoreError::InvalidArgument("count_at_timestamp overflow".to_owned())
+                })?,
             _ => tail_count,
         };
         Some(CursorBoundary {
@@ -366,6 +448,12 @@ mod tests {
             ])
         );
         assert_eq!(plan_time_windows(start, start, 4), Ok(vec![(start, start)]));
+        // i64::MAX を超える timedelta.max 相当の窓幅も 1 窓として処理できる
+        let huge_window = 86_399_999_999_999_999_999_i128;
+        assert_eq!(
+            plan_time_windows(start, end, huge_window),
+            Ok(vec![(start, end)])
+        );
     }
 
     #[test]
@@ -399,6 +487,27 @@ mod tests {
             Ok(vec![(start, end)])
         );
         assert!(plan_time_windows_with_min_last(start, end, 4, 0).is_err());
+
+        // O(1) 窓数計算が各種境界値（余りあり・割り切れ・多数結合）で正確に一致する
+        for span in 0_i64..=20 {
+            let e = UtcTimestamp::from_micros(span);
+            for w in 1_i128..=7 {
+                for m in 1_i128..=25 {
+                    let count = plan_time_window_count_with_min_last(start, e, w, m).expect("ok");
+                    let windows = plan_time_windows_with_min_last(start, e, w, m).expect("ok");
+                    assert_eq!(count, windows.len());
+                    assert_eq!(windows.first().unwrap().0, start);
+                    assert_eq!(windows.last().unwrap().1, e);
+                    if windows.len() >= 2 {
+                        let last = windows.last().unwrap();
+                        assert!(
+                            u128::from(last.0.as_micros().abs_diff(last.1.as_micros()))
+                                >= m as u128
+                        );
+                    }
+                }
+            }
+        }
     }
 
     #[test]
@@ -410,10 +519,17 @@ mod tests {
         // 上限超過
         let far = UtcTimestamp::from_micros(i64::try_from(MAX_TIME_WINDOWS + 1).expect("fits i64"));
         assert!(plan_time_windows(start, far, 1).is_err());
+        // 暦の範囲外は check_summary_window / check_interpolated_window でも拒否する
+        let out_of_range = UtcTimestamp::from_micros(i64::MAX);
+        assert!(
+            check_summary_window(start, out_of_range, 10, 10, CalculationBasis::TimeWeighted)
+                .is_err()
+        );
+        assert!(check_interpolated_window(start, out_of_range, 10, 10).is_err());
     }
 
     #[test]
-    fn cursor_handles_duplicate_timestamps_and_detects_stall() {
+    fn cursor_handles_duplicate_timestamps_and_detects_stall_and_overflow() {
         // [10, 20, 20, 30, 40] を max_count=3 で巡回
         let p1 = advance_chunk_cursor(&[10, 20, 20], None, false, Some(3)).expect("page 1");
         assert_eq!(
@@ -458,5 +574,9 @@ mod tests {
         // 同一タイムスタンプが max_count 件並ぶと停滞エラー
         assert!(advance_chunk_cursor(&[20, 20, 20], p1.next_boundary, false, Some(3)).is_err());
         assert!(advance_chunk_cursor(&[20, 20, 20], None, false, Some(3)).is_err());
+
+        // 累計件数の桁あふれはパニックやラップアラウンドではなくエラー
+        let max_boundary = CursorBoundary::new(10, usize::MAX).expect("valid max boundary");
+        assert!(advance_chunk_cursor(&[20, 10], Some(max_boundary), false, None).is_err());
     }
 }

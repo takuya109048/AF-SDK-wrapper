@@ -275,3 +275,26 @@ class TestPointSummaryColumns:
         error = PointError("Missing", PointErrorKind.NOT_FOUND, "not found")
         ordered = order_results(["Missing", "Plant.Flow"], [first, error])
         assert ordered == (error, first)
+
+    def test_summaries_is_read_only_and_rejects_non_mapping(self) -> None:
+        average = _column("A", {"timestamps_us": [0], "values": [1.0]})
+        result = PointSummaryColumns("A", {SummaryType.AVERAGE: average})
+        assert PointSummaryColumns.__hash__ is None
+        with pytest.raises(TypeError):
+            hash(result)
+        with pytest.raises(TypeError):
+            result.summaries[SummaryType.COUNT] = average  # type: ignore[index]
+        # 読み取り専用ビューをそのままコンストラクターへ渡せる
+        copied = PointSummaryColumns("A", result.summaries)
+        assert copied == result
+        for bad in (123, [1, 2], "not-a-mapping"):
+            with pytest.raises(TypeError):
+                PointSummaryColumns("A", bad)  # type: ignore[arg-type]
+
+    def test_value_parts_negative_count_raises_invalid_argument(self) -> None:
+        with pytest.raises(InvalidArgumentError):
+            point_summary_columns_from_value_parts("A", [2], [-1], [], [], [])
+
+    def test_batch_from_buffers_docstring_is_clean(self) -> None:
+        doc = point_summary_columns_batch_from_buffers.__doc__ or ""
+        assert "モジュールに登録" not in doc

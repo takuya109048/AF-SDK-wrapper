@@ -1,7 +1,7 @@
 """PyO3 拡張モジュール `afsdk_wrapper._rust` 経由の Rust 連携テスト。"""
 
 import math
-from datetime import UTC, datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta, timezone, tzinfo
 from pathlib import Path
 
 import pytest
@@ -33,6 +33,8 @@ from afsdk_wrapper.core import (
     TimestampCalculation,
     interval_seconds,
     pi_value_from_parts,
+    pi_values_from_parts,
+    point_values_from_parts,
     quality_from_status,
     utc_seconds,
 )
@@ -264,7 +266,19 @@ def test_containers_keep_their_contents() -> None:
         PointValues("A", (1.0,))  # type: ignore[arg-type]
     summaries = {SummaryType.TOTAL: (first,)}
     result = PointSummaries("A", summaries)
-    assert result.summaries is summaries
+    assert result.summaries == summaries
+    assert result.summaries[SummaryType.TOTAL] is summaries[SummaryType.TOTAL]
+    summaries[SummaryType.AVERAGE] = (second,)
+    assert list(result.summaries) == [SummaryType.TOTAL]
+    with pytest.raises(TypeError):
+        result.summaries[SummaryType.COUNT] = (first,)  # type: ignore[index]
+    assert PointSummaries.__hash__ is None
+    with pytest.raises(TypeError):
+        hash(result)
+    assert PointSummaries("A", result.summaries) == result
+    for bad in (123, [1, 2], "not-a-mapping"):
+        with pytest.raises(TypeError):
+            PointSummaries("A", bad)  # type: ignore[arg-type]
     assert result == PointSummaries("A", {SummaryType.TOTAL: (first,)})
     with pytest.raises(TypeError):
         PointSummaries("A", {"total": (first,)})  # type: ignore[dict-item]
@@ -272,3 +286,69 @@ def test_containers_keep_their_contents() -> None:
         PointSummaries("A", {SummaryType.TOTAL: [first]})  # type: ignore[dict-item]
     assert AttributeValue("\\\\S\\D\\E|A", None).value is None
     assert AttributeValue("p", first) == AttributeValue("p", PIValue(T0, 1.0))
+
+
+def test_pi_value_nan_hash_is_stable_across_allocations() -> None:
+    nan_val = PIValue(T0, math.nan)
+    h1 = hash(nan_val)
+    # 別の float を多数確保して一時 PyFloat のアドレス再利用を崩す
+    _noise = [float(i) + 0.123 for i in range(1000)]
+    h2 = hash(nan_val)
+    assert h1 == h2
+    assert nan_val in {nan_val}
+    pv = PointValue("A", nan_val)
+    pvs = PointValues("A", (nan_val,))
+    av = AttributeValue("\\\\S\\D\\E|A", nan_val)
+    assert pv in {pv}
+    assert pvs in {pvs}
+    assert av in {av}
+    del _noise
+
+
+class _MutatingStatus:
+    def __init__(self, target: list[object], action: str) -> None:
+        self._target = target
+        self._action = action
+
+    def __index__(self) -> int:
+        if self._action == "shrink":
+            self._target.clear()
+        else:
+            self._target.append(99.0)
+        return 192
+
+
+@pytest.mark.parametrize("action", ["shrink", "grow"])
+def test_pi_values_and_point_values_from_parts_reject_mutated_lists(action: str) -> None:
+    values: list[object] = [1.0, 2.0, 3.0]
+    statuses: list[object] = [_MutatingStatus(values, action), 192, 192]
+    with pytest.raises(InvalidArgumentError, match="changed during conversion"):
+        pi_values_from_parts([0.0, 1.0, 2.0], values, statuses)  # type: ignore[arg-type]
+
+    values2: list[object] = [1.0, 2.0, 3.0]
+    statuses2: list[object] = [_MutatingStatus(values2, action), 192, 192]
+    with pytest.raises(InvalidArgumentError, match="changed during conversion"):
+        point_values_from_parts("A", [0.0, 1.0, 2.0], values2, statuses2)  # type: ignore[arg-type]
+
+
+class _NaiveTzInfo(tzinfo):
+    """utcoffset() が None を返す tzinfo（Python 仕様上 naive）。"""
+
+    def utcoffset(self, dt: datetime | None) -> timedelta | None:
+        return None
+
+    def dst(self, dt: datetime | None) -> timedelta | None:
+        return None
+
+    def tzname(self, dt: datetime | None) -> str | None:
+        return None
+
+
+def test_naive_tzinfo_and_timedelta_extremes() -> None:
+    naive_with_tz = datetime(2026, 1, 1, tzinfo=_NaiveTzInfo())
+    with pytest.raises(InvalidArgumentError):
+        utc_seconds(naive_with_tz)
+    with pytest.raises(InvalidArgumentError):
+        PIValue(naive_with_tz, 1.0)
+    assert interval_seconds(timedelta.max) == timedelta.max.total_seconds()
+    assert interval_seconds(timedelta.min) == timedelta.min.total_seconds()

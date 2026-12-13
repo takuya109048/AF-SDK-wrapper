@@ -126,6 +126,59 @@ def test_memoryview_protocol_properties_and_lifetime_safety() -> None:
     assert val_mv2.tolist() == [10.5, 20.0, 1.0]
 
 
+def test_point_columns_buffer_protocol_respects_pybuf_nd_and_unhashable() -> None:
+    import ctypes
+
+    class _PyBuffer(ctypes.Structure):
+        _fields_ = [
+            ("buf", ctypes.c_void_p),
+            ("obj", ctypes.c_void_p),
+            ("len", ctypes.c_ssize_t),
+            ("itemsize", ctypes.c_ssize_t),
+            ("readonly", ctypes.c_int),
+            ("ndim", ctypes.c_int),
+            ("format", ctypes.c_char_p),
+            ("shape", ctypes.POINTER(ctypes.c_ssize_t)),
+            ("strides", ctypes.POINTER(ctypes.c_ssize_t)),
+            ("suboffsets", ctypes.POINTER(ctypes.c_ssize_t)),
+            ("internal", ctypes.c_void_p),
+        ]
+
+    get_buffer = ctypes.pythonapi.PyObject_GetBuffer
+    get_buffer.argtypes = [ctypes.py_object, ctypes.POINTER(_PyBuffer), ctypes.c_int]
+    get_buffer.restype = ctypes.c_int
+    release_buffer = ctypes.pythonapi.PyBuffer_Release
+    release_buffer.argtypes = [ctypes.POINTER(_PyBuffer)]
+    release_buffer.restype = None
+
+    pybuf_nd = 0x0008
+    pybuf_strides = 0x0018
+
+    cols = point_columns_from_parts("Plant.Flow", [0.0, 1.0], [10.0, 20.0], [192, 192])
+    assert PointColumns.__hash__ is None
+    with pytest.raises(TypeError):
+        hash(cols)
+
+    mv = cols.timestamps_us
+    buf = _PyBuffer()
+    assert get_buffer(mv.obj, ctypes.byref(buf), pybuf_nd) == 0
+    try:
+        assert bool(buf.shape) is True
+        assert bool(buf.strides) is False
+    finally:
+        release_buffer(ctypes.byref(buf))
+
+    buf_strides = _PyBuffer()
+    assert get_buffer(mv.obj, ctypes.byref(buf_strides), pybuf_strides) == 0
+    try:
+        assert bool(buf_strides.shape) is True
+        assert bool(buf_strides.strides) is True
+        assert buf_strides.strides[0] == 8
+    finally:
+        release_buffer(ctypes.byref(buf_strides))
+    mv.release()
+
+
 def test_empty_and_non_list_and_non_numeric_inputs() -> None:
     empty = point_columns_from_parts("Plant.Empty", (), (), ())
     assert len(empty) == 0

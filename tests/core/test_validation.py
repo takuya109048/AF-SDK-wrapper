@@ -78,3 +78,10 @@ def test_check_monotonic_times_accepts_tuple_and_negative_zero() -> None:
     check_monotonic_times((0.0, -0.0, 1.0))
     with pytest.raises(TypeError):
         check_monotonic_times(["a"])  # type: ignore[list-item]
+
+
+def test_check_positive_rejects_bool() -> None:
+    with pytest.raises(TypeError):
+        check_positive("count", True)
+    with pytest.raises(TypeError):
+        check_positive("count", False)

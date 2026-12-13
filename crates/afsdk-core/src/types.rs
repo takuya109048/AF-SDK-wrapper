@@ -43,11 +43,10 @@ impl UtcTimestamp {
     /// UNIX エポックからの秒（`AFTime(Double)` に渡す値）を返す。
     ///
     /// Python の `timedelta.total_seconds()` と同じく、マイクロ秒を 10^6 で割った値を最も近い
-    /// `f64` に丸める（マイクロ秒が 2^53 以下なら Python と同じ結果）。
+    /// `f64`（偶数丸め）に丸める。
     #[must_use]
-    #[allow(clippy::cast_precision_loss)]
     pub fn as_seconds(self) -> f64 {
-        self.0 as f64 / 1_000_000.0
+        micros_to_seconds(i128::from(self.0))
     }
 
     /// Python の `datetime` の範囲（1 年 1 月 1 日〜9999 年 12 月 31 日）に収まるか検査する。
@@ -85,6 +84,55 @@ impl UtcTimestamp {
             microsecond: (of_day % 1_000_000) as u32,
         })
     }
+}
+
+/// 任意のマイクロ秒（`i128`）を単一丸めの IEEE 754 `f64` 秒（偶数丸め）に変換する。
+///
+/// Python の `timedelta.total_seconds()`（`int / 1_000_000` の単一丸め）と `timedelta.min`〜`timedelta.max`
+/// 全域でビット単位で一致する。
+#[must_use]
+pub fn micros_to_seconds(micros: i128) -> f64 {
+    const MICROS_PER_SEC: u128 = 1_000_000;
+    const EXACT_F64_MAX: u128 = 1_u128 << 53;
+
+    if micros == 0 {
+        return 0.0;
+    }
+    let negative = micros < 0;
+    let abs = micros.unsigned_abs();
+    if abs <= EXACT_F64_MAX {
+        #[allow(clippy::cast_precision_loss)]
+        return micros as f64 / 1_000_000.0;
+    }
+
+    // `abs > 2^53` のため `int_part = abs / 10^6 >= 2^33`。`exp = floor(log2(abs / 10^6))` を正確に得る。
+    let int_part = abs / MICROS_PER_SEC;
+    let mut exp = 127_u32 - int_part.leading_zeros();
+    let (mut q, rem, denom) = if exp <= 52 {
+        let shift = 52 - exp;
+        let num = abs << shift;
+        (num / MICROS_PER_SEC, num % MICROS_PER_SEC, MICROS_PER_SEC)
+    } else {
+        let shift = exp - 52;
+        let d = MICROS_PER_SEC << shift;
+        (abs / d, abs % d, d)
+    };
+
+    // 偶数丸め（round-to-nearest-even）
+    let twice_rem = rem << 1;
+    if twice_rem > denom || (twice_rem == denom && (q & 1) != 0) {
+        q += 1;
+    }
+    if q == EXACT_F64_MAX {
+        q >>= 1;
+        exp += 1;
+    }
+
+    let sign_bit = u64::from(negative) << 63;
+    let exp_bits = u64::from(exp + 1023) << 52;
+    #[allow(clippy::cast_possible_truncation)]
+    let frac_bits = (q as u64) & ((1_u64 << 52) - 1);
+    f64::from_bits(sign_bit | exp_bits | frac_bits)
 }
 
 /// `0001-01-01T00:00:00Z` の UNIX エポックからのマイクロ秒（Python の `datetime.min`）。
@@ -418,5 +466,25 @@ mod tests {
         };
         assert!(empty.value.is_none());
         assert_eq!(info.pi_point.as_deref(), Some("Plant.Flow"));
+    }
+
+    #[test]
+    fn micros_to_seconds_matches_python_total_seconds_at_extremes() {
+        assert_eq!(micros_to_seconds(0).to_bits(), 0.0_f64.to_bits());
+        assert_eq!(micros_to_seconds(1), 1e-6);
+        assert_eq!(micros_to_seconds(-1), -1e-6);
+        // Python timedelta.max = 999_999_999 days, 86399 s, 999_999 us
+        assert_eq!(
+            micros_to_seconds(86_399_999_999_999_999_999).to_bits(),
+            86_400_000_000_000.0_f64.to_bits()
+        );
+        // Python timedelta.min = -999_999_999 days (二段階丸めだと .98 にずれる)
+        assert_eq!(
+            micros_to_seconds(-86_399_999_913_600_000_000).to_bits(),
+            (-86_399_999_913_600.0_f64).to_bits()
+        );
+        // exp > 52 の領域（i128 の極値でもパニックせず有限値を返す）
+        assert!(micros_to_seconds(i128::MAX).is_finite());
+        assert!(micros_to_seconds(i128::MIN).is_finite());
     }
 }

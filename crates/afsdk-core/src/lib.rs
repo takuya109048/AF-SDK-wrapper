@@ -14,8 +14,9 @@ pub mod validation;
 
 pub use af_codes::{summary_types_af_value, summary_types_from_af_values};
 pub use chunking::{
-    ChunkCursorStep, CursorBoundary, MAX_TIME_WINDOWS, advance_chunk_cursor, check_summary_window,
-    plan_time_window_count, plan_time_windows, plan_time_windows_with_min_last,
+    ChunkCursorStep, CursorBoundary, MAX_TIME_WINDOWS, advance_chunk_cursor,
+    check_interpolated_window, check_summary_window, plan_time_window_count,
+    plan_time_window_count_with_min_last, plan_time_windows, plan_time_windows_with_min_last,
 };
 pub use columns::{
     COLUMN_FLAG_ANNOTATED, COLUMN_FLAG_NUMERIC, COLUMN_FLAG_SUBSTITUTED, COLUMN_QUALITY_BAD,
@@ -26,7 +27,7 @@ pub use columns::{
     plan_summary_columns_concat, plan_summary_entry_groups, plan_summary_value_parts,
     point_columns_batch_from_le_bytes, point_columns_from_le_bytes, point_columns_from_parts,
     point_summary_columns_batch_from_le_bytes, point_summary_columns_from_parts,
-    point_summary_columns_from_value_parts, slice_point_columns,
+    point_summary_columns_from_value_parts, reverse_point_columns, slice_point_columns,
 };
 pub use errors::CoreError;
 pub use ordering::{HasPointName, order_result_indices, order_results};
@@ -36,6 +37,7 @@ pub use types::{
     ElementInfo, PIValue, PIValueData, PageType, PointError, PointErrorKind, PointInfo,
     PointSummaries, PointType, PointValue, PointValues, Quality, RetrievalMode, StatusFlags,
     SummariesResult, SummaryType, TimestampCalculation, UtcTimestamp, ValueResult, ValuesResult,
+    micros_to_seconds,
 };
 pub use validation::{
     AssetPath, asset_path, attribute_path, check_monotonic_times, check_positive, element_path,

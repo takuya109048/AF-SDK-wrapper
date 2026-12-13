@@ -16,7 +16,7 @@ use afsdk_core::CoreError;
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::intern;
 use pyo3::prelude::*;
-use pyo3::types::{PyList, PyString, PyTuple};
+use pyo3::types::{PyByteArray, PyBytes, PyList, PyString, PyTuple};
 
 #[derive(Debug, PartialEq, Eq, IntoPyObject)]
 enum OrderPlanEntry {
@@ -37,8 +37,16 @@ fn build_order_plan<S1: AsRef<str>, S2: AsRef<str>>(
         .collect()
 }
 
-/// Python の文字列列から `Bound<PyString>` のベクタを取り出す。
+/// Python の文字列列から `Bound<PyString>` のベクタを取り出す（単独の `str` / `bytes` は `TypeError`）。
 fn collect_py_strings<'py>(items: &Bound<'py, PyAny>) -> PyResult<Vec<Bound<'py, PyString>>> {
+    if items.is_instance_of::<PyString>()
+        || items.is_instance_of::<PyBytes>()
+        || items.is_instance_of::<PyByteArray>()
+    {
+        return Err(PyTypeError::new_err(
+            "requested must be a sequence of str, not str or bytes",
+        ));
+    }
     let mut out = if let Ok(list) = items.cast::<PyList>() {
         Vec::with_capacity(list.len())
     } else if let Ok(tuple) = items.cast::<PyTuple>() {
