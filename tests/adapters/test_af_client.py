@@ -165,3 +165,48 @@ class TestAttributeValue:
     def test_unresolved_pi_point(self, client: AFClient) -> None:
         with pytest.raises(PointDataError):
             client.attribute_value("Area1\\Broken|Flow")
+
+
+class TestErrorTranslation:
+    def test_connect_and_read_methods_translate_net_errors(
+        self, client: AFClient, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from OSIsoft.AF import AFDatabase, PISystems
+        from OSIsoft.AF.Asset import AFAttribute, AFElement
+        from OSIsoft.AF.PI import PIException
+
+        from afsdk_wrapper.adapters import af_client as af_client_mod
+
+        class _FailingPISystems:
+            def __getitem__(self, name: str) -> object:
+                del name
+                raise PIException("af server unreachable")
+
+            @property
+            def DefaultPISystem(self) -> object:
+                raise PIException("af server unreachable")
+
+        monkeypatch.setattr(af_client_mod, "PISystems", _FailingPISystems)
+        with pytest.raises(PointDataError, match="af server unreachable"):
+            AFClient.connect()
+        with pytest.raises(PointDataError, match="af server unreachable"):
+            AFClient.connect("AF01")
+        monkeypatch.setattr(af_client_mod, "PISystems", PISystems)
+
+        def fail_get_path(self_obj: object) -> str:
+            del self_obj
+            raise PIException("path rpc failed")
+
+        monkeypatch.setattr(AFDatabase, "GetPath", fail_get_path)
+        with pytest.raises(PointDataError, match="path rpc failed"):
+            _ = client.database_path
+
+        monkeypatch.setattr(AFElement, "GetPath", fail_get_path)
+        with pytest.raises(PointDataError, match="path rpc failed"):
+            client.element("Area1\\Pump01")
+        with pytest.raises(PointDataError, match="path rpc failed"):
+            client.elements("Area1")
+
+        monkeypatch.setattr(AFAttribute, "GetPath", fail_get_path)
+        with pytest.raises(PointDataError, match="path rpc failed"):
+            client.attribute_value("Area1\\Pump01|Flow")

@@ -12,7 +12,6 @@ import importlib
 import os
 import sys
 from collections.abc import Buffer, Callable, Generator, Iterable
-from contextlib import closing
 from pathlib import Path
 from typing import Protocol, cast
 
@@ -150,12 +149,15 @@ BatchStreamOpenerFn = Callable[[object, int, int], BatchReaderProtocol]
 """IEnumerable<AFValues>（サマリーは IEnumerable<IDictionary<...>>）から CSR バッチリーダーを開く
 C# 静的メソッドの型。"""
 
+PARALLEL_RECORDED = "OpenRecordedParallel"
+PARALLEL_INTERPOLATED = "OpenInterpolatedParallel"
+PARALLEL_PLOT = "OpenPlotParallel"
 PARALLEL_SUMMARIES = "OpenSummariesParallel"
 PARALLEL_SUMMARY = "OpenSummaryParallel"
 PARALLEL_RECORDED_BY_COUNT = "OpenRecordedByCountParallel"
 PARALLEL_INTERPOLATED_BY_COUNT = "OpenInterpolatedByCountParallel"
 PARALLEL_INTERPOLATED_AT_TIMES = "OpenInterpolatedAtTimesParallel"
-"""Step 5 で ParallelBatchFetcher に加えたメソッドの名前（旧版の DLL にはない）。"""
+"""ParallelBatchFetcher のメソッド名（Step 5 の 5 メソッドは旧版の DLL にはない）。"""
 
 _extractor: ColumnExtractorFn | None = None
 _batch_stream_opener: BatchStreamOpenerFn | None = None
@@ -537,9 +539,10 @@ def _batch_errors(batch: BatchColumnPackResultProtocol) -> tuple[PointError, ...
 
 
 def _drain_batch_reader(
-    reader: BatchReaderProtocol,
+    open_reader: Callable[[], BatchReaderProtocol],
 ) -> Generator[tuple[int, ColumnsResult], None, None]:
-    """BatchReaderProtocol を終端まで遅延読み出しし、終了・中断時に必ず Dispose() を呼ぶ。"""
+    """BatchReaderProtocol を最初の next() で開き、終了・中断時に必ず Dispose() を呼ぶ。"""
+    reader = open_reader()
     try:
         while True:
             batch = reader.ReadNextBatch()
@@ -556,9 +559,10 @@ def _drain_batch_reader(
 
 
 def _drain_summary_batch_reader(
-    reader: BatchReaderProtocol,
+    open_reader: Callable[[], BatchReaderProtocol],
 ) -> Generator[tuple[int, SummaryColumnsResult], None, None]:
-    """サマリーの BatchReaderProtocol を終端まで遅延読み出しし、必ず Dispose() を呼ぶ。"""
+    """サマリーの BatchReaderProtocol を最初の next() で開き、必ず Dispose() を呼ぶ。"""
+    reader = open_reader()
     try:
         while True:
             batch = reader.ReadNextBatch()
@@ -574,8 +578,11 @@ def _drain_summary_batch_reader(
         reader.Dispose()
 
 
-def _iter_batch_reader_items(reader: BatchReaderProtocol) -> Generator[ColumnsResult, None, None]:
-    """単一時間窓の BatchReaderProtocol を終端まで遅延読み出しし、必ず Dispose() を呼ぶ。"""
+def _iter_batch_reader_items(
+    open_reader: Callable[[], BatchReaderProtocol],
+) -> Generator[ColumnsResult, None, None]:
+    """単一時間窓の BatchReaderProtocol を最初の next() で開き、必ず Dispose() を呼ぶ。"""
+    reader = open_reader()
     try:
         while True:
             batch = reader.ReadNextBatch()
@@ -583,6 +590,23 @@ def _iter_batch_reader_items(reader: BatchReaderProtocol) -> Generator[ColumnsRe
                 return
             columns, errors = decode_batch_pack(batch)
             yield from columns
+            yield from errors
+    finally:
+        reader.Dispose()
+
+
+def _iter_summary_batch_reader_items(
+    open_reader: Callable[[], BatchReaderProtocol],
+) -> Generator[SummaryColumnsResult, None, None]:
+    """単一時間窓のサマリー BatchReaderProtocol を最初の next() で開き、必ず Dispose() を呼ぶ。"""
+    reader = open_reader()
+    try:
+        while True:
+            batch = reader.ReadNextBatch()
+            if batch is None:
+                return
+            summaries, errors = decode_summary_batch_pack(batch)
+            yield from summaries
             yield from errors
     finally:
         reader.Dispose()
@@ -598,8 +622,7 @@ def iter_batch_stream_results(
     opener = _batch_stream_opener
     if opener is None:
         return None
-    reader = opener(stream, max_tags, max_events)
-    return _iter_batch_reader_items(reader)
+    return _iter_batch_reader_items(lambda: opener(stream, max_tags, max_events))
 
 
 def iter_summaries_batch_stream_results(
@@ -612,7 +635,7 @@ def iter_summaries_batch_stream_results(
     opener = _summaries_stream_opener
     if opener is None:
         return None
-    return _drop_window_index(_drain_summary_batch_reader(opener(stream, max_tags, max_events)))
+    return _iter_summary_batch_reader_items(lambda: opener(stream, max_tags, max_events))
 
 
 def iter_summary_batch_stream_results(
@@ -625,27 +648,22 @@ def iter_summary_batch_stream_results(
     opener = _summary_stream_opener
     if opener is None:
         return None
-    return _drop_window_index(_drain_summary_batch_reader(opener(stream, max_tags, max_events)))
+    return _iter_summary_batch_reader_items(lambda: opener(stream, max_tags, max_events))
 
 
-def _drop_window_index[T](
-    items: Generator[tuple[int, T], None, None],
-) -> Generator[T, None, None]:
-    """(window_index, 結果) の列から結果だけを返す。閉じると元の列も閉じる（Dispose を呼ぶ）。"""
-    with closing(items):
-        for _, item in items:
-            yield item
+class _ParallelOpenMethod(Protocol):
+    def __call__(self, *args: object) -> BatchReaderProtocol: ...
 
 
-def _open_parallel(method_name: str, *args: object) -> BatchReaderProtocol | None:
-    """ParallelBatchFetcher の指定したメソッドでリーダーを開く。メソッドがなければ None。"""
+def _resolve_parallel_method(method_name: str) -> _ParallelOpenMethod | None:
+    """ParallelBatchFetcher の指定したメソッドを返す。未有効またはメソッド不在なら None。"""
     fetcher = _parallel_fetcher
     if fetcher is None:
         return None
     method = getattr(fetcher, method_name, None)
     if not callable(method):
         return None
-    return cast(BatchReaderProtocol, method(*args))
+    return cast(_ParallelOpenMethod, method)
 
 
 def _parallel_tail(
@@ -656,6 +674,24 @@ def _parallel_tail(
 ) -> tuple[int, int, int, int]:
     q_cap = max_concurrency * 2 if queue_capacity is None else queue_capacity
     return max_concurrency, q_cap, batch_max_tags, batch_max_events
+
+
+def _iter_parallel_columns(
+    method_name: str, *args: object
+) -> Generator[tuple[int, ColumnsResult], None, None] | None:
+    method = _resolve_parallel_method(method_name)
+    if method is None:
+        return None
+    return _drain_batch_reader(lambda: method(*args))
+
+
+def _iter_parallel_summaries_stream(
+    method_name: str, *args: object
+) -> Generator[tuple[int, SummaryColumnsResult], None, None] | None:
+    method = _resolve_parallel_method(method_name)
+    if method is None:
+        return None
+    return _drain_summary_batch_reader(lambda: method(*args))
 
 
 def iter_parallel_summaries(
@@ -675,7 +711,7 @@ def iter_parallel_summaries(
     batch_max_events: int = DEFAULT_BATCH_MAX_EVENTS,
 ) -> Generator[tuple[int, SummaryColumnsResult], None, None] | None:
     """OpenSummariesParallel が有効なら (window_index, SummaryColumnsResult) 列を返す。"""
-    reader = _open_parallel(
+    return _iter_parallel_summaries_stream(
         PARALLEL_SUMMARIES,
         point_list,
         time_ranges,
@@ -688,7 +724,6 @@ def iter_parallel_summaries(
         operation_timeout_seconds,
         *_parallel_tail(max_concurrency, queue_capacity, batch_max_tags, batch_max_events),
     )
-    return None if reader is None else _drain_summary_batch_reader(reader)
 
 
 def iter_parallel_summary(
@@ -707,7 +742,7 @@ def iter_parallel_summary(
     batch_max_events: int = DEFAULT_BATCH_MAX_EVENTS,
 ) -> Generator[tuple[int, SummaryColumnsResult], None, None] | None:
     """OpenSummaryParallel が有効なら (0, SummaryColumnsResult) 列を返す。"""
-    reader = _open_parallel(
+    return _iter_parallel_summaries_stream(
         PARALLEL_SUMMARY,
         point_list,
         time_range,
@@ -719,7 +754,6 @@ def iter_parallel_summary(
         operation_timeout_seconds,
         *_parallel_tail(max_concurrency, queue_capacity, batch_max_tags, batch_max_events),
     )
-    return None if reader is None else _drain_summary_batch_reader(reader)
 
 
 def iter_parallel_recorded_by_count(
@@ -740,7 +774,7 @@ def iter_parallel_recorded_by_count(
     batch_max_events: int = DEFAULT_BATCH_MAX_EVENTS,
 ) -> Generator[tuple[int, ColumnsResult], None, None] | None:
     """OpenRecordedByCountParallel が有効なら (0, ColumnsResult) 列を返す。"""
-    reader = _open_parallel(
+    return _iter_parallel_columns(
         PARALLEL_RECORDED_BY_COUNT,
         point_list,
         start_time,
@@ -754,7 +788,6 @@ def iter_parallel_recorded_by_count(
         operation_timeout_seconds,
         *_parallel_tail(max_concurrency, queue_capacity, batch_max_tags, batch_max_events),
     )
-    return None if reader is None else _drain_batch_reader(reader)
 
 
 def iter_parallel_interpolated_by_count(
@@ -773,7 +806,7 @@ def iter_parallel_interpolated_by_count(
     batch_max_events: int = DEFAULT_BATCH_MAX_EVENTS,
 ) -> Generator[tuple[int, ColumnsResult], None, None] | None:
     """OpenInterpolatedByCountParallel が有効なら (0, ColumnsResult) 列を返す。"""
-    reader = _open_parallel(
+    return _iter_parallel_columns(
         PARALLEL_INTERPOLATED_BY_COUNT,
         point_list,
         time_range,
@@ -785,7 +818,6 @@ def iter_parallel_interpolated_by_count(
         operation_timeout_seconds,
         *_parallel_tail(max_concurrency, queue_capacity, batch_max_tags, batch_max_events),
     )
-    return None if reader is None else _drain_batch_reader(reader)
 
 
 def iter_parallel_interpolated_at_times(
@@ -804,7 +836,7 @@ def iter_parallel_interpolated_at_times(
     batch_max_events: int = DEFAULT_BATCH_MAX_EVENTS,
 ) -> Generator[tuple[int, ColumnsResult], None, None] | None:
     """OpenInterpolatedAtTimesParallel が有効なら (chunk_index, ColumnsResult) 列を返す。"""
-    reader = _open_parallel(
+    return _iter_parallel_columns(
         PARALLEL_INTERPOLATED_AT_TIMES,
         point_list,
         times,
@@ -816,7 +848,6 @@ def iter_parallel_interpolated_at_times(
         operation_timeout_seconds,
         *_parallel_tail(max_concurrency, queue_capacity, batch_max_tags, batch_max_events),
     )
-    return None if reader is None else _drain_batch_reader(reader)
 
 
 def iter_parallel_recorded(
@@ -836,11 +867,8 @@ def iter_parallel_recorded(
     batch_max_events: int = DEFAULT_BATCH_MAX_EVENTS,
 ) -> Generator[tuple[int, ColumnsResult], None, None] | None:
     """OpenRecordedParallel が有効なら (window_index, ColumnsResult) 列を返す。"""
-    fetcher = _parallel_fetcher
-    if fetcher is None:
-        return None
-    q_cap = max_concurrency * 2 if queue_capacity is None else queue_capacity
-    reader = fetcher.OpenRecordedParallel(
+    return _iter_parallel_columns(
+        PARALLEL_RECORDED,
         point_list,
         time_ranges,
         boundary_type,
@@ -850,12 +878,8 @@ def iter_parallel_recorded(
         page_type,
         page_size,
         operation_timeout_seconds,
-        max_concurrency,
-        q_cap,
-        batch_max_tags,
-        batch_max_events,
+        *_parallel_tail(max_concurrency, queue_capacity, batch_max_tags, batch_max_events),
     )
-    return _drain_batch_reader(reader)
 
 
 def iter_parallel_interpolated(
@@ -874,11 +898,8 @@ def iter_parallel_interpolated(
     batch_max_events: int = DEFAULT_BATCH_MAX_EVENTS,
 ) -> Generator[tuple[int, ColumnsResult], None, None] | None:
     """OpenInterpolatedParallel が有効なら (window_index, ColumnsResult) 列を返す。"""
-    fetcher = _parallel_fetcher
-    if fetcher is None:
-        return None
-    q_cap = max_concurrency * 2 if queue_capacity is None else queue_capacity
-    reader = fetcher.OpenInterpolatedParallel(
+    return _iter_parallel_columns(
+        PARALLEL_INTERPOLATED,
         point_list,
         time_ranges,
         interval,
@@ -887,12 +908,8 @@ def iter_parallel_interpolated(
         page_type,
         page_size,
         operation_timeout_seconds,
-        max_concurrency,
-        q_cap,
-        batch_max_tags,
-        batch_max_events,
+        *_parallel_tail(max_concurrency, queue_capacity, batch_max_tags, batch_max_events),
     )
-    return _drain_batch_reader(reader)
 
 
 def iter_parallel_plot(
@@ -909,20 +926,13 @@ def iter_parallel_plot(
     batch_max_events: int = DEFAULT_BATCH_MAX_EVENTS,
 ) -> Generator[tuple[int, ColumnsResult], None, None] | None:
     """ParallelBatchFetcher.OpenPlotParallel が有効なら (window_index, ColumnsResult) 列を返す。"""
-    fetcher = _parallel_fetcher
-    if fetcher is None:
-        return None
-    q_cap = max_concurrency * 2 if queue_capacity is None else queue_capacity
-    reader = fetcher.OpenPlotParallel(
+    return _iter_parallel_columns(
+        PARALLEL_PLOT,
         point_list,
         time_ranges,
         intervals,
         page_type,
         page_size,
         operation_timeout_seconds,
-        max_concurrency,
-        q_cap,
-        batch_max_tags,
-        batch_max_events,
+        *_parallel_tail(max_concurrency, queue_capacity, batch_max_tags, batch_max_events),
     )
-    return _drain_batch_reader(reader)

@@ -74,3 +74,43 @@ def test_pythonnet_not_installed(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setitem(sys.modules, "clr", None)
     with pytest.raises(AfsdkNotAvailableError, match="pythonnet"):
         load_afsdk()
+
+
+class _FileLoadException(Exception):
+    pass
+
+
+class _BadImageFormatException(Exception):
+    pass
+
+
+def test_loader_translates_file_load_bad_image_os_and_runtime_errors(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class _ClrError(ModuleType):
+        def __init__(self, exc: Exception) -> None:
+            super().__init__("clr")
+            self._exc = exc
+
+        def AddReference(self, name: str) -> None:
+            del name
+            raise self._exc
+
+    sys_io = _SystemIO()
+    sys_io.FileLoadException = _FileLoadException  # type: ignore[attr-defined]
+    sys_mod = ModuleType("System")
+    sys_mod.BadImageFormatException = _BadImageFormatException  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "System.IO", sys_io)
+    monkeypatch.setitem(sys.modules, "System", sys_mod)
+    monkeypatch.delenv(ASSEMBLY_DIR_ENV, raising=False)
+    monkeypatch.delenv(BRIDGE_DLL_ENV, raising=False)
+
+    for exc in (
+        _FileLoadException("blocked by Zone.Identifier"),
+        _BadImageFormatException("x86/x64 mismatch"),
+        OSError("io failure"),
+        RuntimeError("clr runtime failure"),
+    ):
+        monkeypatch.setitem(sys.modules, "clr", _ClrError(exc))
+        with pytest.raises(AfsdkNotAvailableError, match="OSIsoft.AFSDK"):
+            load_afsdk()

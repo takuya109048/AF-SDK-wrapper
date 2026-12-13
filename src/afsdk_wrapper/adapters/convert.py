@@ -6,7 +6,9 @@
 
 from collections.abc import Iterable
 from datetime import datetime, timedelta
+from decimal import Decimal as PyDecimal
 
+import System
 from OSIsoft.AF.Asset import AFAttribute, AFElement, AFEnumerationValue, AFValue, AFValues
 from OSIsoft.AF.Data import (
     AFBoundaryType,
@@ -63,6 +65,10 @@ from afsdk_wrapper.core import (
     utc_seconds,
 )
 
+_NET_DECIMAL: type[object] | None = (
+    raw_dec if isinstance(raw_dec := getattr(System, "Decimal", None), type) else None
+)
+
 TimeInput = datetime | str
 """時刻の指定: タイムゾーン付きの datetime、または PI 時刻文字列。"""
 
@@ -84,7 +90,9 @@ def to_af_time(time: TimeInput) -> AFTime:
     if isinstance(time, str):
         with translate_errors():
             return AFTime(time)
-    return AFTime(utc_seconds(time))
+    seconds = utc_seconds(time)
+    with translate_errors():
+        return AFTime(seconds)
 
 
 def to_af_time_range(start: TimeInput, end: TimeInput) -> AFTimeRange:
@@ -92,7 +100,10 @@ def to_af_time_range(start: TimeInput, end: TimeInput) -> AFTimeRange:
     if isinstance(start, str) and isinstance(end, str):
         with translate_errors():
             return AFTimeRange(start, end)
-    return AFTimeRange(to_af_time(start), to_af_time(end))
+    af_start = to_af_time(start)
+    af_end = to_af_time(end)
+    with translate_errors():
+        return AFTimeRange(af_start, af_end)
 
 
 def to_af_time_span(interval: IntervalInput) -> AFTimeSpan:
@@ -100,15 +111,14 @@ def to_af_time_span(interval: IntervalInput) -> AFTimeSpan:
     if isinstance(interval, str):
         with translate_errors():
             return AFTimeSpan.Parse(interval)
-    return AFTimeSpan(0, 0, 0, 0.0, 0.0, interval_seconds(interval), 0.0)
+    seconds = interval_seconds(interval)
+    with translate_errors():
+        return AFTimeSpan(0, 0, 0, 0.0, 0.0, seconds, 0.0)
 
 
 def to_net_time_span(duration: timedelta) -> TimeSpan:
     """timedelta を .NET の System.TimeSpan にする。"""
-    try:
-        seconds = interval_seconds(duration)
-    except OverflowError as error:
-        raise InvalidArgumentError(str(error)) from error
+    seconds = interval_seconds(duration)
     with translate_errors():
         return TimeSpan.FromSeconds(seconds)
 
@@ -289,6 +299,7 @@ def _append_column_parts(
     """AFValue の列から時刻・数値（非数値は None）・状態を取り出し、各リストの末尾に加える。"""
     add_seconds, add_data, add_status = seconds.append, data.append, statuses.append
     to_int = Convert.ToInt32
+    net_decimal = _NET_DECIMAL
     last_status: object = _UNSET
     last_status_int = 0
     for value in values:
@@ -304,6 +315,10 @@ def _append_column_parts(
             or isinstance(raw, bool | int | float)
         ):
             add_data(raw)
+        elif isinstance(raw, PyDecimal):
+            add_data(float(raw))
+        elif net_decimal is not None and isinstance(raw, net_decimal):
+            add_data(Convert.ToDouble(raw))
         else:
             add_data(None)
         status = value.Status
@@ -379,21 +394,57 @@ def summaries_error(result: Dictionary[AFSummaryTypes, AFValues]) -> PointError 
     """一括取得のサマリーの結果で、いずれかの種別がエラーを包んだ AFValues なら PointError にする。
 
     PI Point 単位のエラーは要求した各種別の結果になる（C# ブリッジの CSR 一括パックと同じ規則）。
+    エラー種別の PIPoint が None の場合は他の種別のエントリーからタグ名を補完する。
     """
+    fallback_name = ""
+    found_error: PointError | None = None
     for pair in result:
-        error = wrapped_error(pair.Value)
-        if error is not None:
-            return error
-    return None
+        values = pair.Value
+        if not fallback_name:
+            owner = values.PIPoint
+            if owner is not None:
+                fallback_name = owner.Name
+        if found_error is None:
+            error = wrapped_error(values)
+            if error is not None:
+                if error.point_name:
+                    return error
+                found_error = error
+        elif fallback_name:
+            break
+    if found_error is None:
+        return None
+    if fallback_name:
+        return PointError(fallback_name, found_error.kind, found_error.message)
+    return found_error
 
 
 def summary_error(result: Dictionary[AFSummaryTypes, AFValue]) -> PointError | None:
-    """一括取得の Summary の結果で、いずれかの種別がエラーの AFValue なら PointError にする。"""
+    """一括取得の Summary の結果で、いずれかの種別がエラーの AFValue なら PointError にする。
+
+    エラー種別の PIPoint が None の場合は他の種別のエントリーからタグ名を補完する。
+    """
+    fallback_name = ""
+    found_error: PointError | None = None
     for pair in result:
-        error = wrapped_value_error(pair.Value)
-        if error is not None:
-            return error
-    return None
+        value = pair.Value
+        if not fallback_name:
+            owner = value.PIPoint
+            if owner is not None:
+                fallback_name = owner.Name
+        if found_error is None:
+            error = wrapped_value_error(value)
+            if error is not None:
+                if error.point_name:
+                    return error
+                found_error = error
+        elif fallback_name:
+            break
+    if found_error is None:
+        return None
+    if fallback_name:
+        return PointError(fallback_name, found_error.kind, found_error.message)
+    return found_error
 
 
 def summaries_point_name(result: Dictionary[AFSummaryTypes, AFValues]) -> str:
@@ -411,13 +462,19 @@ def summary_point_name(result: Dictionary[AFSummaryTypes, AFValue]) -> str:
 
 
 def wrapped_value_error(value: AFValue, point: PIPoint | None = None) -> PointError | None:
-    """一括取得でエラーを包んだ AFValue なら PointError にする。"""
+    """一括取得でエラーを包んだ AFValue なら PointError にする。
+
+    本物 pythonnet の .NET 例外では str(error) が ToString()（型名・スタックトレース込み）を
+    返すため、C# ブリッジとそろえて Message プロパティを優先する。
+    """
     error = value.Value
     if not isinstance(error, NetException) or value.IsGood:
         return None
     owner = point if point is not None else value.PIPoint
     name = "" if owner is None else owner.Name
-    return PointError(point_name=name, kind=PointErrorKind.DATA_ERROR, message=str(error))
+    raw_message = getattr(error, "Message", None)
+    message = raw_message if isinstance(raw_message, str) and raw_message else str(error)
+    return PointError(point_name=name, kind=PointErrorKind.DATA_ERROR, message=message)
 
 
 def wrapped_error(values: AFValues) -> PointError | None:

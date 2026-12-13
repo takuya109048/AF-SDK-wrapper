@@ -33,11 +33,35 @@ def load_afsdk() -> None:
             raise AfsdkNotAvailableError(f"{ASSEMBLY_DIR_ENV} is not a directory: {directory}")
         if str(directory) not in sys.path:
             sys.path.append(str(directory))
-    # clr を読み込んだ後は System 名前空間を import できる
-    file_not_found = importlib.import_module("System.IO").FileNotFoundException
+    # clr を読み込んだ後は System / System.IO 名前空間から .NET の読み込み例外を取得できる
+    load_errors = _assembly_load_errors()
     try:
         clr.AddReference(_ASSEMBLY_NAME)
-    except file_not_found as error:
+    except load_errors as error:
         raise AfsdkNotAvailableError(f"cannot load {_ASSEMBLY_NAME}: {error}") from error
     if os.environ.get(BRIDGE_DLL_ENV):
         load_bridge()
+
+
+def _assembly_load_errors() -> tuple[type[BaseException], ...]:
+    """clr.AddReference が送出しうるアセンブリ読み込み関連の例外型を収集する。"""
+    errors: list[type[BaseException]] = [OSError, RuntimeError]
+    try:
+        system_io = importlib.import_module("System.IO")
+    except ImportError:
+        system_io = None
+    if system_io is not None:
+        for attr in ("FileNotFoundException", "FileLoadException"):
+            exc_type = getattr(system_io, attr, None)
+            if isinstance(exc_type, type) and issubclass(exc_type, BaseException):
+                errors.append(exc_type)
+    try:
+        system = importlib.import_module("System")
+    except ImportError:
+        system = None
+    if system is not None:
+        for attr in ("BadImageFormatException", "Exception"):
+            exc_type = getattr(system, attr, None)
+            if isinstance(exc_type, type) and issubclass(exc_type, BaseException):
+                errors.append(exc_type)
+    return tuple(errors)

@@ -217,7 +217,7 @@ class Dictionary[K, V]:
 
 
 class Convert:
-    """System.Convert（ToInt32 のみ）。"""
+    """System.Convert（ToInt32 / ToDouble）。"""
 
     @staticmethod
     def ToInt32(value: object) -> int:
@@ -225,6 +225,17 @@ class Convert:
         if isinstance(value, Enum | int):
             return int(value)  # type: ignore[arg-type]
         raise FakeNotSupportedError(f"Convert.ToInt32 is not supported for {type(value)!r}")
+
+    @staticmethod
+    def ToDouble(value: object) -> float:
+        """数値・Decimal を float にする。"""
+        from decimal import Decimal
+
+        if isinstance(value, bool):
+            return 1.0 if value else 0.0
+        if isinstance(value, int | float | Decimal):
+            return float(value)
+        raise FakeNotSupportedError(f"Convert.ToDouble is not supported for {type(value)!r}")
 
 
 def check_index(index: int, length: int) -> int:

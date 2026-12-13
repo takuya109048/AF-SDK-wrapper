@@ -433,3 +433,74 @@ class TestInterpolatedValuesAtTimesColumns:
             client.interpolated_values_at_times_columns("Plant.Flow", [datetime(2026, 1, 1)])
         with pytest.raises(PointDataError):
             client.interpolated_values_at_times_columns("Plant.Broken", times, chunk_size=3)
+
+    @pytest.mark.parametrize("bad_times", ["YT", "2026-01-01T00:00:00Z", b"YT", bytearray(b"YT")])
+    def test_rejects_bare_str_or_bytes_as_times(self, client: PIClient, bad_times: object) -> None:
+        with pytest.raises(InvalidArgumentError, match="sequence"):
+            client.interpolated_values_at_times("Plant.Flow", bad_times)  # type: ignore[arg-type]
+        with pytest.raises(InvalidArgumentError, match="sequence"):
+            client.interpolated_values_at_times_columns(
+                "Plant.Flow",
+                bad_times,  # type: ignore[arg-type]
+            )
+        with pytest.raises(InvalidArgumentError, match="sequence"):
+            client.iter_interpolated_values_at_times_columns(
+                ["Plant.Flow"],
+                bad_times,  # type: ignore[arg-type]
+            )
+
+    def test_empty_chunk_consistency_between_by_count_and_at_times(self) -> None:
+        empty = FakePoint("Plant.Empty", PIPointType.Float64, events=())
+        register_server("PIDA_EMPTY", (empty,), default=True)
+        client = PIClient.connect("PIDA_EMPTY")
+
+        # 非分割時は 0 長の PointColumns を 1 回 yield する
+        unsplit = list(client.iter_recorded_values_by_count_columns("Plant.Empty", at(0), 5))
+        assert len(unsplit) == 1 and len(unsplit[0]) == 0
+        unsplit_at = list(client.iter_interpolated_values_at_times_columns("Plant.Empty", []))
+        assert len(unsplit_at) == 1 and len(unsplit_at[0]) == 0
+
+        # 分割オプション指定時は空チャンクを yield せず、結合版は 0 長の PointColumns を返す
+        assert (
+            list(
+                client.iter_recorded_values_by_count_columns(
+                    "Plant.Empty", at(0), 5, chunk_max_count=2
+                )
+            )
+            == []
+        )
+        assert (
+            list(client.iter_interpolated_values_at_times_columns("Plant.Empty", [], chunk_size=2))
+            == []
+        )
+        assert (
+            len(client.interpolated_values_at_times_columns("Plant.Empty", [], chunk_size=2)) == 0
+        )
+
+    def test_parallel_at_times_does_not_prebuild_serial_chunks(
+        self, client: PIClient, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from test_bridge_summary_and_count import _Step5ParallelFetcher
+
+        from afsdk_wrapper.adapters import convert as convert_mod
+        from afsdk_wrapper.adapters.bridge import set_parallel_fetcher
+
+        fetcher = _Step5ParallelFetcher(batch_tags=1)
+        set_parallel_fetcher(fetcher)
+
+        calls: list[int] = []
+        orig = convert_mod.af_time_list
+
+        def spy_af_time_list(items: object) -> object:
+            lst = orig(items)  # type: ignore[arg-type]
+            calls.append(lst.Count)
+            return lst
+
+        monkeypatch.setattr(convert_mod, "af_time_list", spy_af_time_list)
+        times = _times(ASCENDING)
+        result = client.interpolated_values_at_times_columns(
+            ["Plant.Flow"], times, chunk_size=2, max_concurrency=4
+        )
+        assert isinstance(result[0], PointColumns) and len(result[0]) == len(times)
+        # 並列経路では全時刻 14 件の List[AFTime] を 1 回だけ作り、直列用 7 チャンクは作らない
+        assert calls == [len(times)]

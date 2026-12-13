@@ -907,3 +907,253 @@ class TestArcMaxCollectChunking:
         # 型チェッカ向けに Iterable の整合も確認
         items: Iterable[PointColumns] = cast(Iterable[PointColumns], chunks)
         assert sum(len(c) for c in items) == len(expected_asc)
+
+
+class TestStreamingAuditFixes:
+    def test_include_filtered_rejected_with_window_or_chunk_max_count(self) -> None:
+        flow = FakePoint("Plant.Flow", PIPointType.Float64, events=(FakeEvent(ts(0), 1.0),))
+        register_server("PIDA01", (flow,), default=True)
+        client = PIClient.connect("PIDA01")
+
+        for tags in ("Plant.Flow", ["Plant.Flow"]):
+            with pytest.raises(InvalidArgumentError, match="include_filtered"):
+                client.recorded_values_columns(
+                    tags,  # type: ignore[arg-type]
+                    ts(0),
+                    ts(60),
+                    window=timedelta(minutes=30),
+                    include_filtered=True,
+                )
+            with pytest.raises(InvalidArgumentError, match="include_filtered"):
+                client.iter_recorded_values_columns(
+                    tags,  # type: ignore[arg-type]
+                    ts(0),
+                    ts(60),
+                    window=timedelta(minutes=30),
+                    include_filtered=True,
+                )
+            with pytest.raises(InvalidArgumentError, match="include_filtered"):
+                client.recorded_values_columns(
+                    tags,  # type: ignore[arg-type]
+                    ts(0),
+                    ts(60),
+                    chunk_max_count=5,
+                    include_filtered=True,
+                )
+            with pytest.raises(InvalidArgumentError, match="include_filtered"):
+                client.iter_recorded_values_columns(
+                    tags,  # type: ignore[arg-type]
+                    ts(0),
+                    ts(60),
+                    chunk_max_count=5,
+                    include_filtered=True,
+                )
+            with pytest.raises(InvalidArgumentError, match="include_filtered"):
+                client.interpolated_values_columns(
+                    tags,  # type: ignore[arg-type]
+                    ts(0),
+                    ts(60),
+                    timedelta(minutes=10),
+                    window=timedelta(minutes=30),
+                    include_filtered=True,
+                )
+            with pytest.raises(InvalidArgumentError, match="include_filtered"):
+                client.iter_interpolated_values_columns(
+                    tags,  # type: ignore[arg-type]
+                    ts(0),
+                    ts(60),
+                    timedelta(minutes=10),
+                    window=timedelta(minutes=30),
+                    include_filtered=True,
+                )
+
+    def test_non_windowed_bulk_iter_does_not_call_afsdk_until_first_next(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        flow = FakePoint(
+            "Plant.Flow",
+            PIPointType.Float64,
+            events=(FakeEvent(ts(0), 1.0), FakeEvent(ts(60), 2.0)),
+        )
+        register_server("PIDA01", (flow,), default=True)
+        client = PIClient.connect("PIDA01")
+
+        calls: list[str] = []
+        orig_rec = PIPointList.RecordedValues
+        orig_int = PIPointList.InterpolatedValues
+        orig_plot = PIPointList.PlotValues
+
+        def spy_rec(self_list: PIPointList, *args: object) -> object:
+            calls.append("recorded")
+            return orig_rec(self_list, *args)  # type: ignore[arg-type]
+
+        def spy_int(self_list: PIPointList, *args: object) -> object:
+            calls.append("interpolated")
+            return orig_int(self_list, *args)  # type: ignore[arg-type]
+
+        def spy_plot(self_list: PIPointList, *args: object) -> object:
+            calls.append("plot")
+            return orig_plot(self_list, *args)  # type: ignore[arg-type]
+
+        monkeypatch.setattr(PIPointList, "RecordedValues", spy_rec)
+        monkeypatch.setattr(PIPointList, "InterpolatedValues", spy_int)
+        monkeypatch.setattr(PIPointList, "PlotValues", spy_plot)
+
+        it_rec = client.iter_recorded_values_columns(["Plant.Flow"], ts(0), ts(60))
+        it_int = client.iter_interpolated_values_columns(
+            ["Plant.Flow"], ts(0), ts(60), timedelta(minutes=30)
+        )
+        it_plot = client.iter_plot_values_columns(["Plant.Flow"], ts(0), ts(60), 2)
+        assert calls == []
+
+        assert isinstance(next(it_rec), PointColumns)
+        assert calls == ["recorded"]
+        assert isinstance(next(it_int), PointColumns)
+        assert calls == ["recorded", "interpolated"]
+        assert isinstance(next(it_plot), PointColumns)
+        assert calls == ["recorded", "interpolated", "plot"]
+
+    def test_descending_end_page_uses_recorded_values_not_by_count(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # ts(30) より過去に大量のイベントがあっても、降順終端ページは RecordedValuesByCount で
+        # 過去をスキャンせず RecordedValues(AFTimeRange(ts(30), ts(30))) + reverse で処理する
+        past_events = tuple(
+            FakeEvent(ts(0) - timedelta(minutes=i + 1), float(i)) for i in range(50)
+        )
+        dense = FakePoint("Plant.Dense", PIPointType.Float64, events=past_events + _dense_events())
+        register_server("PIDA01", (dense,), default=True)
+        client = PIClient.connect("PIDA01")
+
+        expected = client.recorded_values_columns("Plant.Dense", ts(120), ts(30))
+
+        def forbid_by_count(*args: object, **kwargs: object) -> object:
+            raise AssertionError("RecordedValuesByCount must not be called for descending end page")
+
+        monkeypatch.setattr(PIPoint, "RecordedValuesByCount", forbid_by_count)
+        actual = client.recorded_values_columns("Plant.Dense", ts(120), ts(30), chunk_max_count=4)
+        assert_columns_equal(actual, expected)
+
+    def test_interpolated_window_validates_multiple_before_window_count(self) -> None:
+        flow = FakePoint("Plant.Flow", PIPointType.Float64, events=(FakeEvent(ts(0), 1.0),))
+        register_server("PIDA01", (flow,), default=True)
+        client = PIClient.connect("PIDA01")
+
+        # 100 万窓を超える期間でも非整数倍の検証が先に行われる
+        far_end = BASE + timedelta(days=365 * 5)
+        with pytest.raises(InvalidArgumentError, match="exact multiple"):
+            client.interpolated_values_columns(
+                "Plant.Flow",
+                BASE,
+                far_end,
+                timedelta(seconds=3),
+                window=timedelta(seconds=5),
+            )
+
+    def test_multi_window_bulk_deduplicates_data_errors_and_drops_broken_tags(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        flow = FakePoint(
+            "Plant.Flow",
+            PIPointType.Float64,
+            events=(FakeEvent(ts(10), 1.0), FakeEvent(ts(50), 2.0), FakeEvent(ts(80), 3.0)),
+        )
+        broken = FakePoint("Plant.Broken", error="archive offline")
+        register_server("PIDA01", (flow, broken), default=True)
+        client = PIClient.connect("PIDA01")
+
+        queried_counts: list[int] = []
+        orig_rec = PIPointList.RecordedValues
+
+        def spy_rec(self_list: PIPointList, *args: object) -> object:
+            queried_counts.append(self_list.Count)
+            return orig_rec(self_list, *args)  # type: ignore[arg-type]
+
+        monkeypatch.setattr(PIPointList, "RecordedValues", spy_rec)
+        items = list(
+            client.iter_recorded_values_columns(
+                ["Plant.Broken", "Plant.Flow", "Missing"],
+                ts(0),
+                ts(90),
+                window=timedelta(minutes=30),
+            )
+        )
+        data_errors = [
+            item
+            for item in items
+            if isinstance(item, PointError) and item.kind is PointErrorKind.DATA_ERROR
+        ]
+        assert data_errors == [
+            PointError("Plant.Broken", PointErrorKind.DATA_ERROR, "archive offline")
+        ]
+        # 1 窓目は 2 タグ、2 窓目以降は壊れたタグを除いた 1 タグのみを問い合わせる
+        assert queried_counts == [2, 1, 1]
+
+    def test_collect_bulk_and_boundaries_match_tag_names_case_insensitively(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        flow = FakePoint(
+            "Plant.Flow",
+            PIPointType.Float64,
+            events=(FakeEvent(ts(0), 1.0), FakeEvent(ts(30), 2.0), FakeEvent(ts(60), 3.0)),
+        )
+        register_server("PIDA01", (flow,), default=True)
+        client = PIClient.connect("PIDA01")
+        expected = client.recorded_values_columns(["Plant.Flow"], ts(0), ts(60))
+
+        from afsdk_wrapper.adapters import convert as convert_mod
+
+        orig_convert = convert_mod.to_point_columns
+
+        # 1. found_tags ("Plant.Flow") と大文字小文字が異なる名前 ("plant.flow") でも
+        #    _collect_bulk が結合できる
+        monkeypatch.setattr(
+            convert_mod,
+            "to_point_columns",
+            lambda name, values: orig_convert(name.lower(), values),
+        )
+        actual = client.recorded_values_columns(
+            ["Plant.Flow"], ts(0), ts(60), window=timedelta(minutes=30)
+        )
+        assert isinstance(actual[0], PointColumns)
+        assert isinstance(expected[0], PointColumns)
+        assert actual[0].timestamps_us.tolist() == expected[0].timestamps_us.tolist()
+        assert actual[0].values.tolist() == expected[0].values.tolist()
+
+        # 2. 窓ごとに大文字小文字が揺れても boundaries 辞書が重複境界（ts(30)）を正しく除去する
+        toggle = 0
+
+        def mixed_case_cols(point_name: str, values: AFValues) -> PointColumns:
+            nonlocal toggle
+            toggle += 1
+            alt = point_name.lower() if toggle % 2 == 1 else point_name.upper()
+            return orig_convert(alt, values)
+
+        monkeypatch.setattr(convert_mod, "to_point_columns", mixed_case_cols)
+        chunks = list(
+            client.iter_recorded_values_columns(
+                ["Plant.Flow"], ts(0), ts(60), window=timedelta(minutes=30)
+            )
+        )
+        all_ts = [
+            t for c in chunks if isinstance(c, PointColumns) for t in c.timestamps_us.tolist()
+        ]
+        assert all_ts == expected[0].timestamps_us.tolist()
+
+    def test_piclient_connect_translates_net_errors(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from afsdk_wrapper.adapters import client as client_mod
+
+        class _FailingPIServers:
+            @property
+            def DefaultPIServer(self) -> object:
+                raise PIException("directory lookup failed")
+
+            def __getitem__(self, name: str) -> object:
+                del name
+                raise PIException("directory lookup failed")
+
+        monkeypatch.setattr(client_mod, "PIServers", _FailingPIServers)
+        with pytest.raises(PointDataError, match="directory lookup failed"):
+            PIClient.connect()
+        with pytest.raises(PointDataError, match="directory lookup failed"):
+            PIClient.connect("PIDA01")

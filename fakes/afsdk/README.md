@@ -39,7 +39,7 @@
 - .NET の例外はすべて `System.Exception` に相当する基底クラス（`afsdk_fake.exceptions.NetException`。疑似の `System` 名前空間では `Exception` として公開）を継承する
 - .NET のコレクションを受け取る引数（`FindPIPoints` の名前リストと `attributeNames`、`InterpolatedValuesAtTimes` の時刻リスト、`PIPointList` のコンストラクターと `AddRange`）に Python の `list`・`tuple`・`set`・イテレーターを渡すと `FakeNotSupportedError` を送出する。pythonnet 3 がこれらを .NET のコレクションに変換するかは文書で確認できないため、adapters が `List[String]()` などで .NET の型を明示的に作ることを疑似で強制する
 - `PIPagingConfiguration` の `TimeSpan` 引数（`OperationTimeoutOverride`・`KeepAliveTimeout`）に Python の `timedelta` を渡すと `FakeNotSupportedError` を送出する。adapters が `System.TimeSpan.FromSeconds(...)` で明示的に作ることを疑似で強制する
-- `System.Convert.ToInt32` は疑似の列挙型（`IntEnum` / `IntFlag`）と `int` のみ受け付ける
+- `System.Convert.ToInt32` は疑似の列挙型（`IntEnum` / `IntFlag`）と `int`、`System.Convert.ToDouble` は `bool`・`int`・`float`・`decimal.Decimal` を受け付ける
 - .NET のオーバーロードは、1 つのメソッドで引数の型により分岐して再現する。型だけでは区別できないもの（`AFTime(Int64 ticks)` と `AFTime(Double seconds)` など）は、範囲外として明示的にエラーにする
 - 時刻の精度はマイクロ秒（.NET は 100 ナノ秒）
 - 列挙型のメンバー名が Python の予約語と重なる場合（`AFSummaryTypes.None`）は、本物の pythonnet と同様に `getattr(AFSummaryTypes, "None")` で参照する
