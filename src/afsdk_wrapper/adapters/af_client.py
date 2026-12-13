@@ -34,14 +34,18 @@ class AFClient:
     @staticmethod
     def connect(system_name: str | None = None, database_name: str | None = None) -> "AFClient":
         """AF データベースに接続する。None は既定の PI System・既定の AF データベース。"""
-        systems = PISystems()
-        system = systems.DefaultPISystem if system_name is None else systems[system_name]
+        with translate_errors():
+            systems = PISystems()
+            system = systems.DefaultPISystem if system_name is None else systems[system_name]
         if system is None:
             raise ServerNotFoundError(
                 "no default PI System" if system_name is None else system_name
             )
-        databases = system.Databases
-        database = databases.DefaultDatabase if database_name is None else databases[database_name]
+        with translate_errors():
+            databases = system.Databases
+            database = (
+                databases.DefaultDatabase if database_name is None else databases[database_name]
+            )
         if database is None:
             raise DatabaseNotFoundError(
                 "no default AF database" if database_name is None else database_name
@@ -51,17 +55,24 @@ class AFClient:
     @property
     def database_path(self) -> str:
         """接続先の AF データベースの完全なパス（\\\\PI System\\データベース）。"""
-        return self._database.GetPath()
+        with translate_errors():
+            return self._database.GetPath()
 
     def elements(self, parent_path: str = "") -> tuple[ElementInfo, ...]:
         """子要素の一覧。parent_path が空なら AF データベース直下の要素。"""
-        parent = (
-            self._database.Elements if parent_path == "" else self._element(parent_path).Elements
-        )
-        return tuple(convert.to_element_info(element) for element in parent)
+        if parent_path == "":
+            with translate_errors():
+                return tuple(
+                    convert.to_element_info(element) for element in self._database.Elements
+                )
+        parent = self._element(parent_path)
+        with translate_errors():
+            return tuple(convert.to_element_info(element) for element in parent.Elements)
 
     def element(self, path: str) -> ElementInfo:
-        return convert.to_element_info(self._element(path))
+        found = self._element(path)
+        with translate_errors():
+            return convert.to_element_info(found)
 
     def attributes(self, path: str) -> tuple[AttributeInfo, ...]:
         """要素の属性（path に | がない場合）、または属性の子属性（| がある場合）の一覧。"""
@@ -85,7 +96,7 @@ class AFClient:
         found = self._attribute(path)
         with translate_errors():
             value = found.GetValue()
-        return convert.to_attribute_value(found, value)
+            return convert.to_attribute_value(found, value)
 
     def _element(self, path: str) -> AFElement:
         return self._find_element(parse_element_path(path))

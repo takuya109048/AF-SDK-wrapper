@@ -163,3 +163,120 @@ def test_net_time_span() -> None:
 def test_unknown_point_type_value_is_invalid_argument() -> None:
     with pytest.raises(InvalidArgumentError):
         convert.to_point_type(7)
+
+
+def test_to_af_time_and_span_translate_net_errors(monkeypatch: pytest.MonkeyPatch) -> None:
+    from System import ArgumentOutOfRangeException, OverflowException
+
+    def fail_af_time(*args: object) -> object:
+        del args
+        raise ArgumentOutOfRangeException("time out of AFTime range")
+
+    def fail_af_time_range(*args: object) -> object:
+        del args
+        raise OverflowException("range overflow")
+
+    def fail_af_time_span(*args: object) -> object:
+        del args
+        raise OverflowException("span overflow")
+
+    monkeypatch.setattr(convert, "AFTime", fail_af_time)
+    with pytest.raises(InvalidArgumentError, match="time out of AFTime range"):
+        convert.to_af_time(datetime(2026, 1, 1, tzinfo=UTC))
+
+    monkeypatch.setattr(convert, "AFTimeRange", fail_af_time_range)
+    monkeypatch.setattr(convert, "AFTime", AFTime)
+    with pytest.raises(InvalidArgumentError, match="range overflow"):
+        convert.to_af_time_range(datetime(2026, 1, 1, tzinfo=UTC), datetime(2026, 1, 2, tzinfo=UTC))
+
+    monkeypatch.setattr(convert, "AFTimeSpan", fail_af_time_span)
+    with pytest.raises(InvalidArgumentError, match="span overflow"):
+        convert.to_af_time_span(timedelta(seconds=10))
+
+
+def test_wrapped_value_error_prefers_net_message_property() -> None:
+    class _NetExceptionWithMessage(PIException):
+        @property
+        def Message(self) -> str:
+            return "pure message"
+
+        def __str__(self) -> str:
+            return "OSIsoft.AF.PI.PIException: pure message\n   at OSIsoft.AF.PI.Read()"
+
+    error_value = AFValue(_NetExceptionWithMessage("pure message"), None, None, AFValueStatus.Bad)
+    error = convert.wrapped_value_error(error_value)
+    assert error is not None
+    assert error.message == "pure message"
+
+
+def test_to_point_columns_converts_decimal_and_net_decimal_as_numeric(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from decimal import Decimal
+
+    from afsdk_wrapper.core import COLUMN_FLAG_NUMERIC
+
+    class _FakeNetDecimal:
+        def __init__(self, raw: str) -> None:
+            self._dec = Decimal(raw)
+
+        def __float__(self) -> float:
+            return float(self._dec)
+
+    class _FakeConvert:
+        @staticmethod
+        def ToInt32(value: object) -> int:
+            from System import Convert
+
+            return Convert.ToInt32(value)
+
+        @staticmethod
+        def ToDouble(value: object) -> float:
+            assert isinstance(value, _FakeNetDecimal)
+            return float(value)
+
+    monkeypatch.setattr(convert, "_NET_DECIMAL", _FakeNetDecimal, raising=False)
+    monkeypatch.setattr(convert, "Convert", _FakeConvert)
+
+    t0 = AFTime(datetime(2026, 1, 1, tzinfo=UTC))
+    t1 = AFTime(datetime(2026, 1, 1, 1, tzinfo=UTC))
+    values = AFValues([AFValue(Decimal("12.5"), t0), AFValue(_FakeNetDecimal("34.25"), t1)])
+    cols = convert.to_point_columns("Plant.Dec", values)
+    assert cols.values.tolist() == [12.5, 34.25]
+    assert cols.flags.tolist() == [COLUMN_FLAG_NUMERIC, COLUMN_FLAG_NUMERIC]
+
+
+def test_summaries_and_summary_error_fallback_point_name_across_entries() -> None:
+    from afsdk_fake.server import FakePoint, register_server
+    from OSIsoft.AF.PI import PIPoint, PIServers
+    from System.Collections.Generic import Dictionary
+
+    register_server("PIDA_SUM_ERR", (FakePoint("Plant.Partial"),))
+    server = PIServers()["PIDA_SUM_ERR"]
+    assert server is not None
+    (point,) = list(PIPoint.FindPIPoints(server, convert.to_string_list(["Plant.Partial"]), None))
+    t0 = AFTime(datetime(2026, 1, 1, tzinfo=UTC))
+
+    # 1 種目目はエラー（AFValues.PIPoint も AFValue.PIPoint も None）、2 種目目のみ PIPoint あり
+    err_values = AFValues([AFValue(PIException("partial fail"), None, None, AFValueStatus.Bad)])
+    ok_values = AFValues([AFValue(1.0, t0)])
+    ok_values.PIPoint = point
+    summaries_dict: Dictionary[AFSummaryTypes, AFValues] = Dictionary()
+    summaries_dict.Add(AFSummaryTypes.Average, err_values)
+    summaries_dict.Add(AFSummaryTypes.Maximum, ok_values)
+    err = convert.summaries_error(summaries_dict)
+    assert err is not None
+    assert err.point_name == "Plant.Partial"
+    assert err.message == "partial fail"
+
+    # Summary（AFValue）でも同様に他種別からタグ名を補完する
+    err_val = AFValue(PIException("summary fail"), None, None, AFValueStatus.Bad)
+    ok_val = AFValue(1.0, t0)
+    ok_val.PIPoint = point
+    summary_dict: Dictionary[AFSummaryTypes, AFValue] = Dictionary()
+    summary_dict.Add(AFSummaryTypes.Average, err_val)
+    summary_dict.Add(AFSummaryTypes.Maximum, ok_val)
+    err2 = convert.summary_error(summary_dict)
+    assert err2 is not None
+    assert err2.point_name == "Plant.Partial"
+    assert err2.message == "summary fail"

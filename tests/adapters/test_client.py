@@ -368,3 +368,40 @@ class TestFilterExpression:
         )
         assert isinstance(broken, PointError)
         assert broken.kind is PointErrorKind.DATA_ERROR
+
+
+class TestEmptyAndMissingTagValidation:
+    @pytest.mark.parametrize("tags", [[], ["Missing"]])
+    def test_validates_arguments_even_when_no_points_found(
+        self, client: PIClient, tags: list[str]
+    ) -> None:
+        with pytest.raises(InvalidArgumentError):
+            client.recorded_values(tags, t(0), t(5), max_count=-1)
+        with pytest.raises(InvalidArgumentError):
+            client.recorded_values_columns(tags, t(0), t(5), max_count=-1)
+        with pytest.raises(InvalidArgumentError):
+            client.interpolated_values(tags, t(0), t(5), timedelta(0))
+        with pytest.raises(InvalidArgumentError):
+            client.interpolated_values(tags, t(0), t(5), "0s")
+        with pytest.raises(InvalidArgumentError):
+            client.interpolated_values_columns(tags, t(0), t(5), timedelta(0))
+        with pytest.raises(InvalidArgumentError):
+            client.interpolated_values_columns(tags, t(0), t(5), "0s")
+        with pytest.raises(InvalidArgumentError):
+            client.iter_interpolated_values_columns(tags, t(0), t(5), "0s")
+        with pytest.raises(InvalidArgumentError):
+            client.summaries(tags, t(0), t(5), timedelta(0), {SummaryType.AVERAGE})
+        with pytest.raises(InvalidArgumentError):
+            client.summaries(tags, t(0), t(5), "0s", {SummaryType.AVERAGE})
+        with pytest.raises(InvalidArgumentError):
+            client.summaries_columns(tags, t(0), t(5), timedelta(0), {SummaryType.AVERAGE})
+        with pytest.raises(InvalidArgumentError):
+            client.summaries_columns(tags, t(0), t(5), "0s", {SummaryType.AVERAGE})
+        with pytest.raises(InvalidArgumentError):
+            client.iter_summaries_columns(tags, t(0), t(5), "0s", {SummaryType.AVERAGE})
+        with pytest.raises(InvalidArgumentError):
+            client.interpolated_values_at_times(tags, [t(3), t(1), t(2)])
+        with pytest.raises(InvalidArgumentError):
+            client.interpolated_values_at_times_columns(tags, [t(3), t(1), t(2)])
+        with pytest.raises(InvalidArgumentError):
+            client.iter_interpolated_values_at_times_columns(tags, [t(3), t(1), t(2)])

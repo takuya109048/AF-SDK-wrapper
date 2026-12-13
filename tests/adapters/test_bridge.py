@@ -1457,3 +1457,163 @@ def test_parallel_aggregate_exception_translation_and_dispose() -> None:
     with pytest.raises(PointDataError, match="operation canceled"):
         client.recorded_values_columns(["Plant.A"], day, end, max_concurrency=2)
     assert cancel_fetcher.readers[0].dispose_calls == 1
+
+
+def test_bridge_generators_do_not_open_readers_until_first_next() -> None:
+    from afsdk_wrapper.adapters import bridge as bridge_mod
+
+    day = datetime(2026, 1, 1, tzinfo=UTC)
+    end = day + timedelta(hours=2)
+    p_a = FakePoint("Plant.A", PIPointType.Float64, events=(FakeEvent(day, 1.0),))
+    register_server("PIDA01", (p_a,), default=True)
+    client = PIClient.connect("PIDA01")
+    resolved = client.resolve_points(["Plant.A"])
+
+    opened_batch: list[_FakeBatchReader] = []
+
+    def batch_opener(stream: object, max_tags: int, max_events: int) -> BatchReaderProtocol:
+        reader = _FakeBatchReader(stream, max_tags, max_events)  # type: ignore[arg-type]
+        opened_batch.append(reader)
+        return reader
+
+    set_batch_stream_opener(batch_opener)
+    bridge_mod.set_summaries_stream_opener(batch_opener)
+    bridge_mod.set_summary_stream_opener(batch_opener)
+    fetcher = _FakeParallelFetcher()
+    set_parallel_fetcher(fetcher)
+
+    # 生成して next() を呼ばずに close() した場合、リーダーもスレッドも一切生成されない
+    gen_batch = bridge_mod.iter_batch_stream_results([])
+    assert gen_batch is not None
+    assert opened_batch == []
+    gen_batch.close()
+    assert opened_batch == []
+
+    gen_summaries = bridge_mod.iter_summaries_batch_stream_results([])
+    assert gen_summaries is not None
+    assert opened_batch == []
+    gen_summaries.close()
+
+    gen_summary = bridge_mod.iter_summary_batch_stream_results([])
+    assert gen_summary is not None
+    assert opened_batch == []
+    gen_summary.close()
+
+    af_ranges = convert.to_af_time_range_list((convert.to_af_time_range(day, end),))
+    gen_parallel = bridge_mod.iter_parallel_recorded(
+        resolved._point_list,  # noqa: SLF001
+        af_ranges,
+        convert.to_af_boundary_type(convert.BoundaryType.INSIDE),
+        None,
+        False,
+        0,
+        PIPageType.TagCount,
+        100,
+        0.0,
+        2,
+    )
+    assert gen_parallel is not None
+    assert fetcher.calls == []
+    assert fetcher.readers == []
+    gen_parallel.close()
+    assert fetcher.calls == []
+    assert fetcher.readers == []
+
+
+def test_parallel_iterator_falls_back_to_serial_if_bridge_reset_before_iteration() -> None:
+    day = datetime(2026, 1, 1, tzinfo=UTC)
+    end = day + timedelta(hours=2)
+    p_a = FakePoint(
+        "Plant.A",
+        PIPointType.Float64,
+        events=(FakeEvent(day, 1.0), FakeEvent(day + timedelta(hours=1), 2.0)),
+    )
+    register_server("PIDA01", (p_a,), default=True)
+    client = PIClient.connect("PIDA01")
+    expected_rec = client.recorded_values_columns(["Plant.A"], day, end)
+    expected_win = client.recorded_values_columns("Plant.A", day, end, window=timedelta(hours=1))
+    expected_interp = client.interpolated_values_columns(
+        ["Plant.A"], day, end, timedelta(hours=1), window=timedelta(hours=1)
+    )
+
+    set_parallel_fetcher(_FakeParallelFetcher())
+    it_bulk = client.iter_recorded_values_columns(["Plant.A"], day, end, max_concurrency=2)
+    it_single_win = client.iter_recorded_values_columns(
+        "Plant.A", day, end, window=timedelta(hours=1), max_concurrency=2
+    )
+    it_interp_win = client.iter_interpolated_values_columns(
+        ["Plant.A"], day, end, timedelta(hours=1), window=timedelta(hours=1), max_concurrency=2
+    )
+
+    # イテレータ作成後、最初の next() の前に並列ブリッジが解除されても直列へフォールバックする
+    set_parallel_fetcher(None)
+    assert tuple(it_bulk) == expected_rec
+    single_chunks = list(it_single_win)
+    assert sum(len(c) for c in single_chunks) == len(expected_win)
+    interp_chunks = list(it_interp_win)
+    assert len(interp_chunks) == 2
+    assert isinstance(expected_interp[0], PointColumns)
+    assert sum(len(c) for c in interp_chunks if isinstance(c, PointColumns)) == len(
+        expected_interp[0]
+    )
+
+
+def test_by_count_chunked_early_close_disposes_first_page_reader_and_parallel_dedups_errors() -> (
+    None
+):
+    day = datetime(2026, 1, 1, tzinfo=UTC)
+    end = day + timedelta(hours=3)
+    p_a = FakePoint(
+        "Plant.A",
+        PIPointType.Float64,
+        events=tuple(FakeEvent(day + timedelta(minutes=15 * i), float(i)) for i in range(12)),
+    )
+    p_b = FakePoint(
+        "Plant.B",
+        PIPointType.Float64,
+        events=(FakeEvent(day + timedelta(hours=1), 10.0),),
+    )
+    p_err = FakePoint("Plant.Err", PIPointType.Float64, error="broken archive")
+    register_server("PIDA01", (p_a, p_b, p_err), default=True)
+    client = PIClient.connect("PIDA01")
+
+    # iter_recorded_values_by_count_columns（chunk_max_count 指定）の途中 close() で
+    # first_pages の CSR リーダーが即座に Dispose() される
+    readers: list[_FakeBatchReader] = []
+
+    def batch_opener(stream: object, max_tags: int, max_events: int) -> BatchReaderProtocol:
+        del max_tags, max_events
+        reader = _FakeBatchReader(stream, max_tags=1, max_events=5)  # type: ignore[arg-type]
+        readers.append(reader)
+        return reader
+
+    set_batch_stream_opener(batch_opener)
+    it_count = client.iter_recorded_values_by_count_columns(
+        ["Plant.A", "Plant.B", "Plant.Err"], day, 10, chunk_max_count=4
+    )
+    first = next(it_count)
+    assert isinstance(first, PointColumns)
+    assert len(readers) == 1 and readers[0].disposed is False
+    it_count.close()
+    assert readers[0].disposed is True
+    assert readers[0].dispose_calls == 1
+
+    # 並列多窓（max_concurrency=3）でも壊れたタグの DATA_ERROR は 1 回だけ yield される
+    fetcher = _FakeParallelFetcher(mode="buffer", batch_tags=1)
+    set_parallel_fetcher(fetcher)
+    items = list(
+        client.iter_recorded_values_columns(
+            ["Plant.Err", "Plant.A"],
+            day,
+            end,
+            window=timedelta(hours=1),
+            max_concurrency=3,
+        )
+    )
+    data_errors = [
+        item
+        for item in items
+        if isinstance(item, PointError) and item.kind is PointErrorKind.DATA_ERROR
+    ]
+    assert data_errors == [PointError("Plant.Err", PointErrorKind.DATA_ERROR, "broken archive")]
+    assert all(r.dispose_calls == 1 for r in fetcher.readers)

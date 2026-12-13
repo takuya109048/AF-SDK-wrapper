@@ -541,7 +541,9 @@ def test_summary_csr_batch_streams_match_python_path(client: PIClient) -> None:
     )
     assert client.summary_columns(TAGS, at(0), at(600), TYPES) == expected_summary
     assert len(readers) == 3
-    assert [reader.batches for reader in readers] == [2, 2, 2]
+    # 1 窓目は 3 タグ（2 バッチ）、2 窓目は失敗済みの Plant.Err を除いた 2 タグ（1 バッチ）、
+    # summary_columns は 3 タグ（2 バッチ）
+    assert [reader.batches for reader in readers] == [2, 1, 2]
     assert all(reader.dispose_calls == 1 for reader in readers)
 
     stream: Iterator[object] = client.iter_summary_columns(TAGS, at(0), at(600), TYPES)

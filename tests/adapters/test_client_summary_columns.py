@@ -194,7 +194,17 @@ class TestSummariesColumns:
         expected = client.summaries_columns("Plant.Flow", at(0), at(600), duration, TYPES)
         assert concat_point_summary_columns(chunks) == expected
 
-    def test_iter_bulk_streams_window_major_and_missing_last(self, client: PIClient) -> None:
+    def test_iter_bulk_streams_window_major_and_missing_last(
+        self, client: PIClient, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        queried_counts: list[int] = []
+        original = PIPointList.Summaries
+
+        def spy(self_list: PIPointList, *args: object) -> object:
+            queried_counts.append(self_list.Count)
+            return original(self_list, *args)  # type: ignore[arg-type]
+
+        monkeypatch.setattr(PIPointList, "Summaries", spy)
         items = list(
             client.iter_summaries_columns(
                 ["Missing", "Plant.Broken", "Plant.Flow"],
@@ -208,7 +218,8 @@ class TestSummariesColumns:
             )
         )
         names = [item.point_name for item in items]
-        assert names == ["Plant.Broken", "Plant.Flow", "Plant.Broken", "Plant.Flow", "Missing"]
+        assert names == ["Plant.Broken", "Plant.Flow", "Plant.Flow", "Missing"]
+        assert queried_counts == [2, 1]
         assert isinstance(items[0], PointError) and items[0].kind is PointErrorKind.DATA_ERROR
         assert isinstance(items[-1], PointError) and items[-1].kind is PointErrorKind.NOT_FOUND
 
@@ -413,3 +424,107 @@ def test_iter_summaries_columns_requests_windows_lazily(
     first = next(stream)
     assert isinstance(first, PointSummaryColumns)
     assert calls == [2]
+
+
+def test_iter_summaries_columns_skips_trailing_short_remainder_window_and_empty_chunks(
+    client: PIClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # 615 分 / 60 分窓・30 分区間（TIME_WEIGHTED）では末尾 15 分端数窓は区間 0 のため要求しない
+    single_calls = 0
+    orig_single = client._find_one("Plant.Flow").__class__.Summaries  # noqa: SLF001
+
+    def spy_single(self_point: object, *args: object) -> object:
+        nonlocal single_calls
+        single_calls += 1
+        return orig_single(self_point, *args)  # type: ignore[arg-type]
+
+    from OSIsoft.AF.PI import PIPoint
+
+    monkeypatch.setattr(PIPoint, "Summaries", spy_single)
+    chunks = list(
+        client.iter_summaries_columns(
+            "Plant.Flow",
+            at(0),
+            at(615),
+            timedelta(minutes=30),
+            TYPES,
+            window=timedelta(minutes=60),
+        )
+    )
+    assert single_calls == 10
+    assert len(chunks) == 10
+    assert all(all(len(col) > 0 for col in chunk.summaries.values()) for chunk in chunks)
+
+    # 全期間が duration 未満（15 分 < 30 分）のとき、window 指定の iter_* は空チャンクを返さず、
+    # 結合版 summaries_columns は分割なしと一致する（全種別キー付き・長さ 0）
+    assert (
+        list(
+            client.iter_summaries_columns(
+                "Plant.Flow",
+                at(0),
+                at(15),
+                timedelta(minutes=30),
+                TYPES,
+                window=timedelta(minutes=60),
+            )
+        )
+        == []
+    )
+    expected_short = client.summaries_columns(
+        "Plant.Flow", at(0), at(15), timedelta(minutes=30), TYPES
+    )
+    actual_short = client.summaries_columns(
+        "Plant.Flow", at(0), at(15), timedelta(minutes=30), TYPES, window=timedelta(minutes=60)
+    )
+    assert actual_short == expected_short
+    assert set(actual_short.summaries) == set(TYPES)
+
+
+def test_bulk_summaries_checks_error_before_point_name(
+    client: PIClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from OSIsoft.AF.Asset import AFValue, AFValues
+    from OSIsoft.AF.Data import AFSummaryTypes
+    from OSIsoft.AF.PI import PIException
+    from System.Collections.Generic import Dictionary
+
+    point = client._find_one("Plant.Flow")  # noqa: SLF001
+
+    def fake_bulk_summaries(self_list: PIPointList, *args: object) -> list[object]:
+        del self_list, args
+        # AFValues.PIPoint は None だが内側の AFValue.PIPoint にタグ名があるエラー結果
+        err_val = AFValue(PIException("wrapped inner err"), None, None, AFValueStatus.Bad)
+        err_val.PIPoint = point
+        err_values = AFValues([err_val])  # PIPoint=None
+        d: Dictionary[AFSummaryTypes, AFValues] = Dictionary()
+        d.Add(AFSummaryTypes.Average, err_values)
+        return [d]
+
+    def fake_bulk_summary(self_list: PIPointList, *args: object) -> list[object]:
+        del self_list, args
+        # 1 種目目の AFValue.PIPoint は None でエラー、2 種目目にのみ PIPoint があるケース
+        err_val = AFValue(PIException("summary inner err"), None, None, AFValueStatus.Bad)
+        ok_val = AFValue(1.0, None, None, AFValueStatus.Good)
+        ok_val.PIPoint = point
+        d: Dictionary[AFSummaryTypes, AFValue] = Dictionary()
+        d.Add(AFSummaryTypes.Average, err_val)
+        d.Add(AFSummaryTypes.Maximum, ok_val)
+        return [d]
+
+    monkeypatch.setattr(PIPointList, "Summaries", fake_bulk_summaries)
+    monkeypatch.setattr(PIPointList, "Summary", fake_bulk_summary)
+
+    (res_s,) = client.summaries(["Plant.Flow"], at(0), at(60), "30m", {SummaryType.AVERAGE})
+    assert res_s == PointError("Plant.Flow", PointErrorKind.DATA_ERROR, "wrapped inner err")
+    (res_sc,) = client.summaries_columns(
+        ["Plant.Flow"], at(0), at(60), "30m", {SummaryType.AVERAGE}
+    )
+    assert res_sc == PointError("Plant.Flow", PointErrorKind.DATA_ERROR, "wrapped inner err")
+    (res_1,) = client.summary(
+        ["Plant.Flow"], at(0), at(60), {SummaryType.AVERAGE, SummaryType.MAXIMUM}
+    )
+    assert res_1 == PointError("Plant.Flow", PointErrorKind.DATA_ERROR, "summary inner err")
+    (res_1c,) = client.summary_columns(
+        ["Plant.Flow"], at(0), at(60), {SummaryType.AVERAGE, SummaryType.MAXIMUM}
+    )
+    assert res_1c == PointError("Plant.Flow", PointErrorKind.DATA_ERROR, "summary inner err")

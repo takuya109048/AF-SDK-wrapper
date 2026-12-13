@@ -508,7 +508,7 @@ with pq.ParquetWriter("pi_export.parquet", schema, compression="zstd") as writer
 
 ## C# ブリッジ DLL で高速化する（任意）
 
-本物の AF SDK では、`AFValues` から値を 1 つずつ取り出すたびに Python と .NET の間の呼び出しが発生する。オプションの C# ブリッジ DLL（`AfsdkWrapper.Bridge.dll`）を使うと、列指向の取得（`recorded_values_columns` / `interpolated_values_columns` / `plot_values_columns` および `iter_*_columns`）で次の高速化が透過的に有効になる。DLL がなくても同じ結果を返す（Python のループと直列実行にフォールバックする）ため、導入は任意。
+本物の AF SDK では、`AFValues` から値を 1 つずつ取り出すたびに Python と .NET の間の呼び出しが発生する。オプションの C# ブリッジ DLL（`AfsdkWrapper.Bridge.dll`）を使うと、列指向の取得（`recorded_values_columns` / `recorded_values_by_count_columns` / `interpolated_values_columns` / `interpolated_values_by_count_columns` / `interpolated_values_at_times_columns` / `plot_values_columns` / `summaries_columns` / `summary_columns` およびそれぞれの `iter_*_columns`）で次の高速化が透過的に有効になる。DLL がなくても同じ結果を返す（Python のループと直列実行にフォールバックする）ため、導入は任意。
 
 - **単一・複数タグの CSR 一括転送**: 1 バッチ分の複数タグを .NET 側で CSR 結合配列へパックし、1 回の呼び出しで Rust へ渡す（Buffer Protocol 非対応の環境でも `CopyTo`〔`Marshal.Copy`〕で高速転送する）
 - **有界並列取得パイプライン（`max_concurrency`）**: `max_concurrency=4` のように並列度上限（`1..=64`）を指定すると、.NET 側の有界ワーカーと有界キューでタグバケットや時間窓を並列取得しつつ、時間窓順と境界重複除去を維持して逐次返す
